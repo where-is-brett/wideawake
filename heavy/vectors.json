@@ -1,0 +1,1584 @@
+[
+  {
+    "name": "good",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIEpPN-jEPhU1kE-23yn0GFqUMgjghFx3S-77Hp_jl364AiEAmcmTY3YjhGVneXZ1L1SDAlgwjUZr0WLssqHnJdsTpK0"
+    },
+    "want": {
+      "ok": true
+    }
+  },
+  {
+    "name": "good at the skew edge",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:05:30.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiOTBKeTdBbFdIbGJNODhLUUxSb2FEQ0VCM2xKcWFvN3BpbndLM1MzaG9RSSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCID6gR3ij3KIjqsdshw8DSZ3Amoy0OqGqm_qhoU-u7mn9AiEAmkaiyQrHrBdcWQ8zwwK7I60nV_uq0ZQk2Hg-Q4NA6oU"
+    },
+    "want": {
+      "ok": true
+    }
+  },
+  {
+    "name": "good at the lifetime edge",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796896800000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCIESOBe4vxZteFBlJ-ltfCiR-mFi3bxR7b_tqfRQkt2YXAiBmXzMGwvKXyLd-iscS9Kz-RdMFWjXUChfyuhkddP-7Tg"
+    },
+    "want": {
+      "ok": true
+    }
+  },
+  {
+    "name": "an extra key",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIBIt7Zsu7m2dDOMv2WKLF61yAXbr3Q9ejI0XagtDAGVoAiEAvV44OYo0okx1XWR1rgq5h9MdWTCtF-sXw0PtJZJg1lE",
+      "extra": "x"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "a number in params",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "x": 1
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVU5ESE9sd3BTTWc1WUpjQkxnb0NyTlZpd1daeHU3NmNIdzhHU21fRlNKZyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQCNIjgYF5S3f0HLg7ShuTv52D8Z50fR6wlYWOUqRIF9ywIhALKqmHRqghWxkyD7F24URNotr5YHcrSci2xp9a1BzJfv"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "a number in text",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        1
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVU5ESE9sd3BTTWc1WUpjQkxnb0NyTlZpd1daeHU3NmNIdzhHU21fRlNKZyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQDBe06ygwO9idowmMGtgU5yWHpN0YAwu1PR9d1YTuEzugIhANg9Tj1U1B116pBgR56eP7_wjXbucHXWiOIIl7I9dhtf"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "a flipped signature byte",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIGMwQSTYlpR2_4DryTzH8T6raTIpVEO4yrCjKRzA7AklAiEAwujUH_ytT_2v4NL2-_NDbhvsJrwF9aNXjMP5QnYMn_g"
+    },
+    "want": {
+      "ok": false,
+      "check": "signature"
+    }
+  },
+  {
+    "name": "the wrong hostname in pins",
+    "pins": {
+      "hostname": "other.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCID17tUCAy2U9lO-tW_sdc0B4MJa9d0CNf1DNmJcdG0MTAiEA-rXjHR9tCLGBelmHqiQFj16x3sx7H07v_tUFwpnltMw"
+    },
+    "want": {
+      "ok": false,
+      "check": "signature"
+    }
+  },
+  {
+    "name": "a resume signature",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiRUdHdmFoakNZYmhjbEZNSzJ5OG9HS1JlenloV29GYW5KU2ZZbGtMQmlZNCIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIAQasK5qKhRRnATZwxEIzLwE7RheSp6cJ5e-CzFcqp4JAiEA44x77M11LIYUD6biOzmusIdqDo70HOSEFADhadbLXcg"
+    },
+    "want": {
+      "ok": false,
+      "check": "signature"
+    }
+  },
+  {
+    "name": "another project",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "other",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "cb0a1d1d35a4918474b4d6f9094bfd5e35ac5b78b87a5230ffa9df3dc5fd4544",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVFJWQ3RiZWNlQ3ZrWWU0eFJkNEduNnlLaFk5LTNUVnpCWlEtY2hPVWNiQSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIQDzEX7B2VZ2wb_3oLIGWOvxba-j4JkwuWsaYAqsaBSyuwIgafEiu6EgqEgkIIP41VvC1Jk1KjlXRZQxQETkzCphu28"
+    },
+    "want": {
+      "ok": false,
+      "check": "project"
+    }
+  },
+  {
+    "name": "an undeclared action",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-other",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "37dbce3cc4d9e271fed1de553979113a71583a9f125a2f16f23d575664d73343",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUC05WUE2RlgyWGxMWmtWX3F4UVBKQmpuUnR6WklpMm5ocjNwWHh1T0szdyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQC6-hanOslN_yjyYkCj5GT30j4sKkaGq0JTFM_iSB9IKwIhAMY9HI_JSNFk6PmuUITNtGqG3xNBJNhEmnQ_WypGC5DH"
+    },
+    "want": {
+      "ok": false,
+      "check": "action"
+    }
+  },
+  {
+    "name": "only set to another action",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": "pick-other"
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQDm0bOp4gasIOHARWKQ2CG731HA9BgIh6lyfXEfBlFNZgIhAKNxMtqn9T757o5jUN5TCGJpaIUNx0n8HP4uW_3I4G77"
+    },
+    "want": {
+      "ok": false,
+      "check": "action"
+    }
+  },
+  {
+    "name": "a missing param",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "b6cc60f1a8c2d5fa2ddece9b7df2e0c91c0b76db315329defd109da1158d26ba",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicWxDLTB3SEItcHFHaXZCMGYwUDd2anZ1c2t3MlhCNmZfZjVPNm44bXNVUSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIHfN7xI-ugX_lxGlqavHe4YE0VZNIa1Suq121TKlJ9m2AiEAp73DioSP0HAp8e12POPp9eozZfH6-L8wJ2Cvcmo5NDo"
+    },
+    "want": {
+      "ok": false,
+      "check": "action"
+    }
+  },
+  {
+    "name": "an extra param",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3",
+        "extra": "x"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "f18a457b4f7babcb42ad2a85cc356c48ce25d9e9f7ba84e39ac5c5234a9423b3",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGtlMTJHTDVWR1ZkcnhxT2k0QWN4aTFYaUZRaUZ4TGdwbXcxNEgtYTlpcyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIQC3nC4fUnaAab9ppSdIEHsjGZ3dADLBy3JUSF4n_Fg1MgIgQ0gwQBa7fc3njeYGhXsUTRqOmAUGv9GFt19Dq2Q6z3E"
+    },
+    "want": {
+      "ok": false,
+      "check": "action"
+    }
+  },
+  {
+    "name": "expectedText gives other lines",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Some other line"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIQDxQPUF4DMMRS8dAgyjnu4UZSSbTg7f_kP4rzBNNqZJpwIgGfMlXH2VaYENNwsdNjgGwgH_u-oK5oXawuFERwhJ49k"
+    },
+    "want": {
+      "ok": false,
+      "check": "text"
+    }
+  },
+  {
+    "name": "expectedText gives null",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": null,
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIBoR2fkfELFn0gYQf035dRJw9M2HAGqUvw-wJqhNWObvAiEA9vurEtzD09mLmImmcYtFwCAh9cdWaTUh0JpdAb5v3Ls"
+    },
+    "want": {
+      "ok": false,
+      "check": "text"
+    }
+  },
+  {
+    "name": "a textHash not matching the text",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVU5ESE9sd3BTTWc1WUpjQkxnb0NyTlZpd1daeHU3NmNIdzhHU21fRlNKZyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCIDdv_JXtqZbF9XrJdxox4WSdB9njidTr4QV97ihKm3f6AiBtiEBSuklWmd9cbmb04tBTnArkqiOuoWXUwY4cImrLIA"
+    },
+    "want": {
+      "ok": false,
+      "check": "text"
+    }
+  },
+  {
+    "name": "expectedText throws",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": "throw",
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQDtwt98G01F34cziQVAiAKDSC0C4iSp17QZ9DbJAkaqqQIhAIMOvS2lDe_D62syfj_odjzTOwufjgMZzeTyMg51h1Bm"
+    },
+    "want": {
+      "ok": false,
+      "check": "text"
+    }
+  },
+  {
+    "name": "a from beyond the skew",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:05:30.001Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoic09JSmVoZjlfWTlqT1RWZVMxODJEbTVBUHhEQlFHUVdMVkFtbXdwV1FkWSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIQCE-GwbAtaJdv6Us_yOXnavuj3pnRgG0LqgR1yUVRuUkgIgKpbvpUEk62-jr0LxtdUn-TPrD1SC1R7Z1qlfFaAMY34"
+    },
+    "want": {
+      "ok": false,
+      "check": "time"
+    }
+  },
+  {
+    "name": "now past the lifetime",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796896800001,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQCcCMMf70KdCa4HhGFuX88piYnokhEdxjCL-4ELtTJTtQIhANfCJP38yk23Qmk9Why9k4H5zAVzvu6KbMF4b-KFh5ZE"
+    },
+    "want": {
+      "ok": false,
+      "check": "time"
+    }
+  },
+  {
+    "name": "a lifetime over 24 hours",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400001
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQCeDvdbyNgemBKFwHixsCrP8QgeXdsoEZ3HyQjZ3JM8hwIhAILZsJV2f-o4B3UY7uJK2i_5VSzcqrIkL_GO53Sjobx8"
+    },
+    "want": {
+      "ok": false,
+      "check": "time"
+    }
+  },
+  {
+    "name": "used",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [
+      [
+        "example",
+        "0123456789ABCDEFGHJKMNPQRS"
+      ]
+    ],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCICTq8zkM3hTPCTQKnqPDgqME2bDvaAFySpdP0gFnpgxXAiBblc-Za1hrqDWE9a5ZajHPuhdXY5l7t9UjtQcsVXdh7A"
+    },
+    "want": {
+      "ok": false,
+      "check": "used"
+    }
+  },
+  {
+    "name": "own is false",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": false,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEYCIQDvRa1tHG4EnG5wMpO8C8qLUQyAoDWQfu-6gbN0Deh91wIhAKxArtrutzzjNmYm-gBPS3LqmxHkJ8X2EeK30c3AX2I1"
+    },
+    "want": {
+      "ok": false,
+      "check": "own"
+    }
+  },
+  {
+    "name": "now past a shorter pinned lifetime",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 3600000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796814000001,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCIA5UNcHjwY_NNc5NWUKBNWU-UiQKX9m0ti3Ak5po5HZZAiBkCpBk-WJxvMYnC8bJmXRenS_GKdT0EERJHZK3DNd8AA"
+    },
+    "want": {
+      "ok": false,
+      "check": "time"
+    }
+  },
+  {
+    "name": "a from without milliseconds",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiMVdIcjNzR3ByN1BMM0FZdTNzdVBCOS1ieXNnLWdkeW1UbmZqQ0tfcnNHYyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIDggKRmb7vrpZQiytmDpNCItrndo9ooOZoDGE6xnJn-IAiEAgDWyhAHOqzXpcGdDvEjYI2m3ZFb9p4RkUVbpBlK9ugo"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "a from with a signed year",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "+002026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiTEMyUjFDWll2WkIxMHJsZHRNc2xQOWpLaWhWc2tTS01VSWZCMzN0MWM5ZyIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIQDP3NATWoyZpZElr2OTwgfO63T6nyvQjtlMQ1VhJQm_sgIgTps4H-5cbG1fYsue-lqZ2GPvcqKec7NlFUpAo9mhP8s"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "an uppercase textHash",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436F13CDAD4CFAB0C0A2604A514527D04E292481AD854F2F4E5284D363F74C3D",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUEF5LVVDdkRjeFhKdmI4dmF6QWktRnluOUx4VW5mYWxDbXBRWERYYmZfTSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCIHl8o6UJK-RVAwVJldCsBQH6K5879s5D-lu8ngj0yNeVAiA_js3QPgqviwWLATMvjqSny760t84BiKx95HpKmeLFbw"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "a bad id",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "AAAAAAAAAAAAAAAAAAAAAAAAA",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiY2NHazktdXhVMjJfLUk2NndLeTg1Q2o2UGVyeDZxRGEtekJ5NzUtXzhYUSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIAWghKU2FJc5uxAuJCEgH_-vpaCVP7a6VeNZeJ092Sf5AiEAnp_0mLl3uSoKYGtvMFXRIewZWskRV2fn8RtKwTfmxjU"
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "a padded base64url signature",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdAFAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEUCIHJ_4i6C2H_gRYhMqZ6wFKv2jOZvFtXYf4VcxcKPkTNjAiEAmaEx3vXzYDVaEyI9YhspaEoFgYlgh8810fextH7xyoA="
+    },
+    "want": {
+      "ok": false,
+      "check": "shape"
+    }
+  },
+  {
+    "name": "user verification off",
+    "pins": {
+      "hostname": "dash.example.test",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmms4CezgVmGvRQ2EVdp_SnnLFrk-IixfxFTW6kv0Rnixcu9Qi18TEb4eWGcIjVET_DFzJUB1tSmZ7zTXd8B2tQ",
+      "project": "example",
+      "actions": [
+        {
+          "id": "pick-option",
+          "kind": "decision",
+          "params": [
+            "item",
+            "slot",
+            "option",
+            "rev"
+          ],
+          "lifetimeMs": 86400000
+        }
+      ],
+      "only": null
+    },
+    "now": 1796810430000,
+    "used": [],
+    "expectedText": [
+      "Which way should the page go?",
+      "Chosen: the second one"
+    ],
+    "own": true,
+    "approval": {
+      "id": "0123456789ABCDEFGHJKMNPQRS",
+      "project": "example",
+      "action": "pick-option",
+      "params": {
+        "item": "B1",
+        "slot": "T3",
+        "option": "2",
+        "rev": "a1b2c3"
+      },
+      "text": [
+        "Which way should the page go?",
+        "Chosen: the second one"
+      ],
+      "from": "2026-12-09T10:00:00.000Z",
+      "textHash": "436f13cdad4cfab0c0a2604a514527d04e292481ad854f2f4e5284d363f74c3d",
+      "authenticatorData": "2ZhdF78cM-zacUIKiaNlh0X4DDBZPvOwTKFu7RAvhdABAAAAAQ",
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicExNaWV0YVlHd1lLbXNTTDU5ZmdkZXB1QzBJOTZnSXFfTEl3ZE45eURvVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGFzaC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "signature": "MEQCIBf6_99n0yZHqOWqOrtgsRjE4N1iTGXz8FM4mj4mS4QUAiAkTRXH5o9NPYCJOFKcdRVj6z_M1Dkw0HDM827jnOThEQ"
+    },
+    "want": {
+      "ok": false,
+      "check": "signature"
+    }
+  }
+]

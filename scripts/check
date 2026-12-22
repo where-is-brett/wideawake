@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -n "${CHECK_REPORTS:-}" ]; then mkdir -p "$CHECK_REPORTS"; fi
+npm run typecheck
+CPU_TIMING_OFF=1 npm test
+node scripts/no-project-names.ts
+node scripts/installed-files.ts
+if [ -n "${CHECK_REPORTS:-}" ]; then
+  node --import ./core/scripts/test/isolated-home.mjs --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap "--test-reporter-destination=$CHECK_REPORTS/node-test.tap" core/scripts/test/ shadow/
+else
+  node --import ./core/scripts/test/isolated-home.mjs --test core/scripts/test/ shadow/
+fi
+for cfg in examples/adapters/*/deploy/wrangler.toml; do
+  [ -f "$cfg" ] || continue
+  WRANGLER_SEND_METRICS=false WRANGLER_LOG_PATH="${TMPDIR:-/tmp}/wrangler-logs" npx --no-install wrangler deploy --dry-run --outdir "${TMPDIR:-/tmp}/wideawake-dry/$(basename "$(dirname "$(dirname "$cfg")")")" --config "$cfg"
+done
+for cfg in adapters/*/deploy/wrangler.toml; do
+  [ -f "$cfg" ] || continue
+  WRANGLER_SEND_METRICS=false WRANGLER_LOG_PATH="${TMPDIR:-/tmp}/wrangler-logs" npx --no-install wrangler deploy --dry-run --outdir "${TMPDIR:-/tmp}/wideawake-dry/$(basename "$(dirname "$(dirname "$cfg")")")" --config "$cfg"
+done
+for idx in adapters/*/index.ts; do
+  [ -f "$idx" ] || continue
+  dir="$(dirname "$idx")"
+  [ -f "$dir/deploy/wrangler.toml" ] || echo "scripts/check: $dir has no deploy/wrangler.toml, so it is not dry-run"
+done

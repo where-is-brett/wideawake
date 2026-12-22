@@ -1,0 +1,80 @@
+#!/bin/zsh -f
+path=()
+emulate -LR zsh
+setopt err_return no_unset pipe_fail
+umask 077
+readonly SECURITY=/usr/bin/security
+
+# Stores two items in the login keychain, from two typed values. The values go from the
+# hidden read to security's standard input through a pipe from the builtin print. They are
+# never an argument, never in a child's environment, and nothing here writes a file: there
+# is no here-document and no here-string, since zsh writes both to temporary files.
+
+# Names a caller may have exported are dropped first and recreated unexported, so no child
+# inherits a value through them.
+unset id secret MATCH match mbegin mend
+typeset -g +x id= secret=
+local -a parts
+local kc want home stored=0
+
+print -r -- 'This asks for exactly two values: "Key id" and "Key secret".'
+print -r -- 'If it asks for anything else, stop and type nothing.'
+print -r -- 'Type each value at its own prompt; do not paste both at once.'
+print -r --
+
+# The keychain file: the account's own login keychain, a plain file owned by the user, with
+# no link anywhere on its path.
+[[ $HOME == /* && $HOME != *[\"\\]* && $HOME != *$'\n'* ]] || { print -r -- 'not stored: HOME is not usable'; exit 1 }
+parts=($HOME Library Keychains login.keychain-db)
+kc=${(j:/:)parts}
+home=$HOME
+home=${home:A}
+parts=($home Library Keychains login.keychain-db)
+want=${(j:/:)parts}
+[[ ${kc:A} == $want && -f $kc && ! -L $kc && -O $kc ]] || { print -r -- 'not stored: the login keychain is not a plain file of this account'; exit 1 }
+
+# The shape of the two values, by zsh pattern (a pattern refuses a NUL, which =~ does not):
+# the id, and the secret in exactly Cloudflare's two documented forms, `cfast_` + 40 of
+# A-Za-z0-9 + 8 of 0-9a-f, or 64 of 0-9a-f. The options are local to the check, and
+# no_multibyte makes A-Za-z bytes, not a locale's letters.
+shape_ok() {
+  emulate -L zsh
+  setopt extendedglob no_multibyte
+  [[ $1 == [0-9a-f](#c32).access && ( $2 == cfast_[A-Za-z0-9](#c40)[0-9a-f](#c8) || $2 == [0-9a-f](#c64) ) ]]
+}
+
+print -rn -- 'Key id: '
+read -r id || { print -r -- 'not stored: no value read'; exit 1 }
+print -rn -- 'Key secret: '
+read -rs secret || { print -r --; print -r -- 'not stored: no value read'; exit 1 }
+print -r --
+
+if ! shape_ok $id $secret; then
+  unset MATCH match mbegin mend
+  id= secret=
+  print -r -- 'not stored: a value is not the right shape'
+  exit 1
+fi
+unset MATCH match mbegin mend
+
+# put <service> <label> <value>: an existing item is deleted first (so no old access list
+# survives), then the item is added with the command text piped in, so the value is not a
+# process's argument. Any failure is "not stored"; the item is then looked up without -w.
+put() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  if $SECURITY find-generic-password -s $1 -a mac "$kc" >/dev/null 2>&1; then
+    $SECURITY delete-generic-password -s $1 -a mac "$kc" >/dev/null 2>&1 || { print -r -- "$2: not stored"; return 1 }
+  fi
+  print -r -- "add-generic-password -s $1 -a mac -w $3 -T /usr/bin/security -U \"$kc\"" | $SECURITY -i >/dev/null 2>&1 || { print -r -- "$2: not stored"; return 1 }
+  if $SECURITY find-generic-password -s $1 -a mac "$kc" >/dev/null 2>&1; then
+    print -r -- "$2: stored"
+  else
+    print -r -- "$2: not stored"
+    return 1
+  fi
+}
+put wideawake-mac-id 'id item' $id || stored=1
+put wideawake-mac-secret 'secret item' $secret || stored=1
+id= secret=
+exit $stored

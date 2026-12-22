@@ -1,0 +1,45 @@
+# Machine list: everything particular to this machine, in plain key=value lines.
+# You install it, at the admin login: owned by root, mode 644, so the sessions' login cannot write it.
+# Copy this file to the path you give the checker with --list, fill in each <...>, delete the lines you do not use.
+# Blank lines and lines starting with # are skipped. Each key appears once. Values are taken whole: no quotes.
+# Paths are absolute and hold no "..".
+
+# The format version. Leave it as 1.
+format=1
+
+# The login the sessions run as.
+user=<the sessions' login>
+
+# Optional: the numeric uid of the admin login. Root is always accepted as an owner.
+admin_uid=<the admin login's uid>
+
+# Path of the machine rules page.
+rules_page=<path of the machine rules page>
+
+# Path of the managed settings file.
+managed_settings=<path of the managed settings file>
+
+# Optional until a project uses the system form: the folder of installed versions.
+versions=<folder of installed versions>
+
+# Launch job label of the branch copy.
+job.branch_copy=<launch job label>
+
+# Optional, only with the dashboard: launch job label of the courier.
+job.courier=<launch job label>
+
+# Optional, only with the dashboard: launch job label of the wake job.
+job.wake=<launch job label>
+
+# How the scheduled runner is started: launchd:<label> for a launch job, or the word app.
+runner=launchd:<launch job label>
+
+# One group of lines per project. <id> is a-z, 0-9 and -, 1 to 20 characters.
+# The repository folder of the project.
+project.<id>.repo=<absolute path>
+
+# Optional, only with the dashboard: the project's runtime base folder, laid out as spool/, state/ and log/ inside it.
+project.<id>.spool=<absolute path>
+
+# Optional, only with the dashboard: the host name of the project's site, such as dash.example.test.
+project.<id>.site=<host name>

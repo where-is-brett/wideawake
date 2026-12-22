@@ -1,0 +1,915 @@
+#!/bin/zsh -f
+path=()
+emulate -LR zsh
+setopt err_return no_unset pipe_fail extendedglob
+umask 077
+readonly ENV=/usr/bin/env ID=/usr/bin/id LIMIT=120
+readonly SEND_TOOL=SendMessage
+readonly FLOOR=60 ROUNDS=10
+readonly CHAT_SPACING=30
+readonly SELF=${0:A}
+zmodload zsh/datetime zsh/files zsh/stat zsh/system zsh/zselect
+
+# The wake job: when the courier sets the flag, one short run of the program tells the lead's
+# session that something is waiting. The argument list is fixed, and only the session name is
+# carried in from the spool. Sends are batched on the flag (quiet time, then cap); one log line a send.
+
+typeset -g BASE_P
+typeset -gA FOLDER_ID
+
+# S_ZONE and S_WHY are the courier's: the wake reads the settings by the same rule and does not use them.
+typeset -g S_ZONE=UTC S_WHY=
+
+# read_settings <file>: sets S_UID S_USER S_HOME S_BASE S_HOST S_CLAUDE S_HEAVY S_ZONE and returns 0. It returns
+# 1 for misshapen settings: not the six lines, plus at most one heavy= line and one zone= line, a value out of shape, the file a link or
+# not a plain file, not owned by the script's own owner, or writable by group or other. A zone= line is a zone shaped as a
+# zone name and a plain file under /usr/share/zoneinfo (an unknown TZ falls back to UTC in the C library without a word, so a
+# formatted day would prove nothing); one that is not, or a second one, refuses with S_WHY=zone. The wake does not use S_HEAVY or S_ZONE.
+read_settings() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local file=$1 fd line key val n=0 seg
+  local -A st mine got
+  S_UID= S_USER= S_HOME= S_BASE= S_HOST= S_CLAUDE= S_LIST= S_HEAVY=off S_ZONE=UTC S_WHY=
+  [[ -f $file && ! -L $file ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- $file || return 1
+  if ! zstat -f $fd -H st || ! zstat -H mine -- $SELF; then
+    exec {fd}<&-
+    return 1
+  fi
+  if (( (${st[mode]} & 8#170000) != 8#100000 || (${st[mode]} & 8#22) != 0 || ${st[uid]} != ${mine[uid]} )); then
+    exec {fd}<&-
+    return 1
+  fi
+  while IFS= read -r -u $fd line || [[ -n $line ]]; do
+    (( ++n <= 8 )) || { exec {fd}<&-; return 1 }
+    [[ $line == [a-z]##=* ]] || { exec {fd}<&-; return 1 }
+    key=${line%%=*}
+    val=${line#*=}
+    if (( ${+got[$key]} )); then
+      exec {fd}<&-
+      [[ $key == zone ]] && S_WHY=zone
+      return 1
+    fi
+    got[$key]=$val
+  done
+  exec {fd}<&-
+  (( n == 6 + ${+got[heavy]} + ${+got[zone]} )) || return 1
+  local k
+  if (( ${+got[zone]} )); then
+    val=${got[zone]}
+    if [[ ! $val =~ '^[A-Za-z_]+(/[A-Za-z_+-]+)*$' || ! -f /usr/share/zoneinfo/$val ]]; then
+      S_WHY=zone
+      return 1
+    fi
+  fi
+  if (( ${+got[list]} )); then
+    # the list form: the six lines with list in place of host
+    (( ${+got[host]} )) && return 1
+    for k in uid user home base claude list; do (( ${+got[$k]} )) || return 1; done
+  else
+    for k in uid user home base host claude; do (( ${+got[$k]} )) || return 1; done
+  fi
+  [[ ${got[uid]} =~ '^[0-9]+$' ]] || return 1
+  [[ ${got[user]} =~ '^[a-z_][a-z0-9_-]{0,31}$' ]] || return 1
+  if (( ${+got[list]} )); then
+    val=${got[list]}
+    [[ $val =~ '^/[A-Za-z0-9._/-]*$' ]] || return 1
+    [[ $val != */ ]] || return 1
+    for seg in "${(@s:/:)val}"; do [[ $seg != .. ]] || return 1; done
+  else
+    [[ ${got[host]} =~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' ]] || return 1
+  fi
+  for k in home base; do
+    val=${got[$k]}
+    [[ $val =~ '^/[A-Za-z0-9._/-]*$' ]] || return 1
+    [[ $val != */ ]] || return 1
+    for seg in "${(@s:/:)val}"; do [[ $seg != .. ]] || return 1; done
+  done
+  [[ ${got[base]} == ${got[home]}/?* ]] || return 1
+  [[ ${got[claude]} == ${got[home]}/.local/bin/claude ]] || return 1
+  S_UID=${got[uid]} S_USER=${got[user]} S_HOME=${got[home]} S_BASE=${got[base]} S_HOST=${got[host]-} S_CLAUDE=${got[claude]} S_LIST=${got[list]-}
+  [[ ${got[heavy]-} == on ]] && S_HEAVY=on
+  S_ZONE=${got[zone]-UTC}
+  return 0
+}
+
+# read_list <file>: reads the machine list named by the settings' list line (read_settings has run) and returns 0, or 1 for a list refused
+# whole: not a plain file, a link, over 65536 bytes, writable by group or other, not owned by uid 0 or the script's own owner, a line that is
+# not key=value or has a key the list does not name (or twice, or an empty value, or a path out of shape), a format other than 1, a user other
+# than the settings' user, a project with no repo line, or more than 8 dashboard projects. It sets L_ALL (every dashboard project, in list
+# order), L_IDS (those to run), L_SPOOL and L_SITE (by id), and L_SKIP (<id>:<half|shape|overlap>).
+read_list() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob no_multibyte
+  unsetopt err_return
+  typeset -ga L_IDS L_ALL L_SKIP
+  typeset -gA L_SPOOL L_SITE
+  L_IDS=() L_ALL=() L_SKIP=() L_SPOOL=() L_SITE=()
+  local file=$1 fd line key val rest seg id id2 list_user=
+  local -i bad=0 i
+  local -A st mine seen one ps pst pr why
+  local -a keys vals order cand chk
+  [[ -f $file && ! -L $file ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- $file || return 1
+  if ! zstat -f $fd -H st || ! zstat -H mine -- $SELF; then
+    exec {fd}<&-
+    return 1
+  fi
+  if (( (${st[mode]} & 8#170000) != 8#100000 || (${st[mode]} & 8#22) != 0 || ${st[size]} > 65536 )); then
+    exec {fd}<&-
+    return 1
+  fi
+  if (( ${st[uid]} != 0 && ${st[uid]} != ${mine[uid]} )); then
+    exec {fd}<&-
+    return 1
+  fi
+  while IFS= read -r -u $fd line || [[ -n $line ]]; do
+    line=${line%%[ $'\t\r']##}
+    [[ -z $line || $line == '#'* ]] && continue
+    [[ $line == *=* ]] || { bad=1; continue }
+    keys+=("${line%%=*}")
+    vals+=("${line#*=}")
+  done
+  exec {fd}<&-
+  (( ! bad )) || return 1
+  for (( i = 1; i <= ${#keys}; i++ )); do
+    key=${keys[i]} val=${vals[i]}
+    (( ${+seen[$key]} )) && return 1
+    seen[$key]=1
+    [[ -n $val ]] || return 1
+    case $key in
+      format) [[ $val == 1 ]] || return 1 ;;
+      user) list_user=$val ;;
+      admin_uid) [[ $val =~ '^[0-9]+$' ]] || return 1 ;;
+      rules_page|managed_settings|versions) chk+=($val) ;;
+      job.branch_copy|job.courier|job.wake) [[ $val =~ '^[A-Za-z0-9._-]+$' ]] || return 1 ;;
+      runner)
+        if [[ $val != app ]]; then
+          [[ $val == launchd:* ]] || return 1
+          rest=${val#launchd:}
+          [[ $rest =~ '^[A-Za-z0-9._-]+$' ]] || return 1
+        fi ;;
+      project.*)
+        [[ $key =~ '^project\.([^.]*)\.(repo|spool|site)$' ]] || return 1
+        rest=${match[2]} id=${match[1]}
+        [[ $id =~ '^[a-z0-9-]{1,20}$' ]] || return 1
+        (( ${+one[$id]} )) || { one[$id]=1; order+=($id) }
+        case $rest in
+          repo) pr[$id]=$val; chk+=($val) ;;
+          spool) ps[$id]=$val ;;
+          site) pst[$id]=$val ;;
+        esac ;;
+      *) return 1 ;;
+    esac
+  done
+  (( ${+seen[format]} && ${+seen[user]} && ${+seen[rules_page]} && ${+seen[managed_settings]} )) || return 1
+  [[ $list_user == "$S_USER" ]] || return 1
+  for id in $order; do (( ${+pr[$id]} )) || return 1; done
+  for val in "${chk[@]}"; do
+    # a quote, a control character (bytes 0x00 to 0x1F and 0x7F, whatever the locale), and a C1 control (0xC2 then 0x80 to 0x9F, as UTF-8).
+    [[ $val != *\'* && $val != *[$'\x00'-$'\x1f'$'\x7f']* && $val != *$'\xc2'[$'\x80'-$'\x9f']* && $val == /* ]] || return 1
+    for seg in "${(@s:/:)val}"; do [[ $seg != .. ]] || return 1; done
+  done
+  # a dashboard project has a spool or a site; one with neither is passed over without a word
+  for id in $order; do
+    (( ${+ps[$id]} || ${+pst[$id]} )) || continue
+    L_ALL+=($id)
+    if (( ! ${+ps[$id]} || ! ${+pst[$id]} )); then why[$id]=half; continue; fi
+    why[$id]=ok
+    [[ ${pst[$id]} =~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' ]] || why[$id]=shape
+    val=${ps[$id]}
+    if [[ $val =~ '^/[A-Za-z0-9._/-]*$' && $val != */ && $val == "$S_HOME"/?* ]]; then
+      rest=${val#/}
+      for seg in "${(@s:/:)rest}"; do [[ -n $seg && $seg != . && $seg != .. ]] || why[$id]=shape; done
+    else
+      why[$id]=shape
+    fi
+    [[ ${why[$id]} == ok ]] && cand+=($id)
+  done
+  (( ${#L_ALL} <= 8 )) || return 1
+  # a spool that is, contains or sits inside the machine base or another project's spool: whole folders, so /a/b is not inside /a/bc
+  for id in $cand; do
+    if [[ ${ps[$id]}/ == "$S_BASE"/* || $S_BASE/ == "${ps[$id]}"/* ]]; then why[$id]=overlap; fi
+    for id2 in $cand; do
+      [[ $id2 != $id ]] || continue
+      if [[ ${ps[$id]}/ == "${ps[$id2]}"/* || ${ps[$id2]}/ == "${ps[$id]}"/* ]]; then why[$id]=overlap; fi
+    done
+  done
+  for id in $L_ALL; do
+    if [[ ${why[$id]} == ok ]]; then
+      L_IDS+=($id)
+      L_SPOOL[$id]=${ps[$id]}
+      L_SITE[$id]=${pst[$id]}
+    else
+      L_SKIP+=($id:${why[$id]})
+    fi
+  done
+  return 0
+}
+
+# dir_ok <dir> <name>: records the folder's device and inode under name; a folder (made, mode 700, if missing), not a link, owned by the account.
+dir_ok() {
+  local -A st
+  [[ -e $1 || -L $1 ]] || mkdir -m 700 $1 || return 1
+  zstat -L -H st -- $1 || return 1
+  FOLDER_ID[$2]=${st[device]}:${st[inode]}
+  (( (${st[mode]} & 8#170000) == 8#040000 && ${st[uid]} == S_UID ))
+}
+
+# enter <folder>: the courier works inside one of its folders (spool, state, log, spool/outbox) at a time,
+# with the folder held as the working directory and every file named bare. The folder is
+# entered by its physical path, so a folder swapped for a link, or a parent swapped, is refused
+# here and a swap after the entry cannot redirect a write.
+enter() {
+  local -A st
+  [[ -d $BASE_P/$1 && ! -L $BASE_P/$1 ]] || return 1
+  cd -P -- $BASE_P/$1 || return 1
+  [[ $PWD == "$BASE_P/$1" ]] || return 1
+  # $PWD comes from the path text, not from the move: the folder itself is compared with the one checked.
+  zstat -H st -- . || return 1
+  (( (${st[mode]} & 8#170000) == 8#040000 && ${st[uid]} == S_UID )) && [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[$1]-}" ]]
+}
+
+# read_lead: sets LEAD_NAME, CHAT, TAP and CAP from spool/lead and returns 0, or returns 1 for anything else.
+# The file is one to four lines key=value (name, chat, tap, cap, and quiet, the old spelling of tap; each at most
+# once, name required, quiet not together with tap), at most 256 bytes, a plain file of the account's own, the
+# last newline optional. The name is 1 to 40 characters in one to four words of letters, digits and hyphen (no
+# word begins with a hyphen), single spaces between. Chat and tap are 0 to 3600 and cap 0 to 86400, digits only
+# with no leading zero. The defaults are chat 0, tap 120 and cap 600.
+read_lead() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local fd data= line key val
+  local -A st got
+  local -a lines
+  LEAD_NAME= LEAD_STAMP= CHAT=0 TAP=120 CAP=600
+  enter spool || return 1
+  [[ -f lead && ! -L lead ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- lead || return 1
+  if ! zstat -f $fd -H st || (( (${st[mode]} & 8#170000) != 8#100000 || ${st[size]} < 1 || ${st[size]} > 256 || ${st[uid]} != S_UID )); then
+    exec {fd}<&-
+    return 1
+  fi
+  sysread -i $fd -s 257 data
+  exec {fd}<&-
+  # the file's identity, for the latch after a mismatch: its inode and modification seconds
+  local stamp=${st[inode]}' '${st[mtime]}
+  (( ${#data} >= 1 && ${#data} <= 256 )) || return 1
+  data=${data%$'\n'}
+  lines=("${(@f)data}")
+  (( ${#lines} >= 1 && ${#lines} <= 4 )) || return 1
+  for line in "${lines[@]}"; do
+    # globs over the whole value (a regex stops at a NUL byte)
+    case $line in
+      name=*|chat=*|tap=*|quiet=*|cap=*) ;;
+      *) return 1 ;;
+    esac
+    key=${line%%=*}
+    val=${line#*=}
+    (( ${+got[$key]} )) && return 1
+    got[$key]=$val
+  done
+  (( ${+got[name]} )) || return 1
+  val=${got[name]}
+  (( ${#val} >= 1 && ${#val} <= 40 )) || return 1
+  [[ $val == [A-Za-z0-9][A-Za-z0-9-]#(' '[A-Za-z0-9][A-Za-z0-9-]#)(#c0,3) ]] || return 1
+  LEAD_NAME=$val
+  LEAD_STAMP=$stamp
+  (( ${+got[quiet]} && ${+got[tap]} )) && return 1
+  if (( ${+got[chat]} )); then
+    val=${got[chat]}
+    [[ $val == (0|[1-9][0-9](#c0,3)) ]] || return 1
+    (( val <= 3600 )) || return 1
+    CHAT=$val
+  fi
+  for key in tap quiet; do
+    (( ${+got[$key]} )) || continue
+    val=${got[$key]}
+    [[ $val == (0|[1-9][0-9](#c0,3)) ]] || return 1
+    (( val <= 3600 )) || return 1
+    TAP=$val
+  done
+  if (( ${+got[cap]} )); then
+    val=${got[cap]}
+    [[ $val == (0|[1-9][0-9](#c0,4)) ]] || return 1
+    (( val <= 86400 )) || return 1
+    CAP=$val
+  fi
+  return 0
+}
+
+# flag_time: FLAG_T is the modification time (epoch seconds) of spool/flag, which must be a plain file of the
+# account's own, not a link; returns 1 when it is not.
+flag_time() {
+  emulate -L zsh
+  setopt no_unset
+  unsetopt err_return
+  local -A st
+  FLAG_T=
+  enter spool || return 1
+  [[ -e flag || -L flag ]] || return 1
+  zstat -L -H st -- flag || return 1
+  (( (${st[mode]} & 8#170000) == 8#100000 && ${st[uid]} == S_UID )) || return 1
+  FLAG_T=${st[mtime]}
+  return 0
+}
+
+# chat_time: FLAG_CHAT_T is the modification time (epoch seconds) of spool/flag-chat, the courier's mark that the
+# latest flag was a chat. It is 0 when the file is missing, a link, or not a plain file of the account's own: a chat
+# is then treated as a tap, and nothing is sent through it.
+chat_time() {
+  emulate -L zsh
+  setopt no_unset
+  unsetopt err_return
+  local -A st
+  FLAG_CHAT_T=0
+  enter spool || return 0
+  [[ -e flag-chat || -L flag-chat ]] || return 0
+  zstat -L -H st -- flag-chat || return 0
+  (( (${st[mode]} & 8#170000) == 8#100000 && ${st[uid]} == S_UID )) || return 0
+  FLAG_CHAT_T=${st[mtime]}
+  return 0
+}
+
+# read_handled: HANDLED is the flag time last acted on (state/wake-handled: digits and a newline), 0 when
+# there is no file or its content is not digits. Returns 1 when the file is a link or not a plain file of
+# the account's own: nothing is then started through it.
+read_handled() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local fd data=
+  local -A st
+  HANDLED=0 HANDLED_SEND=0 HANDLED_CHAT=0
+  enter state || return 1
+  [[ -e wake-handled || -L wake-handled ]] || return 0
+  [[ -f wake-handled && ! -L wake-handled ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- wake-handled || return 1
+  if ! zstat -f $fd -H st || (( (${st[mode]} & 8#170000) != 8#100000 || ${st[uid]} != S_UID )); then
+    exec {fd}<&-
+    return 1
+  fi
+  sysread -i $fd -s 65 data
+  exec {fd}<&-
+  data=${data%$'\n'}
+  # "<flag seconds> <send start seconds> <chat send start seconds>", the old form without the last; anything
+  # else reads as 0 0 0, and a time more than a minute ahead of now reads as 0, so a flag from the future
+  # cannot silence later real flags
+  if (( ${#data} >= 3 && ${#data} <= 47 )) && [[ $data == [0-9]##' '[0-9]##(' '[0-9]##)(#c0,1) ]]; then
+    local -a parts
+    parts=("${(@s: :)data}")
+    HANDLED=$(( ${parts[1]} )) HANDLED_SEND=$(( ${parts[2]} ))
+    (( ${#parts} > 2 )) && HANDLED_CHAT=$(( ${parts[3]} ))
+    (( HANDLED > EPOCHSECONDS + 60 )) && HANDLED=0
+    (( HANDLED_SEND > EPOCHSECONDS + 60 )) && HANDLED_SEND=0
+    (( HANDLED_CHAT > EPOCHSECONDS + 60 )) && HANDLED_CHAT=0
+  fi
+  return 0
+}
+
+# put_state <file> <text>: state/<file> holds the text; no link is followed and a FIFO does not block (the file
+# is opened without waiting), it must be a plain file of the account's own, mode 600, and the write must
+# be whole. Returns 1 otherwise.
+put_state() {
+  emulate -L zsh
+  setopt no_unset no_multibyte
+  unsetopt err_return
+  local fd wrote=0
+  local -A st
+  enter state || return 1
+  sysopen -w -o creat,trunc,nofollow,nonblock,cloexec -m 600 -u fd -- $1 2>/dev/null || return 1
+  if ! zstat -f $fd -H st || (( (${st[mode]} & 8#170000) != 8#100000 || ${st[uid]} != S_UID )); then
+    exec {fd}<&-
+    return 1
+  fi
+  if ! syswrite -o $fd -c wrote -- $2 2>/dev/null || (( wrote != ${#2} )); then
+    exec {fd}<&-
+    return 1
+  fi
+  exec {fd}<&-
+  return 0
+}
+
+# write_handled <flag seconds> <send start seconds> <chat send start seconds>: the flag time is kept as the smaller of it and now.
+write_handled() {
+  emulate -L zsh
+  setopt no_unset
+  unsetopt err_return
+  local h=$1
+  (( h <= EPOCHSECONDS )) || h=$EPOCHSECONDS
+  # the chat send start is the third field; with no chat send yet the file keeps its old two-field form
+  # (which reads as a chat send start of 0)
+  if (( ${3-0} > 0 )); then
+    put_state wake-handled "$h $2 $3"$'\n'
+  else
+    put_state wake-handled "$h $2"$'\n'
+  fi
+}
+
+# check_latch: after a mismatch the wake holds until the lead file is written again. Returns 0 to go on and 1
+# to hold. state/wake-mismatch holds the lead file's inode and modification seconds as they were at the mismatch.
+check_latch() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local fd data=
+  local -A st
+  enter state || return 1
+  [[ -e wake-mismatch || -L wake-mismatch ]] || return 0
+  [[ -f wake-mismatch && ! -L wake-mismatch ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- wake-mismatch || return 1
+  if ! zstat -f $fd -H st || (( (${st[mode]} & 8#170000) != 8#100000 || ${st[uid]} != S_UID )); then
+    exec {fd}<&-
+    return 1
+  fi
+  sysread -i $fd -s 65 data
+  exec {fd}<&-
+  data=${data%$'\n'}
+  # a latch that is not in its own shape holds too
+  [[ $data == [0-9]##' '[0-9]## ]] || return 1
+  [[ $data == "$LEAD_STAMP" ]] && return 1
+  # the lead file is not the one that was refused: the latch ends
+  rm -f wake-mismatch 2>/dev/null || return 1
+  return 0
+}
+
+# batch <acted>: waits, checking every 100 ms, until a send is due. A chat is pending while spool/flag-chat is newer
+# than the flag last handled and than <acted> (this process's own): it is due once a whole second has passed since
+# the chat flag plus the chat wait (or the cap has passed), and CHAT_SPACING seconds have passed since the last chat
+# send started (the spacing adds a second whole second, as margin against spawn-delay differences, so the program's
+# own start is at least 30 s after the last chat program's start unless the first spawn was over a second slower); the floor does not apply. With no chat pending a send is due once the tap wait has passed since the
+# flag's latest change (newer work restarts it) or the cap has passed since the wait began, and the floor has passed
+# since the last start. A chat that arrives during a tap wait makes the next check use the chat rule. FLAG_T is
+# then the latest flag time, CHAT_SEND is 1 for a send under the chat rule, and WAITED is the seconds from the
+# first unanswered flag.
+batch() {
+  emulate -L zsh
+  setopt no_unset
+  unsetopt err_return
+  local -i acted=$1
+  local first=$FLAG_T keep begin=$EPOCHSECONDS from=$HANDLED_SEND cfrom=$HANDLED_CHAT
+  # no send starts less than FLOOR seconds after the last one (kept in wake-handled, and in this process)
+  (( LAST_START > from )) && from=$LAST_START
+  (( LAST_CHAT_START > cfrom )) && cfrom=$LAST_CHAT_START
+  CHAT_SEND=0
+  while true; do
+    keep=$FLAG_T
+    flag_time || FLAG_T=$keep
+    chat_time
+    # the flag time, the wait's beginning and the last start are whole seconds, each up to a second after its
+    # own second began, so a wait of N > 0 seconds passes only once a whole second more has gone: a real quiet
+    # time, cap and floor of at least N seconds. A wait of 0 still passes at once. The chat rule always adds the
+    # second, so a send never starts in the same second as the chat flag that caused it (a second flag written in
+    # that second would otherwise be lost behind the start).
+    if (( FLAG_CHAT_T > HANDLED && FLAG_CHAT_T > acted )); then
+      if (( EPOCHSECONDS >= FLAG_CHAT_T + CHAT + 1 || EPOCHSECONDS >= begin + CAP + (CAP > 0) )) && (( EPOCHSECONDS >= cfrom + CHAT_SPACING + 2 )); then CHAT_SEND=1; break; fi
+    elif (( EPOCHSECONDS >= FLAG_T + TAP + (TAP > 0) || EPOCHSECONDS >= begin + CAP + (CAP > 0) )) && (( EPOCHSECONDS >= from + FLOOR + (FLOOR > 0) )); then break; fi
+    zselect -t 100
+  done
+  WAITED=$(( EPOCHSECONDS - first ))
+  (( WAITED >= 0 )) || WAITED=0
+}
+
+# open_out <name> <var>: opens state/<name> new and empty, without following a link; the descriptor goes in <var>.
+open_out() {
+  local ofd
+  local -A st
+  enter state || return 1
+  if [[ -e $1 || -L $1 ]]; then
+    zstat -L -H st -- $1 || return 1
+    (( (${st[mode]} & 8#170000) == 8#100000 && ${st[uid]} == S_UID )) || return 1
+  fi
+  sysopen -w -o creat,trunc,nofollow,cloexec -m 600 -u ofd -- $1 || return 1
+  typeset -gi 10 $2=$ofd
+}
+
+write_log() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local ts line fd
+  local -A st
+  TZ=UTC strftime -s ts '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS
+  if [[ $LEAD_LOG == ok ]]; then
+    line="$ts uid=$S_UID lead=$LEAD_LOG sent=$SENT_LOG waited=$WAITED run=$RUN_LOG seconds=$SECONDS_LOG"
+  else
+    line="$ts uid=$S_UID lead=$LEAD_LOG run=skipped seconds=0"
+  fi
+  append_wake_log $line
+}
+
+# append_wake_log <line>: the line, whole, in one write on an append descriptor, to log/wake.log of the folder the run holds (BASE_P). A link
+# or a folder is never written through; the log is moved to wake.log.1 first when over 262144 bytes.
+append_wake_log() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local line=$1 fd
+  local -A st
+  enter log || return 0
+  [[ -L wake.log ]] && return 0
+  if zstat -L -H st -- wake.log && (( ${st[size]} > 262144 )); then
+    if [[ ! -L wake.log.1 && ! -d wake.log.1 ]]; then mv -f wake.log wake.log.1; fi
+  fi
+  [[ ! -e wake.log || -f wake.log ]] || return 0
+  sysopen -a -o creat,nofollow -m 600 -u fd -- wake.log || return 0
+  syswrite -o $fd -- $line$'\n' 2>/dev/null
+  exec {fd}<&-
+  return 0
+}
+
+# check_call LINE: is the call on this line exactly the fixed message to the named session? CALL_BAD is
+# empty when it is, else the first thing found wrong: count (one "input" on the line, one "to" and one "message" in it), keys
+# (a brace inside the input, or a missing, extra, repeated or malformed key), or the first wrong key, checked
+# in the order to, recipient, message, content, type, recipient_kind, summary. The seven keys of a real call
+# are all plain strings; an escape in a value makes it wrong.
+check_call() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  local line=$1 rest body p k v rb='}' q='"' sep='","'
+  local -a pieces
+  local -A kv
+  # wrong until every check has passed, so a check that stops the function midway fails closed
+  CALL_BAD=keys
+  # the real line repeats to, message and summary outside the input (in wire_tool_inputs), so the counts
+  # are taken in the input object alone: from the one "input":{ up to the first closing brace
+  rest=${line//'"input":{'/}
+  (( ${#line} - ${#rest} == 9 )) || { CALL_BAD=count; return 0 }
+  rest=${line#*'"input":{'}
+  [[ $rest == *${rb}* ]] || { CALL_BAD=keys; return 0 }
+  body=${rest%%${rb}*}
+  rest=${body//'"to":"'/}
+  (( ${#body} - ${#rest} == 6 )) || { CALL_BAD=count; return 0 }
+  rest=${body//'"message":"'/}
+  (( ${#body} - ${#rest} == 11 )) || { CALL_BAD=count; return 0 }
+  [[ $body != *'{'* && $body == ${q}*${q} && ${#body} -ge 2 ]] || { CALL_BAD=keys; return 0 }
+  body=${body#${q}}
+  body=${body%${q}}
+  pieces=( "${(@ps:$sep:)body}" )
+  for p in "${pieces[@]}"; do
+    [[ $p == *'":"'* ]] || { CALL_BAD=keys; return 0 }
+    k=${p%%'":"'*}
+    v=${p#*'":"'}
+    # only plain key names are used as a subscript
+    [[ $k == [a-z_]## ]] || { CALL_BAD=keys; return 0 }
+    (( ${+kv[$k]} )) && { CALL_BAD=keys; return 0 }
+    kv[$k]=$v
+  done
+  for k in to recipient message content type recipient_kind summary; do
+    (( ${+kv[$k]} )) || { CALL_BAD=keys; return 0 }
+  done
+  (( ${#kv} == 7 )) || { CALL_BAD=keys; return 0 }
+  [[ ${kv[to]} == "$LEAD_NAME" ]] || { CALL_BAD=to; return 0 }
+  [[ ${kv[recipient]} == "$LEAD_NAME" ]] || { CALL_BAD=recipient; return 0 }
+  [[ ${kv[message]} == 'the dashboard has something waiting' ]] || { CALL_BAD=message; return 0 }
+  [[ ${kv[content]} == 'the dashboard has something waiting' ]] || { CALL_BAD=content; return 0 }
+  [[ ${kv[type]} == message ]] || { CALL_BAD=type; return 0 }
+  [[ ${kv[recipient_kind]} == name ]] || { CALL_BAD=recipient_kind; return 0 }
+  v=${kv[summary]}
+  # control bytes named one by one: [[:cntrl:]] in a UTF-8 locale also takes the bytes of a dash or an arrow
+  if (( ${#v} < 1 || ${#v} > 200 )) || [[ $v == *'\'* || $v == *[$'\x01'-$'\x1f\x7f']* ]]; then CALL_BAD=summary; return 0; fi
+  CALL_BAD=
+  return 0
+}
+
+# run_claude: the program runs clean, in the empty folder, for at most LIMIT seconds. Of its output only the
+# first line (to fd FI) and the last line (to fd FR) are kept; a line over 1 MiB is dropped.
+# RUN_LOG becomes the exit code or timeout.
+run_claude() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local fd pid wd chunk piece acc= accn=0 skip=0 first= last= rc left line n=0 timedout=0
+  local sre id rest sline= sn=0 sbad=0 mm= ncalls=0
+  local -a sendids
+  local MESSAGE='the dashboard has something waiting'
+  sre='"id":"([A-Za-z0-9_-]+)","name":"'$SEND_TOOL'"'
+  local -F deadline
+  local -a cmd
+  SENT_LOG=unknown
+  cmd=(
+    -p "Send the session named \"$LEAD_NAME\" exactly this message and nothing else: the dashboard has something waiting. Call $SEND_TOOL once. If it is refused, or the name matches more than one session, stop: do not retry and do not pick a session."
+    --model haiku --safe-mode --strict-mcp-config --mcp-config ${SELF:h}/empty-mcp.json
+    --setting-sources "" --tools $SEND_TOOL --allowedTools $SEND_TOOL --permission-mode dontAsk
+    --disable-slash-commands --no-session-persistence --output-format stream-json --verbose
+  )
+  # the coproc form alone leaves the program's standard input on the pipe the shell holds open, so the redirect is inside a block
+  coproc { exec $ENV -i HOME=$S_HOME USER=$S_USER LOGNAME=$S_USER PATH=/usr/bin:/bin:/usr/sbin:/sbin $S_CLAUDE "${(@)cmd}" </dev/null 2>/dev/null }
+  pid=$!
+  exec {fd}<&p
+  (( deadline = EPOCHREALTIME + LIMIT ))
+  # a hard limit that holds even when the program closes its output and keeps running; the read loop
+  # and the watchdog both kill at the limit, and whichever comes second may find the program reaped
+  ( zselect -t $(( LIMIT * 100 )); kill -KILL $pid 2>/dev/null ) &
+  wd=$!
+  while true; do
+    (( left = (deadline - EPOCHREALTIME) * 100 ))
+    if (( left < 1 )) || ! zselect -t ${left%.*} -r $fd; then
+      timedout=1
+      kill -KILL $pid 2>/dev/null
+      break
+    fi
+    sysread -i $fd chunk
+    rc=$?
+    (( rc == 5 )) && break
+    (( rc == 0 )) || break
+    # only the new chunk is searched for a newline; the current line grows by appending, and a line past
+    # 1 MiB is dropped, the rest of it skipped up to its newline
+    while [[ $chunk == *$'\n'* ]]; do
+      piece=${chunk%%$'\n'*}
+      chunk=${chunk#*$'\n'}
+      if (( skip )); then
+        skip=0 acc= accn=0
+        line=
+      else
+        acc+=$piece
+        (( accn += ${#piece} ))
+        if (( accn > 1048576 )); then line=; else line=$acc; fi
+        acc= accn=0
+      fi
+      (( ++n ))
+      # a call or a result is read only from a line of 64 KiB or less; a call on a longer line cannot be checked
+      # the first reason found is the one kept: calls (a second call line), size, count, then what check_call finds
+      if [[ $line == *'"tool_use"'* && $line == *'"name":"'$SEND_TOOL'"'* ]]; then
+        if (( ++ncalls > 1 )); then
+          sbad=1
+          [[ -n $mm ]] || mm=calls
+        elif (( ${#line} > 65536 )); then
+          sbad=1
+          [[ -n $mm ]] || mm=size
+        else
+          rest=${line//'"name":"'$SEND_TOOL'"'/}
+          if (( ${#line} - ${#rest} == ${#SEND_TOOL} + 9 )) && [[ $line =~ $sre ]]; then
+            sendids+=${match[1]}
+          else
+            sbad=1
+            [[ -n $mm ]] || mm=count
+          fi
+          # the call is the fixed message to the named session, with the seven keys of a real call
+          check_call $line
+          [[ -z $CALL_BAD || -n $mm ]] || mm=$CALL_BAD
+        fi
+      fi
+      if (( ${#sendids} )) && [[ $line == *'"type":"tool_result"'* ]]; then
+        for id in $sendids; do
+          [[ $line == *'"tool_use_id":"'$id'"'* ]] || continue
+          (( ++sn ))
+          if (( ${#line} > 65536 )); then
+            sbad=1
+          else
+            rest=${line//'"type":"tool_result"'/}
+            (( ${#line} - ${#rest} == 20 )) && sline=$line || sbad=1
+          fi
+          break
+        done
+      fi
+      (( n == 1 )) && first=$line
+      last=$line
+    done
+    if (( ! skip )); then
+      acc+=$chunk
+      (( accn += ${#chunk} ))
+      (( accn > 1048576 )) && { acc= accn=0 skip=1 }
+    fi
+  done
+  exec {fd}<&-
+  wait $pid
+  rc=$?
+  # the watchdog may be gone and reaped already; the stop's message goes to /dev/null, not to a closed
+  # standard error, which zsh would mark failed and report at exit as "write error" with status 1
+  kill $wd 2>/dev/null
+  wait $wd 2>/dev/null
+  (( rc == 137 && EPOCHREALTIME >= deadline - 1 )) && timedout=1
+  if [[ -n $acc ]]; then (( ++n )); (( n == 1 )) && first=$acc; last=$acc; fi
+  [[ -z $first ]] || syswrite -o $FI -- $first$'\n' 2>/dev/null
+  (( n >= 2 )) && [[ -n $last ]] && syswrite -o $FR -- $last$'\n' 2>/dev/null
+  if (( timedout )); then RUN_LOG=timeout; else RUN_LOG=$rc; fi
+  # a call that is not exactly the fixed message to the named session is a mismatch, whatever the result
+  # was; otherwise one call and one matching result: delivered, unless the result is an error or says it
+  # was not sent
+  if [[ -n $mm ]]; then
+    SENT_LOG=mismatch:$mm
+  elif (( sn == 1 && sbad == 0 && ${#sendids} == 1 )) && [[ -n $sline ]]; then
+    if [[ $sline == *('"content":"'|'"content":[{"type":"text","text":"')('Not sent'|'Not delivered')* || $sline == *'"is_error":true'* ]]; then
+      SENT_LOG=refused
+    else
+      SENT_LOG=delivered
+    fi
+  fi
+}
+
+run() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  read_settings ${SELF:h}/settings || return 0
+  [[ $($ID -u 2>&-) == $S_UID ]] || return 0
+  if [[ -n $S_LIST ]]; then run_list; else run_project; fi
+  return 0
+}
+
+# project_pending <id>: prints the flag time of the project's spool when it holds work not yet answered (the flag newer than wake-handled, the
+# lead file readable, no latch held), and nothing otherwise. Meant for a command substitution, so its settings and working directory stay in that
+# subshell. It is not read-only: dir_ok may make the project's missing folders, and check_latch may remove a latch whose lead file was written
+# again. The parent runs these probes one at a time, never while another probe runs, and only for a project with no child running.
+project_pending() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local -A st
+  S_BASE=${L_SPOOL[$1]}
+  dir_ok $S_BASE . && dir_ok $S_BASE/spool spool && dir_ok $S_BASE/state state && dir_ok $S_BASE/log log || return 1
+  cd -P -- $S_BASE || return 1
+  BASE_P=$PWD
+  zstat -H st -- . || return 1
+  [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[.]}" ]] || return 1
+  read_lead || return 1
+  flag_time || return 1
+  read_handled || return 1
+  (( FLAG_T > HANDLED )) || return 1
+  check_latch || return 1
+  print -r -- $FLAG_T
+}
+
+# phys_overlap: after read_list, before any child starts. read_list compares the list's text; this compares the folders. Each project to run
+# (L_IDS) is compared with the machine's own folder (BASE_P, entered by its physical path) and with every other: by physical path (links followed,
+# lower-cased, whole folders, so /a/b is not inside /a/bc), and by device and inode where its spool folder exists. A project that is, contains or
+# sits inside another or the machine's folder moves to L_SKIP as <id>:overlap, both of a pair; L_SKIP keeps the list's order (L_ALL).
+phys_overlap() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local id id2 r base=${(L)BASE_P} bdi=
+  local -a ids skips
+  local -A real di st over old
+  zstat -H st -- $BASE_P && bdi=${st[device]}:${st[inode]}
+  for id in $L_IDS; do
+    r=${L_SPOOL[$id]:A}
+    real[$id]=${(L)r}
+    di[$id]=
+    if [[ -d $r ]] && zstat -H st -- $r; then di[$id]=${st[device]}:${st[inode]}; fi
+  done
+  for id in $L_IDS; do
+    if [[ ${real[$id]}/ == "$base"/* || $base/ == "${real[$id]}"/* ]] || [[ -n ${di[$id]} && ${di[$id]} == "$bdi" ]]; then over[$id]=1; fi
+    for id2 in $L_IDS; do
+      [[ $id2 != $id ]] || continue
+      if [[ ${real[$id]}/ == "${real[$id2]}"/* || ${real[$id2]}/ == "${real[$id]}"/* ]] || [[ -n ${di[$id]} && ${di[$id]} == "${di[$id2]}" ]]; then over[$id]=1; fi
+    done
+  done
+  (( ${#over} )) || return 0
+  for r in $L_SKIP; do old[${r%%:*}]=${r#*:}; done
+  for id in $L_ALL; do
+    if (( ${+old[$id]} )); then
+      skips+=($id:${old[$id]})
+    elif (( ${+over[$id]} )); then
+      skips+=($id:overlap)
+    elif (( ${L_IDS[(Ie)$id]} )); then
+      ids+=($id)
+    fi
+  done
+  L_IDS=($ids) L_SKIP=($skips)
+  return 0
+}
+
+# run_list: the list form. The machine's own folder (S_BASE) holds only log/wake.log; each dashboard project of the list is woken by a background
+# subshell of its own, started in list order, from its own folders. This shell polls once a second: a project with no child running that holds
+# work not yet answered (project_pending) is started once more, at most once a run, so each project runs at most twice in one process and one busy
+# project holds up no other. The run ends when no child is running and no restart is due. The machine line is written once, by this shell, at the end.
+run_list() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local id pid fd t ts ok=refused n=0 skipped=none
+  local -A st left busy again
+  dir_ok $S_BASE . && dir_ok $S_BASE/log log || return 0
+  cd -P -- $S_BASE || return 0
+  BASE_P=$PWD
+  zstat -H st -- . || return 0
+  [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[.]}" ]] || return 0
+  # the machine log must open without following a link, or nothing is done
+  enter log || return 0
+  [[ -L wake.log ]] && return 0
+  [[ ! -e wake.log || -f wake.log ]] || return 0
+  sysopen -a -o creat,nofollow -m 600 -u fd -- wake.log || return 0
+  exec {fd}<&-
+  if read_list $S_LIST; then
+    ok=ok
+    # two projects whose spools are one folder in fact (by a link or by letter case) are both skipped before any child starts
+    phys_overlap
+    n=${#L_IDS}
+    (( ${#L_SKIP} == 0 )) || skipped=${(j:,:)L_SKIP}
+    for id in $L_IDS; do
+      (
+        S_BASE=${L_SPOOL[$id]}
+        run_project
+        exit 0
+      ) &
+      left[$!]=$id
+      busy[$id]=1
+    done
+    while true; do
+      for pid in ${(k)left}; do
+        kill -0 $pid 2>/dev/null && continue
+        wait $pid
+        unset "busy[${left[$pid]}]"
+        unset "left[$pid]"
+      done
+      # work that landed in a project after its child ended: that project alone is started again, once a run
+      for id in $L_IDS; do
+        (( ${+busy[$id]} || ${+again[$id]} )) && continue
+        t=$(project_pending $id)
+        [[ -n $t ]] || continue
+        again[$id]=1
+        (
+          S_BASE=${L_SPOOL[$id]}
+          run_project
+          exit 0
+        ) &
+        left[$!]=$id
+        busy[$id]=1
+      done
+      (( ${#left} )) || break
+      zselect -t 100
+    done
+  fi
+  TZ=UTC strftime -s ts '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS
+  # the children are subshells and changed nothing here; the log folder is entered again by its recorded device and inode
+  append_wake_log "$ts uid=$S_UID list=$ok projects=$n skipped=$skipped"
+  return 0
+}
+
+# run_project: one project's wake, in the single form (the settings' base) or as one child of the list form (S_BASE set by its subshell).
+run_project() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local fd start
+  local -A st
+  LEAD_LOG=refused RUN_LOG=skipped SECONDS_LOG=0 SENT_LOG=unknown WAITED=0 LEAD_NAME=
+  dir_ok $S_BASE . && dir_ok $S_BASE/spool spool && dir_ok $S_BASE/state state && dir_ok $S_BASE/log log || return 0
+  cd -P -- $S_BASE || return 0
+  BASE_P=$PWD
+  zstat -H st -- . || return 0
+  [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[.]}" ]] || return 0
+  enter log || return 0
+  [[ -L wake.log ]] && return 0
+  [[ ! -e wake.log || -f wake.log ]] || return 0
+  sysopen -a -o creat,nofollow -m 600 -u fd -- wake.log || return 0
+  exec {fd}<&-
+  # one send for each batch of new work: the flag must be newer than the one last answered (kept in
+  # wake-handled, and in this process as ACTED, so a flag from the future cannot make a loop). The
+  # answer is kept after the run; work that comes during the run is sent in the next round of this
+  # loop, at least FLOOR seconds after the last start, and at most ROUNDS sends in one process.
+  local -i acted=0 sends=0
+  LAST_START=0 LAST_CHAT_START=0
+  while true; do
+    # the lead file is read again each round, so a name rewritten during a run is the next name
+    LEAD_LOG=refused
+    if ! read_lead; then write_log; return 0; fi
+    LEAD_LOG=ok
+    flag_time || return 0
+    read_handled || return 0
+    (( FLAG_T > HANDLED && FLAG_T > acted )) || return 0
+    (( sends < ROUNDS )) || return 0
+    # after a mismatch the wake holds until the lead file is written again
+    if ! check_latch; then LEAD_LOG=held; write_log; return 0; fi
+    batch $acted
+    acted=$FLAG_T
+    RUN_LOG=skipped SECONDS_LOG=0 SENT_LOG=unknown
+    if ! open_out wake-init.json FI || ! open_out wake-result.json FR; then write_log; return 0; fi
+    cd -P -- ${SELF:h}/empty || { write_log; return 0 }
+    start=$EPOCHSECONDS
+    LAST_START=$start
+    (( CHAT_SEND )) && LAST_CHAT_START=$start
+    run_claude
+    SECONDS_LOG=$(( EPOCHSECONDS - start ))
+    exec {FI}>&- {FR}>&-
+    write_log
+    # the latch comes first: a wake-handled that cannot be written must not skip it
+    [[ $SENT_LOG == mismatch:* ]] && put_state wake-mismatch "$LEAD_STAMP"$'\n'
+    local -i chat_from=$HANDLED_CHAT
+    (( LAST_CHAT_START > chat_from )) && chat_from=$LAST_CHAT_START
+    write_handled $FLAG_T $start $chat_from || return 0
+    [[ $SENT_LOG == mismatch:* ]] && return 0
+    (( ++sends ))
+  done
+}
+
+# Sourced by a test: only the functions are wanted.
+if [[ $ZSH_EVAL_CONTEXT == *:file* ]]; then return 0; fi
+if [[ ${1-} == --check-list ]]; then
+  [[ $# -eq 2 ]] || exit 2
+  if ! read_settings $2; then print 'refused settings'; exit 1; fi
+  if [[ -z $S_LIST ]] || ! read_list $S_LIST; then print 'refused list'; exit 1; fi
+  typeset -A skip_why
+  for entry in "${L_SKIP[@]}"; do skip_why[${entry%%:*}]=${entry#*:}; done
+  for id in "${L_ALL[@]}"; do
+    if (( ${+skip_why[$id]} )); then print -r -- "skip $id ${skip_why[$id]}"; else print -r -- "run $id"; fi
+  done
+  exit 0
+fi
+(( $# == 0 )) || exit 2
+run

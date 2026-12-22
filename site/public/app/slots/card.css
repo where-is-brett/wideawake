@@ -1,0 +1,74 @@
+.screen { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.screen-line { margin: 0; color: var(--muted); }
+.screen-question { margin: 0; }
+.screen > .capsule { align-self: flex-start; }
+.run-end > .role-primary { align-self: center; }
+.screen-label { margin: 0; color: var(--muted); }
+.screen-answer { margin: 0; }
+.screen-row { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.screen-text { white-space: pre-wrap; }
+button.option { border: 0; color: inherit; font-family: inherit; font-size: 17px; text-align: left; width: 100%; }
+button.option .option-text { flex: 1 1 auto; min-width: 0; }
+.option .selected-mark { flex: none; font-weight: 700; }
+button[data-none] { display: flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; min-height: 44px; width: 100%; margin-top: 8px; background: none; border: 0; color: var(--muted); font-family: inherit; font-size: 15px; font-weight: 400; cursor: pointer; }
+button[data-none] .selected-mark { flex: none; font-weight: 700; }
+button[data-none].selected { color: var(--text); box-shadow: inset 0 0 0 3px var(--text); border-radius: 16px; }
+.option.selected { box-shadow: inset 0 0 0 3px var(--text); }
+.option.recommended.selected { box-shadow: inset 0 0 0 3px var(--text); }
+.answer-rows { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.answer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.answer-bar:empty { display: none; }
+:root { --answer-bar-max: 300px; }
+@media (max-width: 1023px) {
+  .answer-bar:has(.answer-rows) { box-sizing: border-box; max-height: calc(var(--answer-bar-max) + max(20px, env(safe-area-inset-bottom))); overflow-y: auto; }
+  main > .run:has(> .answer-bar:empty) { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+  .sheet:not(.chat):has(> .answer-bar:empty) .sheet-body { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 1023px) {
+  main:has(> .run > .answer-bar .answer-rows):not(:has(.run-end)) { display: flex; flex-direction: column; min-height: 100dvh; padding-bottom: 0; }
+  .run:has(.answer-rows) { padding-bottom: 0; flex: 1 0 auto; }
+  .run > .answer-bar:has(.answer-rows) { position: sticky; bottom: 0; margin-top: auto; margin-inline: -16px; }
+}
+@media (max-width: 1023px) and (max-height: 500px) {
+  .run > .answer-bar:has(.answer-rows) { position: static; }
+}
+.answer-bar .status-line { font-size: 15px; }
+.answer-caption { margin: 0; font-size: 13px; color: var(--muted); }
+.declaration { font-size: 15px; line-height: 1.35; color: var(--text); }
+.declaration > * { margin: 0; }
+.options:has(.option.selected) .option.recommended:not(.selected) { box-shadow: none; }
+.options:has(button[data-none].selected) .option.recommended:not(.selected) { box-shadow: none; }
+.live-line { color: var(--text); }
+.key-row { user-select: text; }
+.key-row .row-label { display: block; }
+.key-row .row-value { display: block; overflow-wrap: anywhere; }
+.receipt .dots { display: inline-flex; gap: 3px; margin-inline-start: 6px; vertical-align: middle; }
+.receipt .dot { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.25; animation: typing-dot 1.2s ease-in-out infinite; }
+.receipt .dot:nth-child(2) { animation-delay: 0.2s; }
+.receipt .dot:nth-child(3) { animation-delay: 0.4s; }
+@keyframes typing-dot {
+  0%, 60%, 100% { opacity: 0.25; }
+  30% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .receipt .dot { animation: none; opacity: 0.5; }
+}
+.new-version-tag { display: inline-block; align-self: flex-start; flex: none; font-size: 12px; font-weight: 600; line-height: 1; border-radius: 999px; padding: 4px 8px; white-space: nowrap; color: var(--accent); background: var(--tint); }
+.sheet-head .new-version-tag { align-self: center; }
+.reworked-tag { display: inline-block; align-self: flex-start; flex: none; font-size: 12px; font-weight: 600; line-height: 1; border-radius: 999px; padding: 4px 8px; white-space: nowrap; color: var(--muted); background: var(--bg); }
+.sheet-head > .new-version-tag:not(:has(+ .held-tag)) { margin-right: auto; }
+.sheet-head > .capsule:has(~ .new-version-tag) { max-width: 25%; }
+.reworked-row { min-height: 44px; box-sizing: border-box; }
+.reworked-row .row-q { color: var(--muted); }
+.reworked-line { font-size: 13px; color: var(--muted); }
+.version-divider { margin: 0; font-size: 13px; line-height: 1.35; color: var(--muted); text-align: center; }
+.earlier-block { display: flex; flex-direction: column; gap: 10px; }
+.earlier-block .msg.mine .bubble { background: var(--muted); }
+.earlier-block .msg.reply .bubble { background: var(--hair); }
+.race { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.race-tail { display: flex; flex-direction: column; gap: 8px; }
+.race .kept-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.race-line { margin: 0; font-size: 13px; line-height: 1.35; color: var(--danger); }
+.race .race-send { min-height: 44px; }
+/* A chat sheet with no composer keeps no room for one under its body. */
+@media (max-width: 1023px) { .sheet.chat.no-composer .sheet-body { padding-bottom: max(20px, env(safe-area-inset-bottom)); } }

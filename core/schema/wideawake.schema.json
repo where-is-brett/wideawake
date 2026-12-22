@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wideawake.yaml",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["wideawake", "core_hash", "project", "principal"],
+  "properties": {
+    "wideawake": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "core_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "core_from": { "type": "string", "enum": ["user", "system"], "default": "user" },
+    "project": { "type": "string", "pattern": "^[a-z0-9-]{1,20}$" },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Z][A-Za-z-]{0,29}$", "x-not": ["lead", "void"] },
+        "words_trailer": { "type": "string", "pattern": "^[A-Z][A-Za-z-]{0,39}$", "default": "Principal-words" }
+      }
+    },
+    "records": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": { "type": "string", "x-kind": "path", "default": "docs/product" },
+        "top_page": { "type": "string", "pattern": "^[a-z0-9-]+\\.md$", "default": "product.md" },
+        "specs": { "type": "string", "x-kind": "path", "default": "docs/superpowers/specs" },
+        "plans": { "type": "string", "x-kind": "path", "default": "docs/superpowers/plans" }
+      }
+    },
+    "check": { "type": ["string", "null"], "x-kind": "path", "default": null },
+    "time_zone": { "type": "string", "pattern": "^[A-Za-z_]+(/[A-Za-z_+-]+)*$", "default": "UTC" },
+    "tiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lead": { "type": "string", "enum": ["top", "high", "mid", "low"], "default": "top" },
+        "owner": { "type": "string", "enum": ["top", "high", "mid", "low"], "default": "high" },
+        "builder": { "type": "string", "enum": ["top", "high", "mid", "low"], "default": "mid" },
+        "search": { "type": "string", "enum": ["top", "high", "mid", "low"], "default": "low" }
+      }
+    },
+    "ahead_of_principal": { "description": "Block form only, with plain values only: no flow form, no quotes, no list items.", "x-kind": "settings", "x-output": "ahead", "default": { "default": "off" } },
+    "decides": { "description": "Block form only, with plain values only: no flow form, no quotes, no list items.", "x-kind": "settings", "x-output": "decides", "default": {} },
+    "principal_decides": { "type": "array", "items": { "type": "string", "x-kind": "nonempty" }, "default": [] },
+    "protected": { "type": "array", "items": { "type": "string", "x-kind": "folder-path" }, "default": [] },
+    "outside": { "type": "array", "items": { "type": "string", "x-kind": "folder-path" }, "default": [] },
+    "git_hooks": { "type": "array", "items": { "type": "string", "x-kind": "folder-path" } },
+    "protected_patterns": { "type": "array", "items": { "type": "string", "x-kind": "path" } },
+    "approved_tests": { "type": "array", "items": { "type": "string", "x-kind": "path" }, "x-needs-extra": "approved_tests" },
+    "hook_scripts": { "type": "array", "items": { "type": "string", "x-kind": "folder-path" } },
+    "hook_scripts_cover": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string", "x-kind": "path" },
+          "command": { "type": "string" },
+          "env": { "type": "string" },
+          "value": { "type": "string" },
+          "value_sha256": { "type": "string" }
+        }
+      }
+    },
+    "settings_keys_inert": { "type": "array", "items": { "type": "string", "x-kind": "nonempty" } },
+    "submodules": { "type": "array", "items": { "type": "string", "x-kind": "path" } },
+    "extras": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-unknown": "extra \"{key}\" is not in this version",
+      "properties": {
+        "consult": { "type": "object", "x-absent": true, "additionalProperties": false, "required": ["name", "folder", "source", "copy"], "properties": { "name": { "type": "string", "x-kind": "nonempty" }, "folder": { "type": "string", "x-kind": "nonempty" }, "source": { "type": "string", "x-kind": "path" }, "copy": { "type": "string", "x-kind": "path" } } },
+        "approved_tests": { "type": "string", "enum": ["on", "off"] },
+        "matter_briefs": { "type": "string", "enum": ["on", "off"] },
+        "go_live": { "type": "string", "enum": ["on", "off"] }
+      },
+      "default": {}
+    },
+    "upgrades": { "type": "string", "enum": ["principal", "lead"], "default": "principal" },
+    "planning": {
+      "type": "object",
+      "x-absent": true,
+      "additionalProperties": false,
+      "properties": {
+        "design_limit": { "type": "string", "pattern": "^[1-9][0-9]?$", "default": "3" }
+      }
+    }
+  }
+}

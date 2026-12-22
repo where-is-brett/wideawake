@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.wideawake.wake</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>-i</string>
+    <string>PATH=/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>HOME=/usr/local/libexec/wideawake/empty</string>
+    <string>/bin/zsh</string>
+    <string>-f</string>
+    <string>/usr/local/libexec/wideawake/wake</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/usr/local/libexec/wideawake/empty</string>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>/dev/null</string>
+  <key>WatchPaths</key>
+  <array>
+    <string>/Users/someone/wideawake-example/spool/flag</string>
+  </array>
+</dict>
+</plist>

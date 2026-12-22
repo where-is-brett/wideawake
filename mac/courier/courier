@@ -1,0 +1,2335 @@
+#!/bin/zsh -f
+path=()
+emulate -LR zsh
+setopt err_return no_unset pipe_fail extendedglob
+umask 077
+readonly CURL=/usr/bin/curl SECURITY=/usr/bin/security PLUTIL=/usr/bin/plutil ID=/usr/bin/id LAUNCHCTL=/bin/launchctl
+readonly STOP_DISPLAY=20 STOP_BODY=20
+readonly SELF=${0:A}
+export LC_ALL=en_US.UTF-8
+zmodload zsh/datetime zsh/files zsh/stat zsh/system zsh/zselect
+
+# The courier carries the spool both ways. This first part is its check: it decodes a file's
+# JSON, holds the outer shape and the places, and screens every other string. It prints no
+# text, and nothing in it hands a carried text to the shell as code: a text is only a value.
+#
+# The public functions set no output but REFUSAL (and REPLY): they return 0 when the file is
+# fine, and 1 with REFUSAL = "refused <keypath> <email|phone|shape|size|link|too-long|too-large|late>" when it is not.
+
+# ---- settings ---------------------------------------------------------------------------
+
+# S_HEAVY is `on` only when the settings say exactly heavy=on; off until read_settings says otherwise.
+typeset -g S_HEAVY=off
+# S_ZONE is the time zone of the site's day: the settings' zone= line, UTC when there is none. S_WHY is `zone` when read_settings
+# refused the settings for the zone line, and empty otherwise.
+typeset -g S_ZONE=UTC S_WHY=
+
+# read_settings <file>: sets S_UID S_USER S_HOME S_BASE S_HOST S_CLAUDE S_HEAVY S_ZONE and returns 0. It returns
+# 1 for misshapen settings: not the six lines, plus at most one heavy= line and one zone= line, a value out of shape, the file a link or
+# not a plain file, not owned by the script's own owner, or writable by group or other. A zone= line is a zone shaped as a
+# zone name and a plain file under /usr/share/zoneinfo (an unknown TZ falls back to UTC in the C library without a word, so a
+# formatted day would prove nothing); one that is not, or a second one, refuses with S_WHY=zone.
+read_settings() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local file=$1 fd line key val n=0 seg
+  local -A st mine got
+  S_UID= S_USER= S_HOME= S_BASE= S_HOST= S_CLAUDE= S_LIST= S_HEAVY=off S_ZONE=UTC S_WHY=
+  [[ -f $file && ! -L $file ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- $file || return 1
+  if ! zstat -f $fd -H st || ! zstat -H mine -- $SELF; then
+    exec {fd}<&-
+    return 1
+  fi
+  if (( (${st[mode]} & 8#170000) != 8#100000 || (${st[mode]} & 8#22) != 0 || ${st[uid]} != ${mine[uid]} )); then
+    exec {fd}<&-
+    return 1
+  fi
+  while IFS= read -r -u $fd line || [[ -n $line ]]; do
+    (( ++n <= 8 )) || { exec {fd}<&-; return 1 }
+    [[ $line == [a-z]##=* ]] || { exec {fd}<&-; return 1 }
+    key=${line%%=*}
+    val=${line#*=}
+    if (( ${+got[$key]} )); then
+      exec {fd}<&-
+      [[ $key == zone ]] && S_WHY=zone
+      return 1
+    fi
+    got[$key]=$val
+  done
+  exec {fd}<&-
+  (( n == 6 + ${+got[heavy]} + ${+got[zone]} )) || return 1
+  local k
+  if (( ${+got[zone]} )); then
+    val=${got[zone]}
+    if [[ ! $val =~ '^[A-Za-z_]+(/[A-Za-z_+-]+)*$' || ! -f /usr/share/zoneinfo/$val ]]; then
+      S_WHY=zone
+      return 1
+    fi
+  fi
+  if (( ${+got[list]} )); then
+    # the list form: the six lines with list in place of host
+    (( ${+got[host]} )) && return 1
+    for k in uid user home base claude list; do (( ${+got[$k]} )) || return 1; done
+  else
+    for k in uid user home base host claude; do (( ${+got[$k]} )) || return 1; done
+  fi
+  [[ ${got[uid]} =~ '^[0-9]+$' ]] || return 1
+  [[ ${got[user]} =~ '^[a-z_][a-z0-9_-]{0,31}$' ]] || return 1
+  if (( ${+got[list]} )); then
+    val=${got[list]}
+    [[ $val =~ '^/[A-Za-z0-9._/-]*$' ]] || return 1
+    [[ $val != */ ]] || return 1
+    for seg in "${(@s:/:)val}"; do [[ $seg != .. ]] || return 1; done
+  else
+    [[ ${got[host]} =~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' ]] || return 1
+  fi
+  for k in home base; do
+    val=${got[$k]}
+    [[ $val =~ '^/[A-Za-z0-9._/-]*$' ]] || return 1
+    [[ $val != */ ]] || return 1
+    for seg in "${(@s:/:)val}"; do [[ $seg != .. ]] || return 1; done
+  done
+  [[ ${got[base]} == ${got[home]}/?* ]] || return 1
+  [[ ${got[claude]} == ${got[home]}/.local/bin/claude ]] || return 1
+  S_UID=${got[uid]} S_USER=${got[user]} S_HOME=${got[home]} S_BASE=${got[base]} S_HOST=${got[host]-} S_CLAUDE=${got[claude]} S_LIST=${got[list]-}
+  [[ ${got[heavy]-} == on ]] && S_HEAVY=on
+  S_ZONE=${got[zone]-UTC}
+  return 0
+}
+
+# read_list <file>: reads the machine list named by the settings' list line (read_settings has run) and returns 0, or 1 for a list refused
+# whole: not a plain file, a link, over 65536 bytes, writable by group or other, not owned by uid 0 or the script's own owner, a line that is
+# not key=value or has a key the list does not name (or twice, or an empty value, or a path out of shape), a format other than 1, a user other
+# than the settings' user, a project with no repo line, or more than 8 dashboard projects. It sets L_ALL (every dashboard project, in list
+# order), L_IDS (those to run), L_SPOOL and L_SITE (by id), and L_SKIP (<id>:<half|shape|overlap>).
+read_list() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob no_multibyte
+  unsetopt err_return
+  typeset -ga L_IDS L_ALL L_SKIP
+  typeset -gA L_SPOOL L_SITE
+  L_IDS=() L_ALL=() L_SKIP=() L_SPOOL=() L_SITE=()
+  local file=$1 fd line key val rest seg id id2 list_user=
+  local -i bad=0 i
+  local -A st mine seen one ps pst pr why
+  local -a keys vals order cand chk
+  [[ -f $file && ! -L $file ]] || return 1
+  sysopen -r -o nofollow,nonblock -u fd -- $file || return 1
+  if ! zstat -f $fd -H st || ! zstat -H mine -- $SELF; then
+    exec {fd}<&-
+    return 1
+  fi
+  if (( (${st[mode]} & 8#170000) != 8#100000 || (${st[mode]} & 8#22) != 0 || ${st[size]} > 65536 )); then
+    exec {fd}<&-
+    return 1
+  fi
+  if (( ${st[uid]} != 0 && ${st[uid]} != ${mine[uid]} )); then
+    exec {fd}<&-
+    return 1
+  fi
+  while IFS= read -r -u $fd line || [[ -n $line ]]; do
+    line=${line%%[ $'\t\r']##}
+    [[ -z $line || $line == '#'* ]] && continue
+    [[ $line == *=* ]] || { bad=1; continue }
+    keys+=("${line%%=*}")
+    vals+=("${line#*=}")
+  done
+  exec {fd}<&-
+  (( ! bad )) || return 1
+  for (( i = 1; i <= ${#keys}; i++ )); do
+    key=${keys[i]} val=${vals[i]}
+    (( ${+seen[$key]} )) && return 1
+    seen[$key]=1
+    [[ -n $val ]] || return 1
+    case $key in
+      format) [[ $val == 1 ]] || return 1 ;;
+      user) list_user=$val ;;
+      admin_uid) [[ $val =~ '^[0-9]+$' ]] || return 1 ;;
+      rules_page|managed_settings|versions) chk+=($val) ;;
+      job.branch_copy|job.courier|job.wake) [[ $val =~ '^[A-Za-z0-9._-]+$' ]] || return 1 ;;
+      runner)
+        if [[ $val != app ]]; then
+          [[ $val == launchd:* ]] || return 1
+          rest=${val#launchd:}
+          [[ $rest =~ '^[A-Za-z0-9._-]+$' ]] || return 1
+        fi ;;
+      project.*)
+        [[ $key =~ '^project\.([^.]*)\.(repo|spool|site)$' ]] || return 1
+        rest=${match[2]} id=${match[1]}
+        [[ $id =~ '^[a-z0-9-]{1,20}$' ]] || return 1
+        (( ${+one[$id]} )) || { one[$id]=1; order+=($id) }
+        case $rest in
+          repo) pr[$id]=$val; chk+=($val) ;;
+          spool) ps[$id]=$val ;;
+          site) pst[$id]=$val ;;
+        esac ;;
+      *) return 1 ;;
+    esac
+  done
+  (( ${+seen[format]} && ${+seen[user]} && ${+seen[rules_page]} && ${+seen[managed_settings]} )) || return 1
+  [[ $list_user == "$S_USER" ]] || return 1
+  for id in $order; do (( ${+pr[$id]} )) || return 1; done
+  for val in "${chk[@]}"; do
+    # a quote, a control character (bytes 0x00 to 0x1F and 0x7F, whatever the locale), and a C1 control (0xC2 then 0x80 to 0x9F, as UTF-8).
+    [[ $val != *\'* && $val != *[$'\x00'-$'\x1f'$'\x7f']* && $val != *$'\xc2'[$'\x80'-$'\x9f']* && $val == /* ]] || return 1
+    for seg in "${(@s:/:)val}"; do [[ $seg != .. ]] || return 1; done
+  done
+  # a dashboard project has a spool or a site; one with neither is passed over without a word
+  for id in $order; do
+    (( ${+ps[$id]} || ${+pst[$id]} )) || continue
+    L_ALL+=($id)
+    if (( ! ${+ps[$id]} || ! ${+pst[$id]} )); then why[$id]=half; continue; fi
+    why[$id]=ok
+    [[ ${pst[$id]} =~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' ]] || why[$id]=shape
+    val=${ps[$id]}
+    if [[ $val =~ '^/[A-Za-z0-9._/-]*$' && $val != */ && $val == "$S_HOME"/?* ]]; then
+      rest=${val#/}
+      for seg in "${(@s:/:)rest}"; do [[ -n $seg && $seg != . && $seg != .. ]] || why[$id]=shape; done
+    else
+      why[$id]=shape
+    fi
+    [[ ${why[$id]} == ok ]] && cand+=($id)
+  done
+  (( ${#L_ALL} <= 8 )) || return 1
+  # a spool that is, contains or sits inside the machine base or another project's spool: whole folders, so /a/b is not inside /a/bc
+  for id in $cand; do
+    if [[ ${ps[$id]}/ == "$S_BASE"/* || $S_BASE/ == "${ps[$id]}"/* ]]; then why[$id]=overlap; fi
+    for id2 in $cand; do
+      [[ $id2 != $id ]] || continue
+      if [[ ${ps[$id]}/ == "${ps[$id2]}"/* || ${ps[$id2]}/ == "${ps[$id]}"/* ]]; then why[$id]=overlap; fi
+    done
+  done
+  for id in $L_ALL; do
+    if [[ ${why[$id]} == ok ]]; then
+      L_IDS+=($id)
+      L_SPOOL[$id]=${ps[$id]}
+      L_SITE[$id]=${pst[$id]}
+    else
+      L_SKIP+=($id:${why[$id]})
+    fi
+  done
+  return 0
+}
+
+# ---- refusals ---------------------------------------------------------------------------
+
+REFUSAL=
+JF=
+# JB holds the bytes of a body read once into memory: every read of it is a read of these bytes, and the delivery writes these same bytes. JF is - while they are held.
+JB=
+
+# refuse <keypath> <rule>: the key path is dotted with numbers for array places (items.0.fields.2.text)
+# and is printed in the TypeScript form (items[0].fields[2].text).
+refuse() {
+  local seg out=
+  for seg in "${(@s:.:)1}"; do
+    if [[ $seg == (0|[1-9][0-9](#c0,3)) ]]; then out+="[$seg]"; else out+="${out:+.}$seg"; fi
+  done
+  REFUSAL="refused $out $2"
+}
+
+# ---- the JSON reader (plutil, one call per key path) -------------------------------------
+
+# plu <plutil arguments, the file last>: plutil on the file; when the file is -, on the bytes held in JB (the pipe carries them, so nothing is read from a path).
+plu() {
+  emulate -L zsh
+  if [[ ${@[-1]} == - ]]; then
+    print -rn -- $JB | $PLUTIL $@ 2>&-
+  else
+    $PLUTIL $@ 2>&-
+  fi
+}
+
+# json_type <file> <kp>: REPLY is string, integer, float, bool, array, dictionary, date, data or (any) for null.
+json_type() {
+  REPLY=$(plu -type $2 $1) || return 1
+}
+
+# json_string <file> <kp>: REPLY is the decoded string. plutil adds exactly one newline; exactly one is dropped.
+json_string() {
+  local out
+  out=$(plu -extract $2 raw -o - $1 && print -rn -- X) || return 1
+  out=${out%X}
+  REPLY=${out%$'\n'}
+}
+
+# json_count <file> <kp>: REPLY is an array's length.
+json_count() {
+  local out
+  out=$(plu -extract $2 raw -o - $1) || return 1
+  [[ $out == (0|[1-9][0-9](#c0,8)) ]] || return 1
+  REPLY=$out
+}
+
+# json_digits <file> <kp>: REPLY is a count the site gives, as text: 0, or 1 to 9 followed by at most 19 more digits (plutil's integers run to 20 digits). A leading zero, a sign, an empty value or 21 digits is refused.
+# The text is only ever compared with [[ == ]] against a constant, and printed; it is never computed with.
+json_digits() {
+  local out
+  out=$(plu -extract $2 raw -o - $1) || return 1
+  [[ $out == (0|[1-9][0-9](#c0,19)) ]] || return 1
+  REPLY=$out
+}
+
+# json_keys <file> <kp>: array reply holds a dictionary's keys, one per line of plutil's answer. A
+# dictionary whose answer looks empty is read again as JSON: {} is empty, anything else (a key "") is not.
+json_keys() {
+  local out
+  out=$(plu -extract $2 raw -o - $1 && print -rn -- X) || return 1
+  out=${out%X}
+  out=${out%$'\n'}
+  reply=()
+  if [[ -z $out ]]; then
+    out=$(plu -extract $2 json -o - $1) || return 1
+    [[ $out == '{}' ]] || return 1
+    return 0
+  fi
+  reply=("${(@f)out}")
+}
+
+# json_expect <file> <kp> <string|dictionary|array>: one plutil call that checks the type and reads the value.
+# string: REPLY is the decoded string (exactly one added newline dropped). dictionary: array reply holds the keys; an
+# empty answer is read again as JSON, as json_keys does ({} is empty, a lone key "" is not). array: REPLY is the count.
+# Returns 1, setting nothing, for another type or a missing path.
+json_expect() {
+  local out
+  out=$(plu -extract $2 raw -expect $3 -o - $1 && print -rn -- X) || return 1
+  out=${out%X}
+  out=${out%$'\n'}
+  case $3 in
+    string) REPLY=$out ;;
+    array)
+      [[ $out == (0|[1-9][0-9](#c0,8)) ]] || return 1
+      REPLY=$out
+      ;;
+    dictionary)
+      if [[ -z $out ]]; then
+        out=$(plu -extract $2 json -o - $1) || return 1
+        [[ $out == '{}' ]] || return 1
+        reply=()
+        return 0
+      fi
+      reply=("${(@f)out}")
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# expected_type <kp>: REPLY is string, dictionary, array or empty, from the key path alone (numbers count as N).
+# Empty for a number or anything else: the walk then asks for the type.
+expected_type() {
+  local -a seg
+  local s
+  local -a norm=()
+  seg=("${(@s:.:)1}")
+  for s in "${seg[@]}"; do
+    if [[ $s == (0|[1-9][0-9](#c0,3)) ]]; then norm+=(N); else norm+=($s); fi
+  done
+  REPLY=
+  if [[ ${seg[1]} == vocab ]]; then
+    (( ${#seg} == 2 )) && REPLY=string
+    (( ${#seg} == 1 )) && REPLY=dictionary
+    return 0
+  fi
+  case ${(j:.:)norm} in
+    project|built|usage|usage.allowance|groups.N|groups.N.track|groups.N.news.N|items.N|items.N.fields.N|decided.N|usage.byModel.N|usage.byPlace.N|usage.outputByDay.N|plan|plan.now|plan.next.N) REPLY=dictionary ;;
+    groups|items|decided|groups.N.news|groups.N.track.stages|items.N.fields|usage.byModel|usage.byPlace|usage.outputByDay|plan.next|plan.later) REPLY=array ;;
+    project.id|project.name|built.commit|built.at|groups.N.id|groups.N.name|groups.N.working|groups.N.waitsOn|groups.N.track.stages.N|groups.N.news.N.day|groups.N.news.N.text|items.N.id|items.N.group|items.N.answerAt|items.N.fields.N.name|items.N.fields.N.text|decided.N.id|decided.N.group|decided.N.text|decided.N.day|usage.weekStart|usage.allowance.at|usage.byModel.N.label|usage.byPlace.N.label|usage.outputByDay.N.day|plan.now.id|plan.now.title|plan.next.N.id|plan.next.N.title|plan.later.N) REPLY=string ;;
+  esac
+  return 0
+}
+
+# rm_chain <src> <key>...: removes the keys one after another, in a pipe (no temp file), then prints the JSON left.
+# A missing key, a root that is not a dictionary and malformed input all fail.
+rm_chain() {
+  local src=$1 k=$2
+  shift 2
+  if (( $# )); then
+    $PLUTIL -remove $k -o - $src 2>&- | rm_chain - $@
+  else
+    $PLUTIL -remove $k -o - $src 2>&- | $PLUTIL -convert json -o - - 2>&-
+  fi
+}
+
+# root_exact <file> <key>...: the root is a dictionary with exactly these keys.
+root_exact() {
+  local file=$1 left
+  shift
+  if [[ $file == - ]]; then
+    left=$(setopt no_pipe_fail; print -rn -- $JB | rm_chain - $@) || return 1
+  else
+    left=$(rm_chain $file $@) || return 1
+  fi
+  [[ $left == '{}' ]]
+}
+
+# check_keys <kp> <key>...: the dictionary at kp has exactly these keys, each once.
+check_keys() {
+  local kp=$1
+  shift
+  local -a want got
+  json_keys $JF $kp || return 1
+  want=("${(@o)@}")
+  got=("${(@o)reply}")
+  (( ${#got} == ${#want} )) && [[ "${got[*]}" == "${want[*]}" ]]
+}
+
+# ---- the screen -------------------------------------------------------------------------
+
+typeset -ga MAP_FROM MAP_TO
+readonly EMAIL_RE='[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+'
+readonly DATE_RE='(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})([^0-9]|$)'
+readonly PHONE_RE='\+?\(?[0-9]([[:space:]()-]{0,3}[0-9]){7,}'
+
+# The fixed table: U+FF01 to U+FF5E (fullwidth forms: digits, at sign, full stop, hyphen, letters,
+# plus, parentheses) become ASCII by the offset 0xFEE0; U+FEFF, U+3000, U+00A0 and U+2000 to
+# U+200A become a space; U+2010 to U+2015 become a hyphen, before either rule.
+build_map() {
+  local i
+  for ((i = 0xFF01; i <= 0xFF5E; i++)); do MAP_FROM+=("${(#)i}"); MAP_TO+=("${(#)$((i - 0xFEE0))}"); done
+  MAP_FROM+=("${(#)$((0xFEFF))}"); MAP_TO+=(' ')
+  MAP_FROM+=("${(#)$((0x3000))}"); MAP_TO+=(' ')
+  MAP_FROM+=("${(#)$((0x00A0))}"); MAP_TO+=(' ')
+  for ((i = 0x2000; i <= 0x200A; i++)); do MAP_FROM+=("${(#)i}"); MAP_TO+=(' '); done
+  for ((i = 0x2010; i <= 0x2015; i++)); do MAP_FROM+=("${(#)i}"); MAP_TO+=('-'); done
+}
+build_map
+
+# screen_into <text>: REPLY is email, phone or empty. The text is the decoded string.
+screen_into() {
+  local t=$1 i
+  if [[ $t == *[^[:ascii:]]* ]]; then
+    for ((i = 1; i <= ${#MAP_FROM}; i++)); do t=${t//"${MAP_FROM[i]}"/"${MAP_TO[i]}"}; done
+  fi
+  REPLY=
+  if [[ $t =~ $EMAIL_RE ]]; then REPLY=email; return 0; fi
+  # dates of the form YYYY-MM-DD that touch no digit are set aside, in one pass: the text
+  # before each date is kept and the tail after it is matched again, the rest never rebuilt
+  local rest=$t kept=
+  while [[ $rest =~ $DATE_RE ]]; do
+    if (( DEADLINE > 0 && EPOCHREALTIME > DEADLINE )); then REPLY=late; return 0; fi
+    kept+="${rest[1,mbegin[2]-1]} "
+    rest=${rest[mend[2]+1,-1]}
+  done
+  t=$kept$rest
+  if [[ $t =~ $PHONE_RE ]]; then REPLY=phone; fi
+  return 0
+}
+
+# screen_text <text>: prints email, phone or nothing.
+screen_text() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  screen_into "$1"
+  [[ -z $REPLY ]] || print -r -- $REPLY
+  return 0
+}
+
+# ---- places and shapes ------------------------------------------------------------------
+
+# place_of <kp>: REPLY is ident, commit, time or day for a place held by shape, or empty.
+place_of() {
+  case $1 in
+    project.id|groups.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).group|decided.(0|[1-9][0-9](#c0,3)).id|decided.(0|[1-9][0-9](#c0,3)).group|plan.now.id|plan.next.(0|[1-9][0-9](#c0,3)).id) REPLY=ident ;;
+    built.commit) REPLY=commit ;;
+    built.at|usage.allowance.at) REPLY=time ;;
+    groups.(0|[1-9][0-9](#c0,3)).news.(0|[1-9][0-9](#c0,3)).day|decided.(0|[1-9][0-9](#c0,3)).day|usage.weekStart|usage.outputByDay.(0|[1-9][0-9](#c0,3)).day) REPLY=day ;;
+    *) REPLY= ;;
+  esac
+}
+
+# shape_ok <kind> <value>: ident, commit, time, day, msgid, answerid, fingerprint, hex64, commit40, reason, pubkey,
+# rawsig, spki or certtime; the rules of ID_RE, COMMIT_RE, TIME_RE, DAY_RE, MESSAGE_ID_RE and the answering contract's
+# shapes, with explicit ASCII ranges. A public key is 87 characters beginning B and then A to P (a first byte of exactly 0x04, an uncompressed point), a raw signature 86, an spki 122: the 26 bytes of the P-256 header and a first point byte of exactly 0x04, then 86 more, the last of them canonical (91 bytes leave four zero bits: A, Q, g or w).
+shape_ok() {
+  case $1 in
+    ident) [[ $2 == [a-z0-9][a-z0-9._#-](#c0,95) ]] ;;
+    commit) [[ $2 == [0-9a-f](#c7,40) ]] ;;
+    day) [[ $2 == [0-9](#c4)-[0-9](#c2)-[0-9](#c2) ]] ;;
+    time) [[ $2 =~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})$' ]] ;;
+    msgid) [[ $2 == [0-9a-f](#c8)-[0-9a-f](#c4)-[0-9a-f](#c4)-[0-9a-f](#c4)-[0-9a-f](#c12) ]] ;;
+    answerid) [[ $2 == [0-9A-HJKMNP-TV-Z](#c26) ]] ;;
+    fingerprint) [[ $2 == [a-z2-7](#c20) ]] ;;
+    hex64) [[ $2 == [0-9a-f](#c64) ]] ;;
+    commit40) [[ $2 == [0-9a-f](#c40) ]] ;;
+    reason) [[ $2 == [a-z-](#c1,32) ]] ;;
+    pubkey) [[ $2 == B[A-P][A-Za-z0-9_-](#c85) ]] ;;
+    rawsig) [[ $2 == [A-Za-z0-9_-](#c86) ]] ;;
+    spki) [[ $2 == MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9_-](#c85)[AQgw] ]] ;;
+    certtime) [[ $2 == [0-9](#c4)-[0-9](#c2)-[0-9](#c2)T[0-9](#c2):[0-9](#c2):[0-9](#c2)Z ]] ;;
+    heavytime) [[ $2 == [0-9](#c4)-[0-9](#c2)-[0-9](#c2)T[0-9](#c2):[0-9](#c2):[0-9](#c2).[0-9](#c3)Z ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# check_open <file> <kind> <max-bytes>: opens the file without following a link, and checks it is a
+# plain file of no more than max bytes, holding JSON text: optional whitespace and then `{`, and no NUL (a property list, UTF-16 and
+# the like are refused). The bytes are read from the descriptor that was checked; a NUL in them stays in the string and is found by the
+# pattern, as in check_read.
+check_open() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local file=$1 kind=$2 max=$3 fd chunk acc=
+  local -A st
+  if [[ -L $file ]]; then refuse $kind link; return 1; fi
+  if [[ ! -f $file ]] || ! sysopen -r -o nofollow,nonblock -u fd -- $file; then
+    refuse $kind shape
+    return 1
+  fi
+  if ! zstat -f $fd -H st; then
+    exec {fd}<&-
+    refuse $kind shape
+    return 1
+  fi
+  if (( (${st[mode]} & 8#170000) != 8#100000 )); then exec {fd}<&-; refuse $kind shape; return 1; fi
+  if (( ${st[size]} > max )); then exec {fd}<&-; refuse $kind size; return 1; fi
+  while sysread -i $fd chunk; do
+    acc+=$chunk
+    (( ${#acc} > max )) && break
+  done
+  exec {fd}<&-
+  if (( ${#acc} > max )); then refuse $kind size; return 1; fi
+  if [[ $acc != [$' \t\n\r']#'{'* || $acc == *$'\0'* ]]; then refuse $kind shape; return 1; fi
+  return 0
+}
+
+# check_read <file or -> <kind> <max-bytes>: reads the file once into JB, without following a link, and refuses a link, a file that is not plain or
+# one over max bytes (the refusals of check_open). With - the bytes are already in JB and only the size is held. JF is then -, and every
+# read the check makes is of these bytes: the same ones a delivery then writes.
+check_read() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local file=$1 kind=$2 max=$3 rc
+  if [[ $file != - ]]; then
+    JB=
+    if [[ -L $file ]]; then refuse $kind link; return 1; fi
+    slurp $file $max
+    rc=$?
+    if (( rc != 0 )); then refuse $kind shape; return 1; fi
+    JB=$REPLY
+  fi
+  if (( ${#JB} > max )); then refuse $kind size; return 1; fi
+  # JSON text only: a property list (XML or binary), UTF-16 or a body with a NUL is refused.
+  if [[ $JB != [$' \t\n\r']#'{'* || $JB == *$'\0'* ]]; then refuse $kind shape; return 1; fi
+  return 0
+}
+
+# ---- the display ------------------------------------------------------------------------
+
+# walk <kp> <depth>: one place in the display. A place is held by shape; every other string is screened.
+walk() {
+  local kp=$1 depth=$2 ty pk s n i k have=0
+  local -a keys uniq
+  if (( ++NODES > 5000 )); then refuse $kp too-large; return 1; fi
+  if (( EPOCHREALTIME > DEADLINE )); then refuse $kp late; return 1; fi
+  expected_type $kp
+  ty=$REPLY
+  if [[ -n $ty ]] && json_expect $JF $kp $ty; then
+    have=1
+    case $ty in
+      string) s=$REPLY ;;
+      array) n=$REPLY ;;
+      dictionary) keys=("${reply[@]}") ;;
+    esac
+  else
+    json_type $JF $kp || { refuse $kp shape; return 1 }
+    ty=$REPLY
+  fi
+  place_of $kp
+  pk=$REPLY
+  if [[ -n $pk ]]; then
+    case $ty in
+      '(any)') [[ $pk == ident ]] || { refuse $kp shape; return 1 } ;;
+      string)
+        if (( ! have )); then json_string $JF $kp || { refuse $kp shape; return 1 }; s=$REPLY; fi
+        shape_ok $pk "$s" || { refuse $kp shape; return 1 }
+        ;;
+      *) refuse $kp shape; return 1 ;;
+    esac
+    return 0
+  fi
+  case $ty in
+    string)
+      if (( ! have )); then json_string $JF $kp || { refuse $kp shape; return 1 }; s=$REPLY; fi
+      (( ${#s} <= 8000 )) || { refuse $kp too-long; return 1 }
+      screen_into "$s"
+      [[ -z $REPLY ]] || { refuse $kp $REPLY; return 1 }
+      ;;
+    integer|float|'(any)') ;;
+    dictionary)
+      (( depth + 1 <= 6 )) || { refuse $kp shape; return 1 }
+      if (( ! have )); then json_keys $JF $kp || { refuse $kp shape; return 1 }; keys=("${reply[@]}"); fi
+      uniq=(${(u)keys})
+      (( ${#uniq} == ${#keys} )) || { refuse $kp shape; return 1 }
+      for k in "${keys[@]}"; do
+        [[ $k =~ '^[A-Za-z]{1,40}$' ]] || { refuse $kp shape; return 1 }
+      done
+      # Past the budget at once: the first child certain to pass it is the one at place 5000 - NODES.
+      if (( NODES + ${#keys} > 5000 )); then refuse $kp.${keys[5000 - NODES + 1]} too-large; return 1; fi
+      for k in "${keys[@]}"; do walk $kp.$k $((depth + 1)) || return 1; done
+      ;;
+    array)
+      (( depth + 1 <= 6 )) || { refuse $kp shape; return 1 }
+      if (( ! have )); then json_count $JF $kp || { refuse $kp shape; return 1 }; n=$REPLY; fi
+      (( n <= 1000 )) || { refuse $kp shape; return 1 }
+      if (( NODES + n > 5000 )); then refuse $kp.$(( 5000 - NODES )) too-large; return 1; fi
+      for ((i = 0; i < n; i++)); do walk $kp.$i $((depth + 1)) || return 1; done
+      ;;
+    *) refuse $kp shape; return 1 ;;
+  esac
+  return 0
+}
+
+# check_display <file>: runs the check with its own REPLY and reply, and leaves JF empty.
+check_display() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_display_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+typeset -gi NODES=0
+typeset -gF DEADLINE=0
+
+check_display_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local k
+  REFUSAL=
+  NODES=0
+  (( DEADLINE = EPOCHREALTIME + STOP_DISPLAY ))
+  check_open $1 display 1048576 || return 1
+  JF=$1
+  local hasplan=0
+  if root_exact $JF format project built vocab groups items decided usage; then
+    :
+  elif root_exact $JF format project built vocab groups items decided usage plan; then
+    hasplan=1
+    json_type $JF format && [[ $REPLY == integer ]] && json_string $JF format && [[ $REPLY == 2 ]] || { refuse display shape; return 1 }
+  else
+    refuse display shape; return 1
+  fi
+  json_type $JF format && [[ $REPLY == integer ]] && json_string $JF format && [[ $REPLY == (1|2) ]] || { refuse format shape; return 1 }
+  for k in project built vocab groups items decided usage; do walk $k 1 || return 1; done
+  (( hasplan )) && { walk plan 1 || return 1 }
+  return 0
+}
+
+# ---- the bodies -------------------------------------------------------------------------
+
+# body_string <kp> <shape-kind>: the string at kp, held by shape; REPLY is the string.
+body_string() {
+  if (( EPOCHREALTIME > DEADLINE )); then refuse $1 late; return 1; fi
+  json_expect $JF $1 string && shape_ok $2 "$REPLY" || { refuse $1 shape; return 1 }
+}
+
+# check_body <file> <reply|settle|receipt|messages|waiting|pending|outcome>
+check_body() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_body_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+check_body_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local kind=$2 i n
+  REFUSAL=
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  case $kind in
+    reply|settle|receipt) ;;
+    messages) check_messages_run $1; return ;;
+    waiting) check_waiting_run $1; return ;;
+    pending) check_pending_run $1; return ;;
+    outcome) check_outcome_run $1; return ;;
+    *) refuse $kind shape; return 1 ;;
+  esac
+  check_open $1 $kind 16384 || return 1
+  JF=$1
+  case $kind in
+    reply)
+      root_exact $JF item text || { refuse $kind shape; return 1 }
+      body_string item ident || return 1
+      json_type $JF text && [[ $REPLY == string ]] && json_string $JF text || { refuse text shape; return 1 }
+      (( ${#REPLY} >= 1 && ${#REPLY} <= 4000 )) || { refuse text shape; return 1 }
+      screen_into "$REPLY"
+      [[ -z $REPLY ]] || { refuse text $REPLY; return 1 }
+      ;;
+    settle)
+      root_exact $JF item || { refuse $kind shape; return 1 }
+      body_string item ident || return 1
+      ;;
+    receipt)
+      root_exact $JF ids || { refuse $kind shape; return 1 }
+      json_type $JF ids && [[ $REPLY == array ]] && json_count $JF ids || { refuse ids shape; return 1 }
+      n=$REPLY
+      (( n >= 1 && n <= 200 )) || { refuse ids shape; return 1 }
+      for ((i = 0; i < n; i++)); do
+        if (( EPOCHREALTIME > DEADLINE )); then refuse ids.$i late; return 1; fi
+        body_string ids.$i msgid || return 1
+      done
+      ;;
+  esac
+  return 0
+}
+
+# check_messages <file>: the body of GET /mac/messages. The text is the principal's, inbound, and is not screened.
+check_messages() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_messages_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+check_messages_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local i n
+  REFUSAL=
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  check_read $1 messages 1048576 || return 1
+  JF=-
+  root_exact $JF messages || { refuse messages shape; return 1 }
+  json_type $JF messages && [[ $REPLY == array ]] && json_count $JF messages || { refuse messages shape; return 1 }
+  n=$REPLY
+  (( n <= 200 )) || { refuse messages shape; return 1 }
+  for ((i = 0; i < n; i++)); do
+    if (( EPOCHREALTIME > DEADLINE )); then refuse messages.$i late; return 1; fi
+    check_keys messages.$i id item from text at pickedUpAt || { refuse messages.$i shape; return 1 }
+    body_string messages.$i.id msgid || return 1
+    body_string messages.$i.item ident || return 1
+    json_expect $JF messages.$i.from string && [[ $REPLY == owner ]] || { refuse messages.$i.from shape; return 1 }
+    json_expect $JF messages.$i.text string && (( ${#REPLY} <= 2000 )) || { refuse messages.$i.text shape; return 1 }
+    body_string messages.$i.at time || return 1
+    json_type $JF messages.$i.pickedUpAt && [[ $REPLY == '(any)' ]] || { refuse messages.$i.pickedUpAt shape; return 1 }
+  done
+  return 0
+}
+
+# late_at <kp>: refuses late when the clock has passed the stop.
+late_at() {
+  if (( EPOCHREALTIME > DEADLINE )); then refuse $1 late; return 1; fi
+  return 0
+}
+
+# check_waiting <file>: the body of GET /mac/waiting, either {messages} or {messages, answers, pendingKey}. It sets
+# W_NEW (1 for the new shape), W_MESSAGES, W_ANSWERS and W_PENDING, all 0 until the body is held.
+typeset -g W_NEW=0 W_MESSAGES=0 W_ANSWERS=0 W_PENDING=0
+typeset -g W_HEAVY=0 W_ASKED_HEAVY=0
+typeset -g W_SEQ=
+# W_SEQ is the answer's seq (a count of 0 to 12 digits), empty when the body has none.
+check_waiting() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_waiting_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+check_waiting_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local msgs ans=0 pk=0 new=0 hv=0 withheavy=0 hasseq=0 seqv=
+  REFUSAL=
+  W_NEW=0 W_MESSAGES=0 W_ANSWERS=0 W_PENDING=0 W_HEAVY=0 W_SEQ=
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  check_read $1 waiting 4096 || return 1
+  JF=-
+  if root_exact $JF messages; then
+    new=0
+  elif late_at waiting && root_exact $JF messages answers pendingKey; then
+    new=1
+  elif late_at waiting && root_exact $JF messages seq; then
+    new=0 hasseq=1
+  elif late_at waiting && root_exact $JF messages answers pendingKey seq; then
+    new=1 hasseq=1
+  elif [[ $W_ASKED_HEAVY == 1 ]] && late_at waiting && root_exact $JF messages answers pendingKey heavy; then
+    new=1
+    withheavy=1
+  elif [[ $W_ASKED_HEAVY == 1 ]] && late_at waiting && root_exact $JF messages answers pendingKey heavy seq; then
+    new=1 hasseq=1
+    withheavy=1
+  else
+    late_at waiting || return 1
+    refuse waiting shape
+    return 1
+  fi
+  late_at messages || return 1
+  json_type $JF messages && [[ $REPLY == integer ]] && json_digits $JF messages || { refuse messages shape; return 1 }
+  msgs=$REPLY
+  if (( new )); then
+    late_at answers || return 1
+    json_type $JF answers && [[ $REPLY == integer ]] && json_digits $JF answers || { refuse answers shape; return 1 }
+    ans=$REPLY
+    late_at pendingKey || return 1
+    json_type $JF pendingKey && [[ $REPLY == integer ]] && json_digits $JF pendingKey && [[ $REPLY == (0|1) ]] || { refuse pendingKey shape; return 1 }
+    pk=$REPLY
+  fi
+  if (( withheavy )); then
+    late_at heavy || return 1
+    json_type $JF heavy && [[ $REPLY == integer ]] && json_digits $JF heavy || { refuse heavy shape; return 1 }
+    hv=$REPLY
+  fi
+  if (( hasseq )); then
+    late_at seq || return 1
+    json_type $JF seq && [[ $REPLY == integer ]] && json_digits $JF seq && [[ $REPLY == (0|[1-9][0-9](#c0,11)) ]] || { refuse seq shape; return 1 }
+    seqv=$REPLY
+  fi
+  W_NEW=$new W_MESSAGES=$msgs W_ANSWERS=$ans W_PENDING=$pk W_HEAVY=$hv W_SEQ=$seqv
+  return 0
+}
+
+# check_pending <file>: the body of GET /mac/pending-key, {spki, fingerprint, at}. It is inbound and held by shape and length only.
+check_pending() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_pending_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+check_pending_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  REFUSAL=
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  check_read $1 pending 4096 || return 1
+  JF=-
+  root_exact $JF spki fingerprint at || { late_at pending || return 1; refuse pending shape; return 1 }
+  body_string spki spki || return 1
+  body_string fingerprint fingerprint || return 1
+  body_string at time || return 1
+  return 0
+}
+
+# check_outcome <file>: the body of POST /mac/answer-receipts, {receipts}, one to 50 of {id, state, commit, reason}.
+check_outcome() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_outcome_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+check_outcome_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local i n state
+  REFUSAL=
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  check_open $1 outcome 16384 || return 1
+  JF=$1
+  root_exact $JF receipts || { late_at outcome || return 1; refuse outcome shape; return 1 }
+  json_type $JF receipts && [[ $REPLY == array ]] && json_count $JF receipts || { refuse receipts shape; return 1 }
+  n=$REPLY
+  (( n >= 1 && n <= 50 )) || { refuse receipts shape; return 1 }
+  for ((i = 0; i < n; i++)); do
+    late_at receipts.$i || return 1
+    check_keys receipts.$i id state commit reason || { late_at receipts.$i || return 1; refuse receipts.$i shape; return 1 }
+    body_string receipts.$i.id answerid || return 1
+    json_type $JF receipts.$i.state && [[ $REPLY == string ]] && json_string $JF receipts.$i.state || { refuse receipts.$i.state shape; return 1 }
+    state=$REPLY
+    [[ $state == (picked-up|landed|not-recorded) ]] || { refuse receipts.$i.state shape; return 1 }
+    if [[ $state == landed ]]; then
+      body_string receipts.$i.commit commit40 || return 1
+    else
+      late_at receipts.$i.commit || return 1
+      json_type $JF receipts.$i.commit && [[ $REPLY == '(any)' ]] || { refuse receipts.$i.commit shape; return 1 }
+    fi
+    if [[ $state == not-recorded ]]; then
+      body_string receipts.$i.reason reason || return 1
+    else
+      late_at receipts.$i.reason || return 1
+      json_type $JF receipts.$i.reason && [[ $REPLY == '(any)' ]] || { refuse receipts.$i.reason shape; return 1 }
+    fi
+  done
+  return 0
+}
+
+# check_answers <file>: the body of GET /mac/answers, {answers, sessions}: 0 to 20 of each, every session named by an answer and every
+# answer naming a session in the body, each answer's kind matching its session's mode. Held by shape and length only, not screened. On
+# success it leaves SESS_AT (session id to its place in sessions, from 0), ANS_SESSION (each answer's session id; the array is
+# numbered from 1, so answer i of the body, from 0, is at i+1) and SESS_NAMED (how many answers name each session).
+typeset -gA SESS_AT SESS_NAMED
+typeset -ga ANS_SESSION
+check_answers() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_answers_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  if (( rc != 0 )); then SESS_AT=() SESS_NAMED=(); ANS_SESSION=(); fi
+  return $rc
+}
+
+# No key text ever reaches an arithmetic expression. An id is only ever an array subscript inside a parameter expansion, and zsh expands
+# every value before it evaluates arithmetic, so what the arithmetic sees is a count, whatever shape the id holds.
+
+# ans_str <kp>: REPLY is the string at kp, read in one call after the clock is tested.
+ans_str() {
+  late_at $1 || return 1
+  json_expect $JF $1 string || { refuse $1 shape; return 1 }
+}
+
+# ans_shaped <kp> <shape-kind>: the string at kp held by a shape.
+ans_shaped() {
+  ans_str $1 || return 1
+  shape_ok $2 "$REPLY" || { refuse $1 shape; return 1 }
+}
+
+# ans_b64 <kp> <min> <max>: base64url characters, between min and max of them.
+ans_b64() {
+  ans_str $1 || return 1
+  [[ -n $REPLY && $REPLY != *[^A-Za-z0-9_-]* ]] && (( ${#REPLY} >= $2 && ${#REPLY} <= $3 )) || { refuse $1 shape; return 1 }
+}
+
+# ans_null <kp>: the value at kp is null.
+ans_null() {
+  late_at $1 || return 1
+  json_type $JF $1 && [[ $REPLY == '(any)' ]] || { refuse $1 shape; return 1 }
+}
+
+check_answers_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local i j n ns kp sid mode kind k
+  local -A smode seen
+  local -a sids
+  REFUSAL=
+  SESS_AT=() SESS_NAMED=()
+  ANS_SESSION=()
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  check_read $1 answers 1048576 || return 1
+  JF=-
+  root_exact $JF answers sessions || { late_at answers || return 1; refuse answers shape; return 1 }
+  late_at answers || return 1
+  json_expect $JF answers array && n=$REPLY && (( n <= 20 )) || { refuse answers shape; return 1 }
+  late_at sessions || return 1
+  json_expect $JF sessions array && ns=$REPLY && (( ns <= 20 )) || { refuse sessions shape; return 1 }
+  for ((j = 0; j < ns; j++)); do
+    kp=sessions.$j
+    late_at $kp || return 1
+    check_keys $kp id mode key publicKey from until authenticatorData clientDataJSON signature deviceKey deviceSignature switch switchFrom || { late_at $kp || return 1; refuse $kp shape; return 1 }
+    ans_shaped $kp.id answerid || return 1
+    sid=$REPLY
+    [[ -z ${SESS_AT[$sid]-} ]] || { refuse $kp.id shape; return 1 }
+    ans_str $kp.mode || return 1
+    [[ $REPLY == (on|off) ]] || { refuse $kp.mode shape; return 1 }
+    mode=$REPLY
+    ans_shaped $kp.key fingerprint || return 1
+    ans_shaped $kp.publicKey pubkey || return 1
+    ans_shaped $kp.from certtime || return 1
+    if [[ $mode == on ]]; then
+      ans_shaped $kp.until certtime || return 1
+    else
+      ans_str $kp.until || return 1
+      [[ $REPLY == - ]] || { refuse $kp.until shape; return 1 }
+    fi
+    ans_b64 $kp.authenticatorData 50 1400 || return 1
+    ans_b64 $kp.clientDataJSON 1 4000 || return 1
+    ans_b64 $kp.signature 8 96 || return 1
+    if [[ $mode == on ]]; then
+      for k in deviceKey deviceSignature switch switchFrom; do ans_null $kp.$k || return 1; done
+    else
+      ans_shaped $kp.deviceKey pubkey || return 1
+      ans_shaped $kp.deviceSignature rawsig || return 1
+      ans_shaped $kp.switch answerid || return 1
+      ans_shaped $kp.switchFrom certtime || return 1
+    fi
+    SESS_AT[$sid]=$j
+    SESS_NAMED[$sid]=0
+    smode[$sid]=$mode
+    sids+=($sid)
+  done
+  for ((i = 0; i < n; i++)); do
+    kp=answers.$i
+    late_at $kp || return 1
+    check_keys $kp id session item kind choice text day rev builtFrom signature || { late_at $kp || return 1; refuse $kp shape; return 1 }
+    ans_shaped $kp.id answerid || return 1
+    [[ -z ${seen[$REPLY]-} ]] || { refuse $kp.id shape; return 1 }
+    seen[$REPLY]=1
+    ans_shaped $kp.session answerid || return 1
+    sid=$REPLY
+    [[ -n ${SESS_AT[$sid]-} ]] || { refuse $kp.session shape; return 1 }
+    ans_shaped $kp.item ident || return 1
+    ans_str $kp.kind || return 1
+    kind=$REPLY
+    [[ $kind == (tap|confirmed|tap-off|confirmed-off) ]] || { refuse $kp.kind shape; return 1 }
+    if [[ ${smode[$sid]} == on ]]; then
+      [[ $kind == (tap|confirmed) ]] || { refuse $kp.kind shape; return 1 }
+    else
+      [[ $kind == (tap-off|confirmed-off) ]] || { refuse $kp.kind shape; return 1 }
+    fi
+    ans_str $kp.choice || return 1
+    [[ $REPLY == (proposed|option) ]] || { refuse $kp.choice shape; return 1 }
+    ans_str $kp.text || return 1
+    (( ${#REPLY} >= 1 )) || { refuse $kp.text shape; return 1 }
+    (( ${#REPLY} <= 8000 )) || { refuse $kp.text too-long; return 1 }
+    ans_shaped $kp.day day || return 1
+    ans_shaped $kp.rev hex64 || return 1
+    ans_shaped $kp.builtFrom commit40 || return 1
+    ans_shaped $kp.signature rawsig || return 1
+    ANS_SESSION[i+1]=$sid
+    SESS_NAMED[$sid]=$(( ${SESS_NAMED[$sid]:-0} + 1 ))
+  done
+  for ((j = 1; j <= ns; j++)); do
+    [[ ${SESS_NAMED[${sids[j]}]:-0} != 0 ]] || { refuse sessions.$((j - 1)) shape; return 1 }
+  done
+  return 0
+}
+
+# check_heavy <file>: the body of GET /mac/heavy, {approvals}: 0 to 20 approvals of exactly ten keys, each held by shape and length only,
+# never screened or rewritten. HEAVY_PROJECT is the project the courier last put up; an approval's project must equal it.
+typeset -g HEAVY_PROJECT=
+check_heavy() {
+  emulate -L zsh
+  unsetopt err_return
+  local REPLY
+  local -a reply
+  check_heavy_run $@
+  local rc=$?
+  JF=
+  DEADLINE=0
+  return $rc
+}
+
+check_heavy_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  unsetopt err_return
+  local i n rc whole aj
+  local -A seen
+  HEAVY_IDS=() HEAVY_BYTES=()
+  REFUSAL=
+  (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
+  check_read $1 heavy 1048576 || return 1
+  JF=-
+  root_exact $JF approvals || { late_at heavy || return 1; refuse heavy shape; return 1 }
+  late_at approvals || return 1
+  json_expect $JF approvals array && n=$REPLY && (( n <= 20 )) || { refuse approvals shape; return 1 }
+  whole=$JB
+  # Each approval is taken out of the body once, and every rule is read from that one smaller copy. Its bytes are what a file will hold.
+  for ((i = 0; i < n; i++)); do
+    late_at approvals.$i || return 1
+    aj=$(plu -extract approvals.$i json -o - -) || { refuse approvals.$i shape; return 1 }
+    JB=$aj
+    HV_PFX=approvals.$i.
+    check_heavy_one $i
+    rc=$?
+    JB=$whole
+    (( rc == 0 )) || return 1
+    [[ -z ${seen[$HV_ID]-} ]] || { refuse approvals.$i.id shape; return 1 }
+    seen[$HV_ID]=1
+    HEAVY_IDS+=($HV_ID)
+    HEAVY_BYTES+=($aj)
+  done
+  return 0
+}
+
+typeset -g HV_PFX= HV_ID=
+typeset -ga HEAVY_IDS HEAVY_BYTES
+
+# hv_str <key in the approval>: REPLY is the string there; a refusal names the place in the body.
+hv_str() {
+  late_at $HV_PFX$1 || return 1
+  json_expect - $1 string || { refuse $HV_PFX$1 shape; return 1 }
+}
+
+hv_shaped() {
+  hv_str $1 || return 1
+  shape_ok $2 "$REPLY" || { refuse $HV_PFX$1 shape; return 1 }
+}
+
+hv_b64() {
+  hv_str $1 || return 1
+  [[ -n $REPLY && $REPLY != *[^A-Za-z0-9_-]* ]] && (( ${#REPLY} >= $2 && ${#REPLY} <= $3 )) || { refuse $HV_PFX$1 shape; return 1 }
+}
+
+# check_heavy_one <i>: one approval, held in JB as its own object; HV_PFX names it in the body. It sets HV_ID.
+check_heavy_one() {
+  local j np nt pkey
+  local -a pkeys uniq
+  late_at ${HV_PFX%.} || return 1
+  root_exact - id project action params text textHash from authenticatorData clientDataJSON signature || { late_at ${HV_PFX%.} || return 1; refuse ${HV_PFX%.} shape; return 1 }
+  hv_shaped id answerid || return 1
+  HV_ID=$REPLY
+  hv_str project || return 1
+  [[ $REPLY == "$HEAVY_PROJECT" ]] || { refuse ${HV_PFX}project shape; return 1 }
+  hv_str action || return 1
+  [[ $REPLY =~ '^[a-z][a-z0-9-]{1,31}$' ]] || { refuse ${HV_PFX}action shape; return 1 }
+  late_at ${HV_PFX}params || return 1
+  json_expect - params dictionary || { refuse ${HV_PFX}params shape; return 1 }
+  pkeys=("${reply[@]}")
+  np=${#pkeys}
+  (( np >= 1 && np <= 8 )) || { refuse ${HV_PFX}params shape; return 1 }
+  # A key holds one shape before its value is read: no newline, dot or space, so what plutil listed is the keys, each once.
+  for pkey in "${pkeys[@]}"; do
+    [[ $pkey == [a-z][a-z0-9](#c0,31) ]] || { refuse ${HV_PFX}params shape; return 1 }
+  done
+  uniq=(${(u)pkeys})
+  (( ${#uniq} == np )) || { refuse ${HV_PFX}params shape; return 1 }
+  for pkey in "${pkeys[@]}"; do
+    hv_str params.$pkey || return 1
+  done
+  late_at ${HV_PFX}text || return 1
+  json_expect - text array && nt=$REPLY && (( nt >= 1 && nt <= 40 )) || { refuse ${HV_PFX}text shape; return 1 }
+  for ((j = 0; j < nt; j++)); do
+    hv_str text.$j || return 1
+  done
+  hv_shaped textHash hex64 || return 1
+  hv_shaped from heavytime || return 1
+  hv_b64 authenticatorData 50 1400 || return 1
+  hv_b64 clientDataJSON 1 4000 || return 1
+  hv_b64 signature 8 96 || return 1
+  return 0
+}
+
+# ---- the run ----------------------------------------------------------------------------
+
+# The run carries the spool both ways. Every file it writes is opened without following a
+# link; every file it sends is first copied to a fixed name in the state folder and checked
+# there, and that same copy is what goes out.
+
+typeset -g S_SPOOL S_STATE S_LOG CFG CODE OUT VARS BASE_P
+typeset -gA FOLDER_ID
+# The list form: a project's run sets these (in its own subshell) from its id; all four are empty in the single form. M_P and M_ID are the
+# machine's own folder, as the parent entered it (the physical path, and its device and inode).
+typeset -g KEY_SFX= MAC_PFX= LIST_ID= M_P= M_ID=
+# FLAG_RAISED is 1 in a project's run that wrote its project flag (list form). Its child ends with RAISED_STATUS then, and with 0 otherwise.
+typeset -gi FLAG_RAISED=0
+readonly RAISED_STATUS=70
+typeset -g OUTBOX_STATUS= DISPLAY_LOG=none OUTBOX_LOG=0/0/0 WAITING_LOG=error:000 FLAG_LOG=0 KEY_LOG=missing
+typeset -g ANSWERS_LOG=none HELD_LOG=0 PENDING_LOG=none HEAVY_LOG= WAKE=unknown
+# The hold: the ages (seconds into the run) between which a hold may start and must end, the least gap between two waiting
+# requests, the most requests and local rounds a run makes, and the seconds curl may run past the hold asked for.
+readonly HOLD_START_AGE=50 HOLD_END_AGE=55 WAIT_FLOOR=5 WAITS_MAX=6 LOCAL_ROUNDS_MAX=3 HOLD_EXTRA=10
+# The floor is timed from before the request is forked; the site stamps its own start later, so the margin keeps the gap it sees at 5 s or more.
+readonly WAIT_MARGIN=0.5
+typeset -g POLL_N=0 POLL_WOKEN=0 POLL_CODE=0 LOCAL_N=0 LOCAL_FAILED=0 WAIT_SEQ_IN= LAST_SEQ=
+typeset -gF RUN_START=0 NEXT_LOCAL=0
+typeset -gA ERRS
+# The ids of the answers delivered in this run, in memory only: the log's answers= counts the distinct ones.
+typeset -ga ANS_IDS
+# The ids of the heavy approvals the site took a receipt for in this run, in memory only: the log's heavy= counts the distinct ones.
+typeset -ga HV_RUN_IDS
+
+# slurp <file> <max>: REPLY is the content (about max bytes at most). Returns 0, 1 (absent) or 2 (a link, or not a plain file).
+slurp() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local file=$1 max=$2 fd chunk acc=
+  local -A st
+  REPLY=
+  [[ -L $file ]] && return 2
+  [[ -e $file ]] || return 1
+  [[ -f $file ]] || return 2
+  sysopen -r -o nofollow,nonblock -u fd -- $file || return 2
+  if ! zstat -f $fd -H st || (( (${st[mode]} & 8#170000) != 8#100000 )); then
+    exec {fd}<&-
+    return 2
+  fi
+  while sysread -i $fd chunk; do
+    acc+=$chunk
+    (( ${#acc} > max )) && break
+  done
+  exec {fd}<&-
+  REPLY=$acc
+  return 0
+}
+
+# put_file <file> <content>: creates or empties the file (mode 600) without following a link, then writes the content.
+put_file() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local file=$1 data=$2 fd n
+  [[ -L $file ]] && return 1
+  [[ ! -e $file || -f $file ]] || return 1
+  sysopen -w -o creat,trunc,nofollow -m 600 -u fd -- $file || return 1
+  while (( ${#data} > 0 )); do
+    if ! syswrite -c n -o $fd -- $data; then
+      exec {fd}<&-
+      return 1
+    fi
+    (( n > 0 )) || { exec {fd}<&-; return 1 }
+    data=${data[n+1,-1]}
+  done
+  exec {fd}<&-
+  return 0
+}
+
+# plain_or_absent <file>: nothing there, or a plain file owned by the account.
+plain_or_absent() {
+  local -A st
+  [[ -e $1 || -L $1 ]] || return 0
+  zstat -L -H st -- $1 || return 1
+  (( (${st[mode]} & 8#170000) == 8#100000 && ${st[uid]} == S_UID ))
+}
+
+# dir_ok <dir> <name>: records the folder's device and inode under name; a folder (made, mode 700, if missing), not a link, owned by the account.
+dir_ok() {
+  local -A st
+  [[ -e $1 || -L $1 ]] || mkdir -m 700 $1 || return 1
+  zstat -L -H st -- $1 || return 1
+  FOLDER_ID[$2]=${st[device]}:${st[inode]}
+  (( (${st[mode]} & 8#170000) == 8#040000 && ${st[uid]} == S_UID ))
+}
+
+readonly WAKE_LABEL=local.wideawake.wake WAKE_READ_LIMIT=5
+
+# lc_run <keep|drop> <deadline> <launchctl args>: runs the launchctl program, read-only, with its output reaching the shell only
+# through a pipe. REPLY is the output when keep (at most 65536 bytes). Returns the program's exit status, or 124 when the
+# deadline passed or the output was too long.
+lc_run() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local mode=$1 fd pid chunk acc= rc left
+  local -F deadline=$2
+  shift 2
+  REPLY=
+  coproc $LAUNCHCTL $@ 2>&-
+  pid=$!
+  exec {fd}<&p
+  while true; do
+    (( left = (deadline - EPOCHREALTIME) * 100 ))
+    if (( left < 1 )) || ! zselect -t ${left%.*} -r $fd; then
+      kill -KILL $pid
+      wait $pid
+      exec {fd}<&-
+      return 124
+    fi
+    sysread -i $fd chunk
+    rc=$?
+    (( rc == 5 )) && break
+    if (( rc != 0 )); then
+      kill -KILL $pid
+      wait $pid
+      exec {fd}<&-
+      return 124
+    fi
+    if [[ $mode == keep ]]; then
+      acc+=$chunk
+      if (( ${#acc} > 65536 )); then
+        kill -KILL $pid
+        wait $pid
+        exec {fd}<&-
+        return 124
+      fi
+    fi
+  done
+  exec {fd}<&-
+  wait $pid
+  rc=$?
+  REPLY=$acc
+  acc=
+  return $rc
+}
+
+# wake_state: WAKE is on, off, unloaded, missing or unknown, from two read-only launchctl calls under one WAKE_READ_LIMIT seconds.
+# The disabled list is read with the installer's own pattern (mac/install/wideawake-install, load_jobs). Only print's exit status is used.
+# The header is accepted in two forms only: the first line exactly "disabled services = {", or (as this macOS prints it) one empty first line and then a second line of exactly one tab and that text.
+wake_state() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  unsetopt err_return
+  local out line rc first second
+  local -F deadline
+  local -A off
+  local plist=$S_HOME/Library/LaunchAgents/$WAKE_LABEL.plist
+  WAKE=unknown
+  (( deadline = EPOCHREALTIME + WAKE_READ_LIMIT ))
+  lc_run keep $deadline print-disabled gui/$S_UID
+  rc=$?
+  (( rc == 0 )) || return 0
+  out=$REPLY
+  REPLY=
+  first=${out%%$'\n'*}
+  second=${${out#*$'\n'}%%$'\n'*}
+  [[ $first == 'disabled services = {' || ( -z $first && $out == $'\n'* && $second == $'\tdisabled services = {' ) ]] || return 0
+  for line in "${(@f)out}"; do
+    [[ $line == [[:space:]]#'"'(#b)([^\"]##)'"'' => '(disabled|true)[[:space:]]# ]] && off[${match[1]}]=1
+  done
+  if (( ${+off[$WAKE_LABEL]} )); then WAKE=off; return 0; fi
+  if [[ -L $plist || ! -f $plist ]]; then WAKE=missing; return 0; fi
+  lc_run drop $deadline print gui/$S_UID/$WAKE_LABEL
+  rc=$?
+  if (( rc == 0 )); then WAKE=on
+  elif (( rc == 113 )); then WAKE=unloaded
+  else WAKE=unknown
+  fi
+  return 0
+}
+
+# read_secret <service>: REPLY is the keychain's value. Returns 0, 1 (missing) or 2 (no answer in 10 seconds).
+# The program's output reaches the shell only through a pipe; nothing is written to a file.
+read_secret() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local svc=$1 fd pid chunk acc= rc left
+  local -F deadline
+  REPLY=
+  coproc $SECURITY find-generic-password -s $svc -a mac -w $S_HOME/Library/Keychains/login.keychain-db 2>&-
+  pid=$!
+  exec {fd}<&p
+  (( deadline = EPOCHREALTIME + 10 ))
+  while true; do
+    (( left = (deadline - EPOCHREALTIME) * 100 ))
+    if (( left < 1 )) || ! zselect -t ${left%.*} -r $fd; then
+      kill -KILL $pid
+      wait $pid
+      exec {fd}<&-
+      return 2
+    fi
+    sysread -i $fd chunk
+    rc=$?
+    (( rc == 5 )) && break
+    if (( rc != 0 )); then
+      kill -KILL $pid
+      wait $pid
+      exec {fd}<&-
+      return 1
+    fi
+    acc+=$chunk
+    if (( ${#acc} > 200 )); then
+      kill -KILL $pid
+      wait $pid
+      exec {fd}<&-
+      return 1
+    fi
+  done
+  exec {fd}<&-
+  wait $pid
+  rc=$?
+  chunk=
+  (( rc == 0 )) || { acc=; return 1 }
+  REPLY=${acc%$'\n'}
+  acc=
+  return 0
+}
+
+# enter <folder>: the courier works inside one of its folders (spool, state, log, spool/outbox) at a time,
+# with the folder held as the working directory and every file named bare. The folder is
+# entered by its physical path, so a folder swapped for a link, or a parent swapped, is refused
+# here and a swap after the entry cannot redirect a write.
+enter() {
+  local -A st
+  [[ -d $BASE_P/$1 && ! -L $BASE_P/$1 ]] || return 1
+  cd -P -- $BASE_P/$1 || return 1
+  [[ $PWD == "$BASE_P/$1" ]] || return 1
+  # $PWD comes from the path text, not from the move: the folder itself is compared with the one checked.
+  zstat -H st -- . || return 1
+  (( (${st[mode]} & 8#170000) == 8#040000 && ${st[uid]} == S_UID )) && [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[$1]-}" ]]
+}
+
+# call <GET|PUT|POST> <route> <body file or empty> [curl args...]: CODE is the HTTP status (000 when none).
+# The key goes in as two config lines on standard input, from a builtin. The answer goes to $OUT,
+# opened here (new, no link) and handed to curl as a descriptor: curl opens no path of its own.
+call() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  unsetopt err_return
+  # the list form's call prefix is empty (the single form) or exactly p/<id>/ with an id of the list's rule; anything else sends nothing
+  CODE=000
+  [[ $MAC_PFX == (|p/[a-z0-9-](#c1,20)/) ]] || return 0
+  # the prefix goes in front of the route name before it is read
+  set -- "$1" "$MAC_PFX$2" "${@[3,-1]}"
+  local method=$1 route=$2 body=$3 ofd
+  shift 3
+  CODE=000
+  rm -f $OUT
+  [[ -e $OUT || -L $OUT ]] && return 0
+  sysopen -w -o creat,excl,nofollow -m 600 -u ofd -- $OUT || return 0
+  local -a a=(-q -K - --cacert /etc/ssl/cert.pem --proto '=https' --noproxy '*' --max-redirs 0 --max-time 20 -sS -o /dev/fd/$ofd -w '%{http_code}')
+  [[ $method == PUT ]] && a+=(-X PUT)
+  [[ -z $body ]] || a+=(-H 'Content-Type: application/json' --data-binary @$body)
+  a+=($@)
+  CODE=$(print -r -- $CFG | $CURL $a https://$S_HOST/mac/$route 2>&-)
+  exec {ofd}<&-
+  [[ $CODE == [0-9][0-9][0-9] ]] || CODE=000
+  return 0
+}
+
+# refusal_text: the last refusal as <keypath>:<rule>, with nothing outside a safe set of characters.
+refusal_text() {
+  local -a w=(${=REFUSAL})
+  local kp=${w[2]-display} rule=${w[3]-shape}
+  print -r -- "${kp//[^][A-Za-z0-9._]/?}:${rule//[^A-Za-z0-9-]/?}"
+}
+
+# deliver_bytes <content> <name in the folder> [folder, spool by default]: the checked bytes, held in memory, go into the folder under a staging name and are renamed there, in the one folder. A destination that is a link or a folder is refused. What was checked is what is written.
+deliver_bytes() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local content=$1 name=$2 folder=${3-spool}
+  enter $folder || return 1
+  [[ -L $name || -d $name ]] && return 1
+  plain_or_absent $name || return 1
+  put_file .staged $content || return 1
+  [[ -L $name || -d $name ]] && { rm -f .staged; return 1 }
+  mv -f .staged $name || { rm -f .staged; return 1 }
+  return 0
+}
+
+# display_is_mine: in the list form, the checked copy (.send, in the state folder) names this project: its project.id is LIST_ID. A display
+# naming another project is refused, as a display whose project.id is out of shape is. In the single form it is always so.
+display_is_mine() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local REPLY
+  [[ -z $LIST_ID ]] && return 0
+  if json_expect .send project.id string && [[ $REPLY == "$LIST_ID" ]]; then return 0; fi
+  refuse project.id shape
+  return 1
+}
+
+do_display() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local cur rc rule count
+  local -a w
+  DISPLAY_LOG=none
+  enter spool || { WAITING_LOG=error:link; return 1 }
+  slurp display.json 1048577
+  rc=$?
+  (( rc == 1 )) && return 0
+  (( rc == 2 )) && { DISPLAY_LOG=refused:display:link; return 0 }
+  cur=$REPLY
+  enter state || { WAITING_LOG=error:link; return 1 }
+  slurp sent-display.json 1048577 && [[ $REPLY == "$cur" ]] && { DISPLAY_LOG=same; return 0 }
+  slurp refused-display.json 1048577 && [[ $REPLY == "$cur" ]] && { DISPLAY_LOG=same; return 0 }
+  put_file .send $cur || { DISPLAY_LOG=refused:display:link; return 0 }
+  if ! check_display .send || ! display_is_mine; then
+    DISPLAY_LOG=refused:$(refusal_text)
+    # A refusal the file itself caused (.send is now a link or not a plain file) says nothing about the display: nothing is recorded.
+    if [[ -L .send || ! -f .send ]]; then return 0; fi
+    w=(${=REFUSAL})
+    rule=${w[3]-shape}
+    if [[ $rule == late ]]; then
+      # A display the clock stopped is tried again; the third run in a row that it stops is remembered.
+      count=1
+      if slurp late-display.json 1048577 && [[ $REPLY == "$cur" ]]; then
+        slurp late-display.count 20
+        [[ ${REPLY//[[:space:]]/} == (0|[1-9][0-9](#c0,2)) ]] && count=$(( ${REPLY//[[:space:]]/} + 1 ))
+      fi
+      # The count goes first: a stop between the two writes leaves a count beside another display's bytes, which restarts it.
+      if put_file late-display.count $count; then
+        put_file late-display.json $cur
+        (( count >= 3 )) && put_file refused-display.json $cur
+      fi
+    else
+      rm -f late-display.count late-display.json
+      put_file refused-display.json $cur
+    fi
+    return 0
+  fi
+  OUT=.resp
+  call PUT display .send
+  enter state || { WAITING_LOG=error:link; return 1 }
+  case $CODE in
+    204) rm -f late-display.count late-display.json; put_file sent-display.json $cur; DISPLAY_LOG=sent ;;
+    401|403|429) DISPLAY_LOG=status:$CODE; return 1 ;;
+    400|404|409|413|422) rm -f late-display.count late-display.json; put_file refused-display.json $cur; DISPLAY_LOG=status:$CODE ;;
+    *) DISPLAY_LOG=status:$CODE ;;
+  esac
+  return 0
+}
+
+# clear_late_outbox <file name>: in the state folder, removes late-outbox when it holds this name.
+clear_late_outbox() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  slurp late-outbox 300 && [[ ${${=REPLY}[1]-} == $1 ]] && rm -f late-outbox
+  return 0
+}
+
+do_outbox() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local f kind route sent=0 kept=0 dropped=0 stopped=0 halted=0 body rule count
+  local -a files w
+  enter spool/outbox || { WAITING_LOG=error:link; return 1 }
+  files=([0-9](#c13)-[0-9a-f](#c8)-(reply|settle|receipt|outcome).json(N.on[1,50]))
+  for f in $files; do
+    if (( stopped )); then (( kept++ )); continue; fi
+    kind=${${f:r}##*-}
+    case $kind in reply) route=replies ;; settle) route=settle ;; outcome) route=answer-receipts ;; *) route=receipts ;; esac
+    enter spool/outbox || { OUTBOX_LOG=$sent/$(( kept + 1 ))/$dropped; WAITING_LOG=error:link; return 1 }
+    if ! slurp $f 16385; then
+      rm -f $f
+      (( dropped++ ))
+      enter state && clear_late_outbox $f
+      continue
+    fi
+    body=$REPLY
+    enter state || { OUTBOX_LOG=$sent/$(( kept + 1 ))/$dropped; WAITING_LOG=error:link; return 1 }
+    # .send cannot be written (a link, a folder or a FIFO was put there): the file is kept and the run stops.
+    if ! put_file .send $body; then (( kept++ )); stopped=1; halted=1; continue; fi
+    rule=
+    if ! check_body .send $kind; then
+      # A refusal the file itself caused (.send is now a link or not a plain file) says nothing about this outbox file: it is kept and the run stops.
+      if [[ -L .send || ! -f .send ]]; then (( kept++ )); stopped=1; halted=1; continue; fi
+      w=(${=REFUSAL})
+      rule=${w[3]-shape}
+    fi
+    if [[ -n $rule ]]; then
+      if [[ $rule == late ]]; then
+        # A file the clock stopped is kept and tried again; the third run in a row that it stops drops it.
+        count=1
+        slurp late-outbox 300 && [[ ${${=REPLY}[1]-} == $f && ${${=REPLY}[2]-} == (0|[1-9][0-9](#c0,2)) ]] && count=$(( ${${=REPLY}[2]} + 1 ))
+        if (( count < 3 )); then
+          put_file late-outbox "$f $count"
+          (( kept++ ))
+          stopped=1
+          continue
+        fi
+        OUTBOX_STATUS=late
+      fi
+      clear_late_outbox $f
+      enter spool/outbox && rm -f $f
+      (( dropped++ ))
+      continue
+    fi
+    OUT=.resp
+    call POST $route .send
+    case $CODE in 2??|400|404|409|413|422) clear_late_outbox $f ;; esac
+    enter spool/outbox || { OUTBOX_LOG=$sent/$(( kept + 1 ))/$dropped; WAITING_LOG=error:link; return 1 }
+    case $CODE in
+      2??) rm -f $f; (( sent++ )) ;;
+      400|404|409|413|422) rm -f $f; (( dropped++ )); OUTBOX_STATUS=$CODE ;;
+      401|403|429) (( kept++ )); stopped=1; halted=1; OUTBOX_STATUS=$CODE ;;
+      *) (( kept++ )); stopped=1 ;;
+    esac
+  done
+  OUTBOX_LOG=$sent/$kept/$dropped
+  (( halted )) && return 1
+  return 0
+}
+
+# flags_mark: records, for each project to run (L_IDS), the mtime of its own flag (L_SPOOL/<id>/spool/flag) in FLAG_MARK; 0 when there is no flag, or
+# it is a link or not a plain file. The mtime is whole seconds, so a flag rewritten in the same second as the mark is not seen as newer; the
+# mark is taken at the start of a run, and an earlier run's flag is older than that.
+typeset -gA FLAG_MARK
+flags_mark() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local id
+  FLAG_MARK=()
+  for id in $L_IDS; do flag_mtime $id; FLAG_MARK[$id]=$REPLY; done
+  return 0
+}
+
+# flag_mtime <id>: REPLY is the mtime of that project's flag, or 0.
+flag_mtime() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local -A st
+  REPLY=0
+  [[ -L ${L_SPOOL[$1]}/spool/flag ]] && return 0
+  zstat -L -H st -- ${L_SPOOL[$1]}/spool/flag 2>/dev/null || return 0
+  (( (${st[mode]} & 8#170000) == 8#100000 )) && REPLY=${st[mtime]}
+  return 0
+}
+
+# flags_changed: returns 0 when a project's flag is newer than its mark.
+flags_changed() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local id
+  for id in $L_IDS; do
+    flag_mtime $id
+    (( REPLY > ${FLAG_MARK[$id]-0} )) && return 0
+  done
+  return 1
+}
+
+# machine_flag_due <status>...: returns 0 when the machine's flag is to be written: a child ended with RAISED_STATUS, or a project flag is newer than
+# its mark, whatever the statuses (a child that was killed after it raised its flag has no say).
+machine_flag_due() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local s
+  for s in $@; do (( s == RAISED_STATUS )) && return 0; done
+  flags_changed
+}
+
+# machine_flag: writes waiting to the machine's own flag (M_P/flag). Only the parent calls it: once for each project flag change it sees while the
+# children run, and once more after the last has ended when machine_flag_due says a change was not yet written. The folder is
+# entered by its physical path and compared with the device and inode the run recorded; a link, at the folder or at the flag, is refused.
+# It leaves the working directory in the machine folder.
+machine_flag() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local -A st
+  [[ -n $M_P && -n $M_ID ]] || return 1
+  [[ -d $M_P && ! -L $M_P ]] || return 1
+  cd -P -- $M_P || return 1
+  [[ $PWD == "$M_P" ]] || return 1
+  zstat -H st -- . || return 1
+  (( (${st[mode]} & 8#170000) == 8#040000 && ${st[uid]} == S_UID )) && [[ ${st[device]}:${st[inode]} == "$M_ID" ]] || return 1
+  put_file flag $'waiting\n'
+}
+
+# flag_ids <chat|tap> <id>...: every id not yet in state/flagged is added there, and spool/flag gets waiting. For chat
+# ids, spool/flag-chat gets waiting first, so the wake finds it as new as the flag. Returns 1 only when a folder cannot be entered.
+flag_ids() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local mid kind=$1
+  shift
+  local -a lines fresh
+  enter state || return 1
+  slurp flagged 200000
+  lines=("${(@f)REPLY}")
+  lines=(${lines:#})
+  for mid in $@; do (( ${lines[(Ie)$mid]} )) || fresh+=($mid); done
+  (( ${#fresh} > 0 )) || return 0
+  enter spool || return 1
+  [[ $kind == chat ]] && { put_file flag-chat $'waiting\n' || true }
+  put_file flag $'waiting\n' || return 0
+  FLAG_LOG=1
+  # in the list form the child says so by its exit status (RAISED_STATUS), and the parent alone writes the machine's own flag
+  [[ -z $LIST_ID ]] || FLAG_RAISED=1
+  lines+=($fresh)
+  (( ${#lines} <= 1000 )) || lines=(${lines[-1000,-1]})
+  enter state || return 1
+  put_file flagged "${(F)lines}"$'\n'
+  return 0
+}
+
+# held_call <hold seconds, 0 for none> [since]: the waiting request, run in the background by wait_request. It writes only .wait and
+# .wait-code, in the state folder, so it shares no file with the display and the outbox. If the folder cannot be entered it writes nothing.
+held_call() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local hold=$1 since=${2-}
+  local -a more=()
+  enter state || return 1
+  OUT=.wait
+  (( hold > 0 )) && more=(-H "Wideawake-Hold: $hold" --max-time $(( hold + HOLD_EXTRA )))
+  [[ -z $since ]] || more+=(-H "Wideawake-Since: $since")
+  local -a ask=()
+  [[ $S_HEAVY == on ]] && ask=(-H 'Wideawake-Heavy: 1')
+  call GET waiting '' -H 'Wideawake-Courier: 2' $ask -H "Wideawake-Wake: $WAKE" $more --max-filesize 4096
+  put_file .wait-code $CODE
+}
+
+# first_err <log name>...: remembers the first error each log held, so a later success does not hide it.
+first_err() {
+  local n
+  for n in $@; do
+    [[ -z ${ERRS[$n]-} && ${(P)n} == (error|refused|status):* ]] && ERRS[$n]=${(P)n}
+  done
+  return 0
+}
+
+# snap_local: remembers what the last round looked at (the outbox's names, the display's bytes), so a file kept after a failed send
+# or a display that was refused is not a new change, and the same failure is not tried again every second.
+typeset -ga LOCAL_FILES
+typeset -g LOCAL_DISPLAY=
+snap_local() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  LOCAL_FILES=()
+  LOCAL_DISPLAY=
+  enter spool/outbox && LOCAL_FILES=([0-9](#c13)-[0-9a-f](#c8)-(reply|settle|receipt|outcome).json(N.on))
+  enter spool && slurp display.json 1048577 && LOCAL_DISPLAY=$REPLY
+  return 0
+}
+
+# local_due: 0 when the outbox has a file the last round did not see, or display.json is new and is not the last one sent (or refused).
+local_due() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local cur f
+  local -a files
+  enter spool/outbox || return 1
+  files=([0-9](#c13)-[0-9a-f](#c8)-(reply|settle|receipt|outcome).json(N.on))
+  for f in $files; do (( ${LOCAL_FILES[(Ie)$f]} )) || return 0; done
+  enter spool || return 1
+  slurp display.json 1048577 || return 1
+  cur=$REPLY
+  [[ $cur == "$LOCAL_DISPLAY" ]] && return 1
+  enter state || return 1
+  slurp sent-display.json 1048577 && [[ $REPLY == "$cur" ]] && return 1
+  slurp refused-display.json 1048577 && [[ $REPLY == "$cur" ]] && return 1
+  return 0
+}
+
+# local_round: display and outbox, as at the start of the run. A failure (a 401, 403 or 429) ends local rounds and holds for the run.
+local_round() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local d=$DISPLAY_LOG o=$OUTBOX_LOG
+  local -a a b
+  (( LOCAL_N++ ))
+  snap_local
+  OUTBOX_LOG=0/0/0
+  if do_display && do_outbox; then :; else LOCAL_FAILED=1; fi
+  [[ $DISPLAY_LOG == (none|same) ]] && DISPLAY_LOG=$d
+  # the outbox counts of the run's rounds add up
+  a=(${(s:/:)o})
+  b=(${(s:/:)OUTBOX_LOG})
+  OUTBOX_LOG=$(( a[1] + b[1] ))/${b[2]}/$(( a[3] + b[3] ))
+  first_err DISPLAY_LOG
+  [[ $WAITING_LOG == error:link ]] && first_err WAITING_LOG
+  return 0
+}
+
+# tick_local: at most once a second, a local round when something changed and rounds remain.
+tick_local() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  (( LOCAL_FAILED == 0 && LOCAL_N < LOCAL_ROUNDS_MAX && EPOCHREALTIME >= NEXT_LOCAL )) || return 0
+  (( NEXT_LOCAL = EPOCHREALTIME + 1 ))
+  local_due || return 0
+  local_round
+}
+
+# wait_request <hold> [since]: one waiting request, held in the background while local changes go on. CODE is its status.
+wait_request() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local pid
+  enter state || { WAITING_LOG=error:link; return 1 }
+  rm -f .wait .wait-code
+  # held_call asks with Wideawake-Heavy: 1 only when the settings say heavy=on; the body is checked here, in the parent, so the flag is set here.
+  W_ASKED_HEAVY=0
+  [[ $S_HEAVY == on ]] && W_ASKED_HEAVY=1
+  held_call $1 ${2-} &
+  pid=$!
+  while kill -0 $pid 2>/dev/null; do
+    tick_local
+    zselect -t 10
+  done
+  wait $pid
+  CODE=000
+  enter state || { WAITING_LOG=error:link; return 1 }
+  if slurp .wait-code 20; then
+    REPLY=${REPLY//[[:space:]]/}
+    [[ $REPLY == [0-9][0-9][0-9] ]] && CODE=$REPLY
+  fi
+  return 0
+}
+
+# logs_clean: the six logs that concern what arrives hold only counts or the words the code writes on success, and none held an error.
+logs_clean() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  local n
+  for n in WAITING_LOG ANSWERS_LOG PENDING_LOG HEAVY_LOG; do [[ -z ${ERRS[$n]-} ]] || return 1; done
+  [[ $HEAVY_LOG == (|0|[1-9][0-9]#) ]] || return 1
+  [[ $WAITING_LOG == (0|[1-9][0-9]#) ]] || return 1
+  [[ $FLAG_LOG == (0|1) ]] || return 1
+  [[ $ANSWERS_LOG == (none|off|empty|0|[1-9][0-9]#) ]] || return 1
+  [[ $HELD_LOG == (0|[1-9][0-9]#) ]] || return 1
+  [[ $PENDING_LOG == (none|off|0|1) ]]
+}
+
+# do_waits: the waiting requests of the run. The first is today's request, held when the run is young; each answer is handled as today
+# (the messages, then answers and pending). It holds again after a 200 with a seq, under the age, floor and count limits.
+do_waits() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local since=$WAIT_SEQ_IN n=0 rc k
+  local -i hold wmax=0 wseen=0 flagged=0 pended=0 local_before
+  local -F age prev_start
+  ANS_IDS=()
+  HV_RUN_IDS=()
+  first_err DISPLAY_LOG
+  [[ $WAITING_LOG == error:link ]] && first_err WAITING_LOG
+  # the age is read once a pass, so the check that lets a hold start and the hold it asks for use the same value
+  (( age = EPOCHREALTIME - RUN_START ))
+  while true; do
+    hold=0
+    if (( age < HOLD_START_AGE )); then
+      (( hold = HOLD_END_AGE - age ))
+      (( hold > 45 )) && hold=45
+      (( hold < 1 )) && hold=0
+    fi
+    (( prev_start = EPOCHREALTIME, local_before = LOCAL_N, n++, POLL_N++ ))
+    wait_request $hold $since || { first_err WAITING_LOG; break }
+    if [[ $CODE == 200 ]]; then POLL_CODE=0; else POLL_CODE=$CODE; fi
+    do_waiting && do_answers && do_heavy && do_pending
+    rc=$?
+    [[ -n $since && -n $W_SEQ && $W_SEQ != "$since" ]] && (( POLL_WOKEN++ ))
+    first_err WAITING_LOG ANSWERS_LOG PENDING_LOG HEAVY_LOG
+    if [[ $WAITING_LOG == (0|[1-9][0-9]#) ]]; then
+      (( wseen = 1 ))
+      (( WAITING_LOG > wmax )) && wmax=$WAITING_LOG
+    fi
+    [[ $FLAG_LOG == 1 ]] && flagged=1
+    [[ $PENDING_LOG == 1 ]] && pended=1
+    LAST_SEQ=$W_SEQ
+    (( rc == 0 && LOCAL_FAILED == 0 )) || break
+    [[ -n $W_SEQ ]] || break
+    # after a chain that was not clean the run is today's run: no more waiting requests
+    logs_clean || break
+    since=$W_SEQ
+    (( n < WAITS_MAX )) || break
+    if (( LOCAL_N == local_before )); then
+      while (( EPOCHREALTIME < prev_start + WAIT_FLOOR + WAIT_MARGIN )); do
+        tick_local
+        zselect -t 10
+      done
+    fi
+    (( LOCAL_FAILED == 0 )) || break
+    (( age = EPOCHREALTIME - RUN_START ))
+    (( age < HOLD_START_AGE )) || break
+  done
+  for k in ${(k)ERRS}; do typeset -g $k=${ERRS[$k]}; done
+  # over the run's chains: waiting= is the most any one answer showed, pending= is 1 if any had it, answers= counts the distinct ids delivered
+  [[ -n ${ERRS[WAITING_LOG]-} ]] || (( ! wseen )) || WAITING_LOG=$wmax
+  (( flagged )) && FLAG_LOG=1
+  [[ -n ${ERRS[PENDING_LOG]-} ]] || (( ! pended )) || PENDING_LOG=1
+  [[ -n ${ERRS[ANSWERS_LOG]-} ]] || (( ${#ANS_IDS} == 0 )) || ANSWERS_LOG=${#${(u)ANS_IDS}}
+  # heavy= is as answers=: the distinct approval ids the site took a receipt for over the run's chains; absent when none was fetched
+  [[ -n ${ERRS[HEAVY_LOG]-} ]] || (( ${#HV_RUN_IDS} == 0 )) || HEAVY_LOG=${#${(u)HV_RUN_IDS}}
+  # wait-seq is the last waiting answer's seq, kept only when nothing failed that concerns what arrives
+  if [[ -n $LAST_SEQ ]] && (( LOCAL_FAILED == 0 )) && logs_clean; then
+    enter state && put_file wait-seq $LAST_SEQ
+  fi
+  return 0
+}
+
+# do_waiting: the answer wait_request left in .wait (its status in CODE), as today: the check, the messages, the flag.
+do_waiting() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local n i
+  local -a ids w
+  # A chain whose answer is not checked must not run on the gates an earlier chain's body set.
+  W_SEQ= W_NEW=0 W_MESSAGES=0 W_ANSWERS=0 W_PENDING=0 W_HEAVY=0
+  WAITING_LOG=error:000
+  FLAG_LOG=0
+  enter state || { WAITING_LOG=error:link; return 1 }
+  [[ $CODE == 200 ]] || { WAITING_LOG=error:$CODE; return 0 }
+  if ! check_waiting .wait; then
+    w=(${=REFUSAL})
+    if [[ ${w[3]-} == late ]]; then WAITING_LOG=error:late; else WAITING_LOG=error:shape; fi
+    return 0
+  fi
+  # The counts are digits in text. A count from the site is compared as text, never in arithmetic.
+  n=$W_MESSAGES
+  if [[ $W_NEW == 1 ]]; then
+    [[ $W_ANSWERS == 0 ]] && ANSWERS_LOG=0
+    [[ $W_PENDING == 0 ]] && PENDING_LOG=0
+  fi
+  if [[ $n == 0 ]]; then
+    if deliver_bytes '{"messages":[]}' inbox.json; then WAITING_LOG=0; else WAITING_LOG=error:link; fi
+    return 0
+  fi
+  OUT=.inbox
+  call GET messages '' --max-filesize 1048576
+  [[ $CODE == 200 ]] || { WAITING_LOG=error:$CODE; return 0 }
+  if ! check_messages .inbox; then
+    rm -f .inbox
+    WAITING_LOG=error:shape
+    return 0
+  fi
+  # The check read .inbox once, into JB. The recount, the ids and the delivery are of those same bytes.
+  json_count - messages || { WAITING_LOG=error:shape; return 0 }
+  n=$REPLY
+  for ((i = 0; i < n; i++)); do
+    json_string - messages.$i.id || { WAITING_LOG=error:shape; return 0 }
+    ids+=($REPLY)
+  done
+  deliver_bytes $JB inbox.json || { WAITING_LOG=error:link; enter state && rm -f .inbox; return 0 }
+  WAITING_LOG=$n
+  enter state || return 1
+  rm -f .inbox
+  flag_ids chat $ids
+  return $?
+}
+
+# site_day <epoch>: REPLY is the day in the site's zone (S_ZONE, from the settings; UTC when they give none), YYYY-MM-DD.
+site_day() {
+  TZ=$S_ZONE strftime -s REPLY '%Y-%m-%d' $1
+}
+
+# do_answers: after do_waiting, when the reply is of the new shape. It returns 1 only on a 401, 403 or 429.
+# The file in the spool is replaced only by a body that carries at least one answer; it is never emptied.
+do_answers() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local rc=0
+  # The gates only decide whether to fetch: what an earlier run left is cleared whichever way they fall.
+  if [[ $W_NEW == 1 && $W_ANSWERS != 0 ]]; then do_answers_run || rc=$?; fi
+  enter state && rm -f .answers .held
+  return $rc
+}
+
+# do_answers_run: the fetch, the check, the holding by day and the delivery. The days and ids are read from the checked copy.
+do_answers_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob no_multibyte
+  unsetopt err_return
+  local i j n today day sid left
+  local -a heldA heldS hsids keys carried
+  enter state || { ANSWERS_LOG=error:link; return 0 }
+  OUT=.answers
+  call GET answers '' --max-filesize 1048576
+  case $CODE in
+    200) ;;
+    404) ANSWERS_LOG=off; return 0 ;;
+    401|403|429) ANSWERS_LOG=error:$CODE; return 1 ;;
+    *) ANSWERS_LOG=error:$CODE; return 0 ;;
+  esac
+  if ! check_answers .answers; then
+    ANSWERS_LOG=refused:$(refusal_text)
+    return 0
+  fi
+  n=${#ANS_SESSION}
+  if (( n == 0 )); then ANSWERS_LOG=empty; return 0; fi
+  site_day $EPOCHSECONDS
+  today=$REPLY
+  for ((i = 0; i < n; i++)); do
+    json_string - answers.$i.day || { ANSWERS_LOG=refused:answers:shape; return 0 }
+    day=$REPLY
+    if [[ $day > $today ]]; then
+      heldA+=($i)
+      hsids+=(${ANS_SESSION[i+1]})
+    else
+      json_string - answers.$i.id || { ANSWERS_LOG=refused:answers:shape; return 0 }
+      carried+=($REPLY)
+    fi
+  done
+  HELD_LOG=${#heldA}
+  if (( ${#carried} == 0 )); then
+    ANSWERS_LOG=0
+    return 0
+  fi
+  if (( ${#heldA} > 0 )); then
+    # A session goes with its held answers only when every answer naming it is held.
+    for sid in ${(u)hsids}; do
+      [[ ${SESS_NAMED[$sid]} == ${#${(M)hsids:#"$sid"}} ]] && heldS+=(${SESS_AT[$sid]})
+    done
+    for i in ${(On)heldA}; do keys+=(answers.$i); done
+    for j in ${(On)heldS}; do keys+=(sessions.$j); done
+    left=$(setopt no_pipe_fail; print -rn -- $JB | rm_chain - $keys) || { ANSWERS_LOG=refused:answers:shape; HELD_LOG=0; return 0 }
+    put_file .held $left || { ANSWERS_LOG=error:link; HELD_LOG=0; return 0 }
+    JB=$left
+    if ! check_answers -; then
+      ANSWERS_LOG=refused:$(refusal_text)
+      HELD_LOG=0
+      return 0
+    fi
+  fi
+  deliver_bytes $JB answers.json || { ANSWERS_LOG=error:link; HELD_LOG=0; return 0 }
+  ANSWERS_LOG=${#carried}
+  ANS_IDS+=($carried)
+  # Every delivered id not yet flagged is flagged, as for messages. A folder that cannot be entered does not stop the run.
+  flag_ids tap $carried
+  return 0
+}
+
+# do_heavy: after do_answers, when the reply is of the new shape and heavy is not 0. It returns 1 only on a 401, 403 or 429.
+do_heavy() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local rc=0
+  # The gates only decide whether to fetch: what an earlier run left is cleared whichever way they fall.
+  if [[ $W_NEW == 1 && $W_HEAVY != 0 ]]; then do_heavy_run || rc=$?; fi
+  enter state && rm -f .heavy .heavy-receipt
+  return $rc
+}
+
+# do_heavy_run: the project, the folder, the fetch, the check, every file, the flags, then one receipt naming the ids.
+do_heavy_run() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob no_multibyte
+  unsetopt err_return
+  local i n sep
+  local -a ids
+  enter state || { HEAVY_LOG=error:link; return 0 }
+  slurp sent-display.json 1048577 || { HEAVY_LOG=error:project; return 0 }
+  JB=$REPLY
+  json_expect - project.id string || { HEAVY_LOG=error:project; return 0 }
+  HEAVY_PROJECT=$REPLY
+  JB=
+  dir_ok $S_SPOOL/heavy spool/heavy || { HEAVY_LOG=error:link; return 0 }
+  enter state || { HEAVY_LOG=error:link; return 0 }
+  OUT=.heavy
+  call GET heavy '' --max-filesize 1048576
+  case $CODE in
+    200) ;;
+    404) return 0 ;;
+    401|403|429) HEAVY_LOG=error:$CODE; return 1 ;;
+    *) HEAVY_LOG=error:$CODE; return 0 ;;
+  esac
+  if ! check_heavy .heavy; then
+    HEAVY_LOG=refused:$(refusal_text)
+    return 0
+  fi
+  # The check took every approval out of the body, once, and held its bytes: the files are written from those, and only now.
+  n=${#HEAVY_IDS}
+  if (( n == 0 )); then HEAVY_LOG=0; return 0; fi
+  ids=($HEAVY_IDS)
+  for ((i = 1; i <= n; i++)); do
+    deliver_bytes ${HEAVY_BYTES[i]} ${HEAVY_IDS[i]}.json spool/heavy || { HEAVY_LOG=error:link; return 0 }
+  done
+  flag_ids tap $ids
+  enter state || { HEAVY_LOG=error:link; return 0 }
+  sep='","'
+  put_file .heavy-receipt "{\"ids\":[\"${(pj:$sep:)ids}\"]}" || { HEAVY_LOG=error:link; return 0 }
+  OUT=.resp
+  call POST heavy-receipts .heavy-receipt
+  case $CODE in
+    204) HEAVY_LOG=$n; HV_RUN_IDS+=($ids) ;;
+    401|403|429) HEAVY_LOG=error:$CODE; return 1 ;;
+    *) HEAVY_LOG=error:$CODE ;;
+  esac
+  return 0
+}
+
+# do_pending: after do_answers, when the reply is of the new shape and pendingKey is 1. It returns 1 only on a 401, 403 or 429.
+# The key it fetches is only kept for a later step; no flag is raised for it.
+do_pending() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local rc=0
+  # The gates only decide whether to fetch: what an earlier run left is cleared whichever way they fall.
+  if [[ $W_NEW == 1 && $W_PENDING != 0 ]]; then do_pending_run || rc=$?; fi
+  enter state && rm -f .pending
+  return $rc
+}
+
+# do_pending_run: the fetch, the check (which holds the spki's header and point) and the delivery.
+do_pending_run() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  enter state || { PENDING_LOG=error:link; return 0 }
+  OUT=.pending
+  call GET pending-key '' --max-filesize 4096
+  case $CODE in
+    200) ;;
+    404) PENDING_LOG=off; return 0 ;;
+    401|403|429) PENDING_LOG=error:$CODE; return 1 ;;
+    *) PENDING_LOG=error:$CODE; return 0 ;;
+  esac
+  if ! check_pending .pending; then
+    PENDING_LOG=refused:$(refusal_text)
+    return 0
+  fi
+  if deliver_bytes $JB pending-key.json; then PENDING_LOG=1; else PENDING_LOG=error:link; fi
+  return 0
+}
+
+write_log() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local ts line
+  TZ=UTC strftime -s ts '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS
+  line="$ts uid=$S_UID vars=$VARS key=$KEY_LOG display=$DISPLAY_LOG outbox=$OUTBOX_LOG waiting=$WAITING_LOG flag=$FLAG_LOG answers=$ANSWERS_LOG held=$HELD_LOG pending=$PENDING_LOG wake=$WAKE${HEAVY_LOG:+ heavy=$HEAVY_LOG}${OUTBOX_STATUS:+ ostatus=$OUTBOX_STATUS} poll=$POLL_N/$POLL_WOKEN/$POLL_CODE local=$LOCAL_N"
+  append_log $line
+  return 0
+}
+
+# append_log <line>: the line, whole, in one write on an append descriptor, to log/courier.log of the folder the run holds (BASE_P). A link
+# or a folder is never written through; the log is moved to courier.log.1 first when over 262144 bytes.
+append_log() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local line=$1 fd
+  local -A st
+  enter log || return 0
+  [[ -L courier.log ]] && return 0
+  if zstat -L -H st -- courier.log && (( ${st[size]} > 262144 )); then
+    # a link or a folder at the old name is never moved onto
+    if [[ ! -L courier.log.1 && ! -d courier.log.1 ]]; then mv -f courier.log courier.log.1; fi
+  fi
+  [[ ! -e courier.log || -f courier.log ]] || return 0
+  sysopen -a -o creat,nofollow -m 600 -u fd -- courier.log || return 0
+  syswrite -o $fd -- $line$'\n'
+  exec {fd}<&-
+  return 0
+}
+
+run() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  VARS=${(j:,:)${(ko)parameters[(R)*export*]}}
+  RUN_START=$EPOCHREALTIME
+  read_settings ${SELF:h}/settings || return 0
+  [[ $($ID -u 2>&-) == $S_UID ]] || return 0
+  if [[ -n $S_LIST ]]; then run_list; else run_project; fi
+  return 0
+}
+
+# phys_overlap: after read_list, before any child starts. read_list compares the list's text; this compares the folders. Each project to run
+# (L_IDS) is compared with the machine's own folder (BASE_P, entered by its physical path) and with every other: by physical path (links followed,
+# lower-cased, whole folders, so /a/b is not inside /a/bc), and by device and inode where its spool folder exists. A project that is, contains or
+# sits inside another or the machine's folder moves to L_SKIP as <id>:overlap, both of a pair; L_SKIP keeps the list's order (L_ALL).
+phys_overlap() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local id id2 r base=${(L)BASE_P} bdi=
+  local -a ids skips
+  local -A real di st over old
+  zstat -H st -- $BASE_P && bdi=${st[device]}:${st[inode]}
+  for id in $L_IDS; do
+    r=${L_SPOOL[$id]:A}
+    real[$id]=${(L)r}
+    di[$id]=
+    if [[ -d $r ]] && zstat -H st -- $r; then di[$id]=${st[device]}:${st[inode]}; fi
+  done
+  for id in $L_IDS; do
+    if [[ ${real[$id]}/ == "$base"/* || $base/ == "${real[$id]}"/* ]] || [[ -n ${di[$id]} && ${di[$id]} == "$bdi" ]]; then over[$id]=1; fi
+    for id2 in $L_IDS; do
+      [[ $id2 != $id ]] || continue
+      if [[ ${real[$id]}/ == "${real[$id2]}"/* || ${real[$id2]}/ == "${real[$id]}"/* ]] || [[ -n ${di[$id]} && ${di[$id]} == "${di[$id2]}" ]]; then over[$id]=1; fi
+    done
+  done
+  (( ${#over} )) || return 0
+  for r in $L_SKIP; do old[${r%%:*}]=${r#*:}; done
+  for id in $L_ALL; do
+    if (( ${+old[$id]} )); then
+      skips+=($id:${old[$id]})
+    elif (( ${+over[$id]} )); then
+      skips+=($id:overlap)
+    elif (( ${L_IDS[(Ie)$id]} )); then
+      ids+=($id)
+    fi
+  done
+  L_IDS=($ids) L_SKIP=($skips)
+  return 0
+}
+
+# run_list: the list form. The machine's own folder (S_BASE) holds the flag and log/courier.log; each dashboard project of the list runs in a
+# background subshell of its own, in list order, with its own base, site, keychain items and call prefix, and the run ends when all have. This
+# shell alone writes the machine flag, as soon as a project flag changes; the machine line is written once, by this shell, after the last has ended.
+run_list() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local id pid fd s ok=refused n=0 skipped=none
+  local -a statuses
+  local -A st left status_of first
+  dir_ok $S_BASE . && dir_ok $S_BASE/log log || return 0
+  cd -P -- $S_BASE || return 0
+  BASE_P=$PWD
+  zstat -H st -- . || return 0
+  [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[.]}" ]] || return 0
+  M_P=$BASE_P M_ID=${FOLDER_ID[.]}
+  # the machine log must open without following a link, or nothing is done
+  enter log || return 0
+  [[ -L courier.log ]] && return 0
+  [[ ! -e courier.log || -f courier.log ]] || return 0
+  sysopen -a -o creat,nofollow -m 600 -u fd -- courier.log || return 0
+  exec {fd}<&-
+  if read_list $S_LIST; then
+    ok=ok
+    # two projects whose spools are one folder in fact (by a link or by letter case) are both skipped before any child starts
+    phys_overlap
+    n=${#L_IDS}
+    (( ${#L_SKIP} == 0 )) || skipped=${(j:,:)L_SKIP}
+    flags_mark
+    first=("${(@kv)FLAG_MARK}")
+    for id in $L_IDS; do
+      (
+        S_BASE=${L_SPOOL[$id]} S_HOST=${L_SITE[$id]} KEY_SFX=.$id MAC_PFX=p/$id/ LIST_ID=$id
+        run_project
+        # the child only says whether its project raised a flag; no child writes the machine's flag
+        (( FLAG_RAISED )) && exit $RAISED_STATUS
+        exit 0
+      ) &
+      left[$!]=$id
+    done
+    # The parent polls once a second until every child has ended. A project flag newer than its mark is written to the machine flag at once,
+    # and the marks are taken again, so each change is written once and a later change writes again.
+    while (( ${#left} )); do
+      for pid in ${(k)left}; do
+        kill -0 $pid 2>/dev/null && continue
+        wait $pid
+        status_of[${left[$pid]}]=$?
+        unset "left[$pid]"
+      done
+      if flags_changed; then
+        machine_flag
+        flags_mark
+      fi
+      (( ${#left} )) || break
+      zselect -t 100
+    done
+    # The backstop, after the last child has ended: a status other than RAISED_STATUS (a signal or a limit gives one above 128) is not raised,
+    # and a project flag newer than its mark counts too, whatever its child's status (a child killed after its flag was raised). A 70 from a
+    # project whose mark has moved is a change a tick already wrote.
+    for id in $L_IDS; do
+      s=${status_of[$id]-0}
+      (( s == RAISED_STATUS && ${FLAG_MARK[$id]-0} != ${first[$id]-0} )) && s=0
+      statuses+=($s)
+    done
+    ! machine_flag_due $statuses || machine_flag
+  fi
+  local ts
+  TZ=UTC strftime -s ts '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS
+  # the children are subshells and changed nothing here; the log folder is entered again by its recorded device and inode
+  append_log "$ts uid=$S_UID list=$ok projects=$n skipped=$skipped"
+  return 0
+}
+
+# run_project: one project's run, in the single form (the settings' base and host) or as one child of the list form (S_BASE, S_HOST, KEY_SFX,
+# MAC_PFX and LIST_ID set by its subshell).
+run_project() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
+  unsetopt err_return
+  local kid= sec= rc f fd
+  local -A st
+  S_SPOOL=$S_BASE/spool S_STATE=$S_BASE/state S_LOG=$S_BASE/log/courier.log
+  dir_ok $S_BASE . && dir_ok $S_SPOOL spool && dir_ok $S_SPOOL/outbox spool/outbox && dir_ok $S_STATE state && dir_ok $S_BASE/log log || return 0
+  cd -P -- $S_BASE || return 0
+  BASE_P=$PWD
+  zstat -H st -- . || return 0
+  [[ ${st[device]}:${st[inode]} == "${FOLDER_ID[.]}" ]] || return 0
+  # the log must open without following a link, or nothing is done
+  enter log || return 0
+  [[ -L courier.log ]] && return 0
+  [[ ! -e courier.log || -f courier.log ]] || return 0
+  sysopen -a -o creat,nofollow -m 600 -u fd -- courier.log || return 0
+  exec {fd}<&-
+  wake_state
+  read_secret wideawake-mac-id$KEY_SFX
+  rc=$?
+  if (( rc == 2 )); then KEY_LOG=unavailable; write_log; return 0; fi
+  if (( rc != 0 )) || [[ $REPLY != [0-9a-f](#c32).access ]]; then write_log; return 0; fi
+  kid=$REPLY
+  read_secret wideawake-mac-secret$KEY_SFX
+  rc=$?
+  if (( rc == 2 )); then KEY_LOG=unavailable; write_log; return 0; fi
+  if (( rc != 0 )) || [[ $REPLY != (cfast_[A-Za-z0-9](#c40)[0-9a-f](#c8)|[0-9a-f](#c64)) ]]; then write_log; return 0; fi
+  sec=$REPLY
+  REPLY=
+  KEY_LOG=ok
+  CFG="header = \"CF-Access-Client-Id: $kid\""$'\n'"header = \"CF-Access-Client-Secret: $sec\""
+  kid= sec=
+  if ! enter state; then WAITING_LOG=error:link; write_log; return 0; fi
+  for f in .resp .inbox .send sent-display.json refused-display.json late-display.json late-display.count late-outbox flagged .answers .held .pending .heavy .heavy-receipt .wait .wait-code wait-seq; do
+    plain_or_absent $f || { WAITING_LOG=error:link; write_log; return 0 }
+  done
+  # What a killed run left is cleared first, so it cannot outlive a run whose chain stops early. None of these holds the only copy of anything.
+  rm -f .answers .held .pending .heavy .heavy-receipt .wait .wait-code
+  # The last run's seq, kept in memory and removed: it is written again only by a run that ends clean.
+  if slurp wait-seq 13 && [[ $REPLY == [0-9](#c1,12) ]]; then WAIT_SEQ_IN=$REPLY; fi
+  rm -f wait-seq
+  # A same-user session could swap .send between the check and the send. That gains it nothing it
+  # does not already have: any session can read the key and send to the site itself.
+  # The copy is made new, without following a link, then checked, then sent.
+  snap_local
+  if do_display && do_outbox; then do_waits; fi
+  write_log
+  return 0
+}
+
+# ---- entry ------------------------------------------------------------------------------
+
+# Sourced by a test: only the functions are wanted.
+if [[ $ZSH_EVAL_CONTEXT == *:file* ]]; then return 0; fi
+
+if [[ ${1-} == --check-settings ]]; then
+  [[ $# -eq 2 ]] || exit 2
+  if read_settings $2; then print ok; exit 0; fi
+  if [[ $S_WHY == zone ]]; then print 'refused settings: zone'; exit 1; fi
+  print 'refused settings'
+  exit 1
+fi
+
+if [[ ${1-} == --check-list ]]; then
+  [[ $# -eq 2 ]] || exit 2
+  if ! read_settings $2; then print 'refused settings'; exit 1; fi
+  if [[ -z $S_LIST ]] || ! read_list $S_LIST; then print 'refused list'; exit 1; fi
+  typeset -A skip_why
+  for entry in "${L_SKIP[@]}"; do skip_why[${entry%%:*}]=${entry#*:}; done
+  for id in "${L_ALL[@]}"; do
+    if (( ${+skip_why[$id]} )); then print -r -- "skip $id ${skip_why[$id]}"; else print -r -- "run $id"; fi
+  done
+  exit 0
+fi
+
+if [[ ${1-} == --check ]]; then
+  [[ $# -eq 4 && $3 == --kind ]] || exit 2
+  check_file=${2:a}
+  case $4 in
+    display) if check_display $check_file; then ok=1; else ok=0; fi ;;
+    answers) if check_answers $check_file; then ok=1; else ok=0; fi ;;
+    reply|settle|receipt|messages|waiting|pending|outcome) if check_body $check_file $4; then ok=1; else ok=0; fi ;;
+    *) exit 2 ;;
+  esac
+  if (( ok )); then print ok; exit 0; fi
+  print -r -- $REFUSAL
+  exit 1
+fi
+(( $# == 0 )) || exit 2
+run
+exit 0

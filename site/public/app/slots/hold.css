@@ -1,0 +1,8 @@
+.hold-strip { margin: 0; }
+.answer-bar > .hold-strip { margin-bottom: 24px; }
+.hold-strip > p { display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin: 0; font-size: 15px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hold-strip .held-undo { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 8px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 17px; font-weight: 600; line-height: 1.2; text-decoration: none; }
+@media (max-width: 1023px) {
+  #app > .hold-strip { position: fixed; left: 0; right: 0; bottom: 0; z-index: 12; padding: 8px 20px max(8px, env(safe-area-inset-bottom)); background: var(--card); }
+  .answer-bar > .hold-strip { position: static; }
+}

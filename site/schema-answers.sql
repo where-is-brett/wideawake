@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS issued (answer TEXT PRIMARY KEY, project TEXT NOT NULL, item TEXT NOT NULL, day TEXT NOT NULL, built_from TEXT NOT NULL, issued_at TEXT NOT NULL, used_at TEXT, withdrawn_at TEXT);
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project TEXT NOT NULL, mode TEXT NOT NULL, key TEXT, public_key TEXT, from_at TEXT NOT NULL, until_at TEXT NOT NULL, authenticator_data TEXT, client_data_json TEXT, signature TEXT, device_key TEXT, device_signature TEXT, switch TEXT, begun_at TEXT NOT NULL, started_at TEXT, ended_at TEXT);
+CREATE TABLE IF NOT EXISTS switches (id TEXT PRIMARY KEY, project TEXT NOT NULL, to_mode TEXT NOT NULL, device_key TEXT, from_at TEXT NOT NULL, used_at TEXT, authenticator_data TEXT, client_data_json TEXT, signature TEXT);
+CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, project TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL, choice TEXT NOT NULL, text TEXT NOT NULL, rev TEXT NOT NULL, built_from TEXT NOT NULL, day TEXT NOT NULL, session TEXT NOT NULL, signature TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS answer_receipts (answer TEXT PRIMARY KEY, project TEXT NOT NULL, state TEXT NOT NULL, landed_commit TEXT, reason TEXT, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_key (project TEXT PRIMARY KEY, challenge TEXT, challenge_at TEXT, spki TEXT, fingerprint TEXT, at TEXT);

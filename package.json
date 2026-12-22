@@ -1,0 +1,17 @@
+{
+  "name": "wideawake",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.0.0",
+    "vitest": "^5.0.0",
+    "wrangler": "^4.176.0"
+  }
+}

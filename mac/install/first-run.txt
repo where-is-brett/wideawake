@@ -1,0 +1,1 @@
+/bin/rm -f ~/wideawake-install && /bin/cp -P <checkout>/mac/install/wideawake-install ~/wideawake-install && /bin/test -f ~/wideawake-install -a ! -h ~/wideawake-install && /sbin/sha256 -q ~/wideawake-install

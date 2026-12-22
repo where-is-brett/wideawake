@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dashboard-harness-off",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["site/test/harness/serve.ts", "--port", "8788", "--answering", "off"],
+      "port": 8788,
+      "url": "http://127.0.0.1:8788"
+    },
+    {
+      "name": "dashboard-harness-register",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["site/test/harness/serve.ts", "--port", "8789", "--answering", "register"],
+      "port": 8789,
+      "url": "http://127.0.0.1:8789"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs the tea-stand demo: see examples/tea-stand/README.md.
+exec node "$(dirname "$(realpath "$0")")/../examples/tea-stand/demo.ts" "$@"

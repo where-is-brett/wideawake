@@ -1,0 +1,9 @@
+/* The switch slot draws with the page's existing classes (notice, button, plain-link, screen-question) and has four rules: the links of W21 and W23 keep their look and get a 44 px tap area, the negative margin keeping the header's spacing (R30, R31); an emptied header takes no room; Continue and the link are 12 px apart; and inside a sheet body, which is the card colour, the notice keeps the page colour so it still reads as a box. */
+.switch-head .plain-link { display: inline-block; padding: 14px 0; margin: -14px 0; }
+.switch-head:empty { display: none; }
+.notice .button + .plain-link { margin-left: 12px; }
+.sheet-body > .switch-head .notice { background: var(--bg); }
+/* The switch-off screen: its actions stack, the primary full width, 12 px apart. */
+[data-screen="switch-page"] .list-head { margin-bottom: 16px; }
+.screen-actions.stacked { display: flex; flex-direction: column; align-items: stretch; gap: 12px; height: auto; overflow: visible; border-radius: 0; min-width: 0; }
+.screen-actions.stacked .role-primary { width: 100%; box-sizing: border-box; text-align: center; }

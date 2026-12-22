@@ -1,0 +1,25 @@
+name = "wideawake-tea-stand"
+main = "../../../../site/src/index.ts"
+compatibility_date = "2026-11-15"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "build.tea-stand.example", custom_domain = true }]
+
+[assets]
+directory = "../../../../site/public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wideawake-tea-stand"
+database_id = "00000000-0000-4000-8000-000000000000"
+
+[vars]
+PROJECT = "tea-stand"
+DAY_TIME_ZONE = "UTC"
+ACCESS_TEAM_DOMAIN = "team.example.invalid"
+ACCESS_AUD_SITE = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[triggers]
+crons = ["43 9 * * *"]

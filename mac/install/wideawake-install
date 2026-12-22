@@ -1,0 +1,272 @@
+#!/bin/zsh -f
+path=()
+emulate -LR zsh
+setopt no_unset pipe_fail extendedglob
+umask 077
+readonly ZSH=/bin/zsh ENV=/usr/bin/env SUDO=/usr/bin/sudo MKTEMP=/usr/bin/mktemp SHA=/sbin/sha256 CP=/bin/cp RM=/bin/rm MV=/bin/mv MKDIR=/bin/mkdir CHMOD=/bin/chmod CHOWN=/usr/sbin/chown LAUNCHCTL=/bin/launchctl SAFE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+readonly ARG0=$0 SELF=${0:A}
+zmodload zsh/stat
+
+# The installer. Typed once in the principal's admin login, from their own kept copy of this file:
+#   wideawake-install <checkout> <adapter> <hash>      the install
+#   wideawake-install --hash-only <checkout> <adapter> the admin read and the hashes; no root, nothing installed
+# Part one runs as their admin account: it reads each source (no link anywhere from the checkout down) into
+# a temporary folder that account owns. Part two runs as root through sudo and copies only from that
+# folder, never from the checkout: it stages the files, prints the manifest and its overall hash, and
+# puts the files in place only when the hash they typed is a prefix of the overall one.
+# The link check on the checkout is check-then-copy, so it is a courtesy: the hash is what binds the bytes.
+# Test-only options, never typed by the principal: --as-is (part two without sudo, chown or launchctl), --prefix <dir>
+# (every destination under <dir>, with --as-is only) and --between <script> (run between the two parts).
+
+readonly DEST=/usr/local/libexec/wideawake
+readonly AGENTS=/Library/LaunchAgents
+readonly LABEL=local.wideawake
+readonly ID_RE='^[a-z0-9][a-z0-9._#-]{0,95}$'
+readonly HASH_RE='^[0-9a-fA-F]{32,64}$'
+
+# The fixed table, in this order. Part of the folder each file is staged in, its name there, its final mode.
+readonly -a KINDS=(prog prog prog prog agents agents)
+readonly -a NAMES=(courier wake empty-mcp.json settings $LABEL.courier.plist $LABEL.wake.plist)
+readonly -a MODES=(555 555 444 444 644 644)
+readonly -a DESTS=($DEST/courier $DEST/wake $DEST/empty-mcp.json $DEST/settings $AGENTS/$LABEL.courier.plist $AGENTS/$LABEL.wake.plist)
+typeset -a SRCS
+
+TMP= STAGING= OLD= MANIFEST= OVERALL=
+integer AS_IS=0 HASH_ONLY=0
+PFX= BETWEEN= ROOT_DIR=
+
+TRAPEXIT() {
+  [[ -n $TMP && -d $TMP ]] && $RM -rf $TMP
+  [[ -n $STAGING && -d $STAGING ]] && $RM -rf $STAGING
+  return 0
+}
+TRAPINT() { exit 130 }
+TRAPTERM() { exit 143 }
+TRAPHUP() { exit 129 }
+
+die() { print -ru2 -- "wideawake-install: $1"; exit 1 }
+usage() {
+  print -ru2 -- 'usage: wideawake-install <checkout> <adapter> <hash>'
+  print -ru2 -- '       wideawake-install --hash-only <checkout> <adapter>'
+  exit 2
+}
+
+plain() { [[ -f $1 && ! -L $1 ]] }
+
+# make_manifest <folder>: sets MANIFEST (six lines, each ending in a newline) and OVERALL, from the files
+# at <folder>/<kind>/<name>.
+make_manifest() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  local dir=$1 i h
+  MANIFEST=
+  for i in {1..6}; do
+    h=$($SHA -q $dir/${KINDS[i]}/${NAMES[i]}) || return 1
+    [[ $h =~ '^[0-9a-f]{64}$' ]] || return 1
+    MANIFEST+="$h  ${DESTS[i]}"$'\n'
+  done
+  OVERALL=$(print -rn -- $MANIFEST | $SHA -q) || return 1
+  [[ $OVERALL =~ '^[0-9a-f]{64}$' ]] || return 1
+  return 0
+}
+
+# ---- part one: as the admin account ----------------------------------------------------------
+
+admin_part() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  local checkout=$1 adapter=$2 i rel cur seg copy
+  (( EUID != 0 )) || die 'run this in the admin login, not as root'
+  [[ ! -L $ARG0 && -f $ARG0 ]] || die 'refused: this installer is a link or not a plain file'
+  [[ $checkout =~ '^/[A-Za-z0-9._/+-]+$' && $checkout != */ && $checkout != *..* ]] || die 'refused: the checkout path is misshapen'
+  [[ $adapter =~ $ID_RE ]] || die 'refused: the adapter name is misshapen'
+  SRCS=(mac/courier/courier mac/courier/wake mac/courier/empty-mcp.json
+    adapters/$adapter/deploy/mac/settings adapters/$adapter/deploy/mac/courier.plist adapters/$adapter/deploy/mac/wake.plist)
+  [[ ! -L $checkout && -d $checkout ]] || die 'refused: the checkout is a link or not a folder'
+  [[ -n ${TMPDIR-} && ${TMPDIR} == /* ]] || die "TMPDIR is not set"
+  TMP=$($MKTEMP -d ${TMPDIR%/}/wideawake-install.XXXXXXXX) || die 'could not make a temporary folder'
+  $MKDIR -m 700 $TMP/prog $TMP/agents || die 'could not make the temporary folders'
+  for i in {1..6}; do
+    rel=${SRCS[i]}
+    cur=$checkout
+    for seg in ${(s:/:)rel}; do
+      cur+=/$seg
+      [[ ! -L $cur ]] || die "refused: a link at $cur"
+    done
+    plain $cur || die "refused: not a plain file: $cur"
+    copy=$TMP/${KINDS[i]}/${NAMES[i]}
+    $CP -P $cur $copy || die "could not read $cur"
+    plain $copy || die "refused: the copy of $cur is not a plain file"
+    $CHMOD 600 $copy || die 'could not set a mode'
+  done
+}
+
+# ---- part two: as root, from the admin folder only -------------------------------------------
+
+check_dir() {
+  emulate -L zsh
+  setopt no_unset
+  local -A st
+  [[ -d $1 && ! -L $1 ]] || return 1
+  zstat -H st -- $1 || return 1
+  (( st[uid] == WANT_UID )) || return 1
+  (( (st[mode] & 8#022) == 0 )) || return 1
+  return 0
+}
+
+root_part() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  local tmp=$1 given=${(L)2} i src dst lib=$PFX${DEST:h} ag=$PFX$AGENTS d=$PFX$DEST uid line
+  local -a plists
+  integer WANT_UID=0
+  (( AS_IS )) && WANT_UID=$EUID
+  (( AS_IS || EUID == 0 )) || die 'the second part must run as root'
+  [[ $given =~ $HASH_RE ]] || die 'refused: the hash is misshapen'
+  [[ $tmp == /* && -d $tmp && ! -L $tmp && -d $tmp/prog && ! -L $tmp/prog && -d $tmp/agents && ! -L $tmp/agents ]] || die 'refused: the read folder is misshapen'
+  [[ $PFX == '' || $PFX == /* ]] || die 'refused: the prefix is misshapen'
+
+  # The folders the files go into: root-owned, not links, not writable by group or other, on one disk.
+  check_dir ${lib:h} || die "refused: ${DEST:h:h} is not root-owned and closed, or is a link"
+  check_dir $ag || die "refused: $AGENTS is not root-owned and closed, or is a link"
+  if [[ ! -e $lib && ! -L $lib ]]; then
+    $MKDIR -m 755 $lib || die "could not make ${lib:t}"
+    (( AS_IS )) || $CHOWN root:wheel $lib || die "could not take ${lib:t}"
+  fi
+  check_dir $lib || die "refused: ${DEST:h} is not root-owned and closed, or is a link"
+  [[ $(zstat +device $lib) == $(zstat +device $ag) ]] || die "refused: ${DEST:h} and $AGENTS are on different disks"
+
+  STAGING=$lib/.wideawake.staging.$$
+  $MKDIR -m 700 $STAGING || { STAGING=; die 'could not make the staging folder' }
+  $MKDIR -m 700 $STAGING/prog $STAGING/agents || die 'could not make the staging folders'
+  for i in {1..6}; do
+    src=$tmp/${KINDS[i]}/${NAMES[i]}
+    dst=$STAGING/${KINDS[i]}/${NAMES[i]}
+    plain $src || die "refused: not a plain file: $src"
+    $CP -P $src $dst || die "could not copy $src"
+    plain $dst || die "refused: the staged copy of ${NAMES[i]} is not a plain file"
+    $CHMOD 600 $dst || die 'could not set a mode'
+  done
+  make_manifest $STAGING || die 'could not hash the staged files'
+  print -rn -- $MANIFEST
+  print -r -- "overall $OVERALL"
+
+  if [[ ${OVERALL[1,${#given}]} != $given ]]; then
+    $RM -rf $STAGING
+    STAGING=
+    print -r -- 'MISMATCH: nothing was put in place'
+    exit 1
+  fi
+
+  $MKDIR -m 755 $STAGING/prog/empty || die 'could not make the empty folder'
+  for i in {1..6}; do $CHMOD ${MODES[i]} $STAGING/${KINDS[i]}/${NAMES[i]} || die 'could not set a mode'; done
+  $CHMOD 555 $STAGING/prog/empty || die 'could not set a mode'
+  $CHMOD 755 $STAGING/prog || die 'could not set a mode'
+  if (( ! AS_IS )); then
+    $CHOWN -R root:wheel $STAGING/prog $STAGING/agents || die 'could not take the staged files'
+  fi
+  for i in {5..6}; do
+    dst=$ag/${NAMES[i]}
+    [[ ! -d $dst || -L $dst ]] || die "refused: $dst is a folder"
+  done
+
+  OLD=$lib/.wideawake.old.$$
+  if [[ -e $d || -L $d ]]; then
+    $MV $d $OLD || die 'could not move the old folder aside'
+  fi
+  if ! $MV $STAGING/prog $d; then
+    [[ -z $OLD || ! -e $OLD ]] || $MV $OLD $d
+    die 'could not put the program folder in place'
+  fi
+  for i in {5..6}; do
+    $MV -fh $STAGING/agents/${NAMES[i]} $ag/${NAMES[i]} || die "could not put ${NAMES[i]} in place"
+  done
+  [[ ! -e $OLD && ! -L $OLD ]] || $RM -rf $OLD
+  OLD=
+  print -r -- 'in place'
+
+  if (( AS_IS )); then
+    print -r -- 'launchd steps skipped'
+    return 0
+  fi
+  uid=
+  while IFS= read -r line; do
+    [[ $line == uid=<-> ]] && uid=${line#uid=}
+  done < $d/settings
+  [[ -n $uid ]] && (( uid >= 501 )) || { print -r -- "will load at that account's next login"; return 0 }
+  load_jobs $uid $ag
+  return 0
+}
+
+# load_jobs <uid> <agents folder>: loads both jobs into that account's gui domain. A job launchd holds as
+# disabled for the account loads neither now nor at any login, so it is named, with the one line that enables
+# it, and not bootstrapped. Enabling is the account's own choice, undone by nobody here.
+load_jobs() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  local uid=$1 ag=$2 lab line out
+  local -A off
+  if out=$($LAUNCHCTL print-disabled gui/$uid 2>/dev/null); then
+    # each entry reads "<label>" => disabled (or, on older systems, => true)
+    for line in "${(@f)out}"; do
+      [[ $line == [[:space:]]#'"'(#b)([^\"]##)'"'' => '(disabled|true)[[:space:]]# ]] && off[${match[1]}]=1
+    done
+  else
+    print -r -- "could not read launchd's disabled list for uid $uid, so a disabled job would not show here; check with: launchctl print-disabled gui/$uid"
+  fi
+  for lab in courier wake; do
+    if (( ${+off[$LABEL.$lab]} )); then
+      print -r -- "disabled: $LABEL.$lab is disabled in launchd for uid $uid, so the installer did not load it and it will not load at any login"
+      print -r -- "to enable it, in that account: launchctl enable gui/$uid/$LABEL.$lab (it then loads at the next login, or at once with: launchctl bootstrap gui/$uid $ag/$LABEL.$lab.plist)"
+      continue
+    fi
+    $LAUNCHCTL bootout gui/$uid/$LABEL.$lab || true
+    $LAUNCHCTL bootstrap gui/$uid $ag/$LABEL.$lab.plist || print -r -- "will load at that account's next login"
+  done
+  return 0
+}
+
+# Sourced by a test: only the functions are wanted.
+if [[ $ZSH_EVAL_CONTEXT == *:file* ]]; then return 0; fi
+
+# ---- entry ------------------------------------------------------------------------------------
+
+while (( $# )); do
+  case $1 in
+    --hash-only) HASH_ONLY=1; shift ;;
+    --as-is) AS_IS=1; shift ;;
+    --prefix) (( $# >= 2 )) || usage; PFX=$2; shift 2 ;;
+    --between) (( $# >= 2 )) || usage; BETWEEN=$2; shift 2 ;;
+    --root) (( $# >= 2 )) || usage; ROOT_DIR=$2; shift 2 ;;
+    --*) usage ;;
+    *) break ;;
+  esac
+done
+[[ -z $PFX && -z $BETWEEN ]] || (( AS_IS )) || die 'refused: --prefix and --between are for tests, with --as-is'
+(( ! AS_IS || ${#PFX} )) || die 'refused: --as-is needs --prefix'
+
+if [[ -n $ROOT_DIR ]]; then
+  (( $# == 1 )) || usage
+  root_part $ROOT_DIR $1
+  exit 0
+fi
+
+if (( HASH_ONLY )); then
+  (( $# == 2 )) || usage
+  admin_part $1 $2
+  make_manifest $TMP || die 'could not hash the files'
+  print -rn -- $MANIFEST
+  print -r -- "overall $OVERALL"
+  exit 0
+fi
+
+(( $# == 3 )) || usage
+[[ $3 =~ $HASH_RE ]] || die 'refused: the hash must be 32 to 64 hex characters'
+admin_part $1 $2
+if (( AS_IS )); then
+  [[ -z $BETWEEN ]] || $ZSH -f $BETWEEN $1
+  $ENV -i PATH=$SAFE_PATH $ZSH -f $SELF --as-is --prefix $PFX --root $TMP $3
+else
+  $SUDO $ENV -i PATH=$SAFE_PATH $ZSH -f $SELF --root $TMP $3
+fi
+exit $?

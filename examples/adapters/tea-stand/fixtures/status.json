@@ -1,0 +1,76 @@
+{
+  "project": { "id": "tea-stand", "name": "Tea Stand" },
+  "stages": ["Idea", "Planning", "Trial", "Open"],
+  "areas": [
+    {
+      "id": "menu",
+      "name": "The menu",
+      "stage": 1,
+      "working": "Writing up the spring list.",
+      "waitsOn": "Robin",
+      "items": [
+        { "id": "m1", "text": "Price card drafted", "done": true },
+        { "id": "m2", "text": "Spring list written", "done": false }
+      ]
+    },
+    {
+      "id": "counter",
+      "name": "The counter",
+      "stage": 2,
+      "working": "Trying out the new kettle.",
+      "waitsOn": "nobody",
+      "items": [{ "id": "c1", "text": "Kettle delivered", "done": true }]
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q1",
+      "area": "menu",
+      "question": "Which tea first?",
+      "proposal": "Jasmine green.",
+      "options": ["Oolong.", "Mint."],
+      "why": "It is the one most customers ask for.",
+      "otherwise": "The list stays empty and the stall opens late.",
+      "meanwhile": "The price card is printed.",
+      "context": "The spring list opens the stall.",
+      "purpose": "Pick the first tea on the list.",
+      "asked": "2026-11-30",
+      "by": "tap",
+      "answer": null
+    },
+    {
+      "id": "Q2",
+      "area": "counter",
+      "question": "Which cups for the stand?",
+      "proposal": "Paper cups.",
+      "options": ["Glass cups."],
+      "why": "They are cheaper and nobody washes them.",
+      "otherwise": "The trial week has no cups.",
+      "meanwhile": "Cups are not ordered.",
+      "context": "The trial week starts on the first of the month.",
+      "purpose": "Choose the cups before the trial.",
+      "asked": "2026-12-01",
+      "by": "tap",
+      "answer": null
+    }
+  ],
+  "decided": [{ "id": "d1", "area": "counter", "text": "The stand sells hot tea only.", "day": "2026-11-28" }],
+  "plan": {
+    "current": {
+      "id": "first-cup",
+      "title": "A customer orders one cup and Robin sees the order",
+      "steps": [
+        { "text": "The menu board", "done": true },
+        { "text": "The order slip", "done": true },
+        { "text": "Robin's order list", "done": true },
+        { "text": "Taking the money", "done": false },
+        { "text": "One order followed from slip to list", "done": false }
+      ]
+    },
+    "upcoming": [
+      { "id": "card-payments", "title": "Paying by card at the counter" },
+      { "id": "pre-orders", "title": "Orders placed the day before" }
+    ],
+    "someday": ["A loyalty card", "A second stand at the market"]
+  }
+}

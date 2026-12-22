@@ -1,0 +1,6 @@
+uid=501
+user=someone
+home=/Users/someone
+base=/Users/someone/wideawake-example
+host=build.tea-stand.example
+claude=/Users/someone/.local/bin/claude

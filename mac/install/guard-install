@@ -1,0 +1,1181 @@
+#!/bin/zsh -f
+path=()
+emulate -LR zsh
+setopt no_unset pipe_fail extendedglob
+umask 077
+# The manifest's order must not depend on the terminal's language.
+typeset -x LC_ALL=C
+readonly ZSH=/bin/zsh ENV=/usr/bin/env SUDO=/usr/bin/sudo DSCL=/usr/bin/dscl ID=/usr/bin/id SHA=/sbin/sha256 CP=/bin/cp RM=/bin/rm MV=/bin/mv LN=/bin/ln MKDIR=/bin/mkdir CHMOD=/bin/chmod CHOWN=/usr/sbin/chown LAUNCHCTL=/bin/launchctl OPENSSL=/usr/bin/openssl TEE=/usr/bin/tee INSTALL=/usr/bin/install FIND=/usr/bin/find XCSEL=/usr/bin/xcode-select PLUTIL=/usr/bin/plutil SAFE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+readonly ARG0=$0 SELF=${0:A}
+zmodload zsh/stat
+zmodload zsh/datetime
+
+# The guard's part of the installer. Typed once in the principal's admin login, as root, for one project:
+#   guard-install --project <id> --session-user <name> --repo <path> --inbox-root <folder> --target-url <url> --app-id <digits>
+#     --installation-id <digits> --node <path> --check-runner <file> --dashboard-keys <file>
+#     --session-group <name> --expect <sha256> [--guard-src <folder>]
+# Root never runs code the sessions can write: the installer, the guard tree it pins and the two given files must sit
+# in a root-owned folder chain that the sessions cannot write (a staging folder), reached by a path
+# with no link in it; and the manifest hash of the code (--print-manifest) must equal --expect, which the principal takes from
+# the reviewed commit. Other forms:
+#   guard-install --print-manifest [--guard-src <folder>]    unprivileged: prints the manifest hash and stops
+#   guard-install --recover --project <id> --session-user <name> --node <path> --expect <sha256> [--guard-src <folder>]
+#                                                           a lost signing key: a new key, pinned on their yes
+#                                                           as the next guard-pub-<n>.pem, then the guard's own recover
+# It does ten things, in this order:
+#   1 asks that the guard's exception line is in the Mac's rules page          6 makes the signing key
+#   2 makes the guard user and the check user (hidden, no shell, not admin)    7 takes the App key at a hidden prompt
+#   3 makes the folders                                                        8 fetches GitHub's main as the App
+#   4 gives the guard user its read and search ACL entries                     9 asks for the line 0 hash and writes line 0
+#   5 copies the pins and prints their hashes                                 10 installs and bootstraps the daemon
+# Test-only: --dry-run --prefix <dir>. It prints each command instead of running it, writes files only under
+# <dir>, and never runs a command that makes a user, sets an ACL, changes an owner or loads a daemon.
+# There is no other test mode, and without --dry-run it refuses to run unless it is root.
+
+readonly ID_RE='^[a-z0-9][a-z0-9-]{0,19}$'
+readonly USER_RE='^[a-z_][a-z0-9_.-]{0,31}$'
+readonly PATH_RE='^/[A-Za-z0-9._/+-]+$'
+readonly DIGITS_RE='^[0-9]{1,20}$'
+readonly URL_RE='^https://[A-Za-z0-9._/-]+$'
+readonly DRY_MAIN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+integer DRY=0 ROOT_UID=0 RECOVER=0 PRINT_MANIFEST=0
+PFX= PROJECT= SESSION_USER= SESSION_GROUP= REPO= TARGET_URL= APP_ID= INSTALLATION_ID= NODE= CHECK_RUNNER= DASHBOARD_KEYS= GUARD_SRC=${SELF:h:h:h}/guard INBOX_ROOT= EXPECT=
+
+# STAGE is the step reached; from UNDO_FROM on, a stop prints the undo list. A recovery prints "recover step".
+integer STAGE=0 INPUT_PHASE=0 UNDO_FROM=2 RECOVERED=0
+STEP_WORD=step KEY_ASIDE= PINNED= CODE_ASIDE=
+typeset -a ACL_DONE MADE MADE_SESS MADE_USERS MADE_GROUPS
+typeset -A made_set
+# drain_input: reads and drops whatever is still waiting on the input, without echoing, until it is quiet for a
+# second, so a refused paste leaves no key lines for the parent shell to run and keep in its history.
+drain_input() {
+  local c
+  while read -rs -t 1 -u 0 -k 1 c; do :; done
+  return 0
+}
+# die: stops. In the input phase it first drains the input. Once step 2 has begun it also prints the commands that
+# undo what was done so far.
+die() {
+  (( ! INPUT_PHASE )) || drain_input
+  print -ru2 -- "guard-install: $1"
+  (( STAGE < UNDO_FROM )) || undo_list
+  exit 1
+}
+undo_line() { print -r -- "undo: ${(j: :)${(q-)@}}" }
+usage() {
+  print -ru2 -- 'usage: guard-install --project <id> --session-user <name> --repo <path> --inbox-root <folder> --target-url <url> --app-id <digits>'
+  print -ru2 -- '         --installation-id <digits> --node <path> --check-runner <file> --dashboard-keys <file>'
+  print -ru2 -- '         --session-group <name> --expect <sha256> [--guard-src <folder>]'
+  print -ru2 -- '       guard-install --recover --project <id> --session-user <name> --node <path> --expect <sha256> [--guard-src <folder>]'
+  print -ru2 -- '       guard-install --print-manifest [--guard-src <folder>]'
+  print -ru2 -- '       test only: --dry-run --prefix <dir>'
+  exit 2
+}
+# root_rm_line <folder>: root's removal of a root-side folder this run made. It enters the parent with cd -P, checks
+# that the physical folder is the expected one, then removes the folder by its name there, so no link in the path
+# is followed, whenever it is planted.
+root_rm_line() {
+  local parent=$PFX${1:h} name=${1:t}
+  print -r -- "undo: ( cd -P -- ${(qq)parent} && [ \"\$(pwd -P)\" = ${(qq)parent} ] && /bin/rm -rf -- ${(qq):-./$name} )"
+}
+# undo_account <Users|Groups> <id key> <name> <id>: root's removal of an account this run made. It deletes only a
+# record that holds the id this run gave it: not one that never got its id, not another account that has the name
+# since, and nothing when the look-up fails.
+undo_account() {
+  local rec=/$1/$3
+  print -r -- "undo: if [ \"\$($DSCL . -read ${(qq)rec} $2 2>/dev/null)\" = '$2: $4' ]; then $DSCL . -delete $rec; else echo 'not deleted: $rec is gone, could not be read, or does not hold the id $4 this run gave it; look at it before you delete it by hand'; fi"
+}
+undo_list() {
+  emulate -L zsh
+  setopt no_unset
+  local e u d
+  if (( RECOVER )); then
+    print -r -- 'undo: the recovery stopped part way. As root, these commands put back what can be put back:'
+    if [[ -n $KEY_ASIDE ]] && (( ! RECOVERED )); then undo_line $SUDO -u $GUARD_USER $MV -f $KEY_ASIDE $GHOME/guard-key.pem; fi
+    if [[ -n $CODE_ASIDE ]] && (( ! RECOVERED )); then
+      # the reviewed code out, the older program back (both root-side, under /Library/Wideawake)
+      root_rm_line $GUARDDIR
+      undo_line $MV -n $PFX$CODE_ASIDE $PFX$GUARDDIR
+    fi
+    [[ -z $PINNED ]] || print -r -- "undo: (the new $PINNED stays pinned and unused: a pinned key is never removed; a later --recover pins the next number)"
+    (( STAGE < 3 )) || undo_line $SUDO -u $GUARD_USER $RM -f -- $GHOME/recover-candidate.jsonl $GHOME/recover-github-ledger.jsonl
+    undo_line $LAUNCHCTL bootstrap system $PFX$PLIST
+    return 0
+  fi
+  print -r -- 'undo: the install stopped part way. As root, these commands undo what was done so far (a "not found" from one of them is fine):'
+  (( STAGE < 10 )) || { undo_line $LAUNCHCTL bootout system/$LABEL; undo_line $RM -f $PFX$PLIST }
+  if (( STAGE >= 4 )); then
+    for e in $ACL_DONE; do undo_line $CHMOD -a "user:$GUARD_USER allow ${e#*|}" $PFX${e%%|*}; done
+    print -r -- 'undo: (entries inherited by files git wrote into .git after step 4 stay as orphans; clear them with: chmod -R -N on those files, or leave them)'
+  fi
+  # only the root-side folders this run made, the top-most of each chain, none that existed before
+  for d in $MADE; do
+    [[ -z ${made_set[${d:h}]-} ]] || continue
+    root_rm_line $d
+  done
+  for u in $MADE_USERS; do undo_account Users UniqueID ${u%%|*} ${u#*|}; done
+  for u in $MADE_GROUPS; do undo_account Groups PrimaryGroupID ${u%%|*} ${u#*|}; done
+  # The sessions' side is never removed by root: a session could swap a part of the path for a link.
+  local -a sess
+  for d in $MADE_SESS; do [[ -n ${made_set[${d:h}]-} ]] || sess+=($d); done
+  if (( $#sess )); then
+    print -r -- "undo, run as yourself, not as root (as $SESSION_USER, never with sudo): these remove the folders this run made on the sessions' side"
+    for d in $sess; do print -r -- "undo as yourself: rm -rf -- ${(qq):-$PFX$d}"; done
+  fi
+  if (( STAGE >= 7 )); then
+    print -r -- 'undo: the App key download may already be deleted and the stored key goes with the guard home: make a new App key at GitHub, and delete the old one there, before any new run'
+  fi
+}
+step() {
+  STAGE=$1
+  print -r -- "== $STEP_WORD $1: $2"
+  if (( DRY )) && [[ ${WIDEAWAKE_GUARD_DRYRUN_FAIL_AT:-} == $1 ]]; then die 'injected failure (dry run test)'; fi
+}
+# acl_add <perms> <path>: one entry for the guard user, remembered for the undo list.
+acl_add() {
+  priv $CHMOD +a "user:$GUARD_USER allow $1" $PFX$2
+  ACL_DONE+=("$2|$1")
+}
+show() { print -r -- "+ ${(j: :)${(q-)@}}" }
+# run: prints the command and runs it, in a dry run too. Used for what stays under the prefix.
+run() { show "$@"; "$@" || die "failed: $1" }
+# priv: prints the command and runs it only for real. Used for everything that touches the Mac itself.
+priv() { show "$@"; (( DRY )) || "$@" || die "failed: $1" }
+GUARD_USER= CHECK_USER=
+asguard() { priv $SUDO -u $GUARD_USER "$@" }
+
+# mkpath <mode> <owner> <dir>: makes each missing part of <dir> (under the prefix) with that mode and owner. Only for
+# root's side, where no session can write.
+mkpath() {
+  emulate -L zsh
+  setopt no_unset
+  local mode=$1 owner=$2 dir=$3 cur= seg
+  for seg in ${(s:/:)dir}; do
+    cur+=/$seg
+    [[ ! -L $PFX$cur ]] || die "refused: a link at $cur"
+    [[ -d $PFX$cur ]] && continue
+    run $MKDIR -m $mode $PFX$cur
+    MADE+=($cur)
+    made_set[$cur]=1
+    priv $CHOWN $owner $PFX$cur
+  done
+}
+
+# sess_mkpath <dir>: makes each missing part of <dir>, on the sessions' side, as the sessions' user, mode 755. Root
+# runs no chown or chmod there: a session could swap any of these for a link. The undo list leaves them to the
+# sessions' account. In a dry run the mkdir runs as the runner.
+sess_mkpath() {
+  emulate -L zsh
+  setopt no_unset
+  local dir=$1 cur= seg
+  for seg in ${(s:/:)dir}; do
+    cur+=/$seg
+    [[ ! -L $PFX$cur ]] || die "refused: a link at $cur"
+    [[ -d $PFX$cur ]] && continue
+    show $SUDO -u $SESSION_USER $MKDIR -m 755 $PFX$cur
+    if (( DRY )); then
+      $MKDIR -m 755 $PFX$cur || die "failed: $MKDIR"
+    else
+      $SUDO -u $SESSION_USER $MKDIR -m 755 $PFX$cur || die "failed: $MKDIR as $SESSION_USER (is $INBOX_ROOT in the sessions' own folders?)"
+    fi
+    MADE_SESS+=($cur)
+    made_set[$cur]=1
+  done
+}
+
+# zinfo <path>: zstat -L of <path>, printed as a command. Sets ZI to (device inode uid mode) and succeeds only for a
+# folder that is not a link.
+typeset -a ZI
+zinfo() {
+  emulate -L zsh
+  setopt no_unset
+  local -A st
+  ZI=()
+  show zstat -L -- $1
+  zstat -L -H st -- $1 2>/dev/null || return 1
+  (( (st[mode] & 8#170000) == 8#040000 )) || return 1
+  ZI=($st[device] $st[inode] $st[uid] $st[mode])
+}
+
+inbox_changed() {
+  die "refused: the inbox $INBOX or its parent changed while it was being made, or is not the folder just made (a link, a file or another folder). Nothing more was done there"
+}
+
+# dry_swap <how>: a dry run's stand-in for a session that swaps the inbox (link, dir) or its parent (parent) in the
+# moment between root's checks and its change of owner. Read only with --dry-run.
+dry_swap() {
+  emulate -L zsh
+  setopt no_unset
+  local inbox=$PFX$INBOX parent=$PFX${INBOX:h}
+  case $1 in
+    link) $MV $inbox $inbox.moved && $LN -s $PFX/victim $inbox ;;
+    dir) $MV $inbox $inbox.moved && $MKDIR -m 700 $inbox ;;
+    parent) $MV $parent $parent.moved && $LN -s $parent.moved $parent ;;
+  esac
+}
+
+# make_inbox: root makes the inbox in a parent whose device and inode it recorded, checks that what is there is the
+# folder it made, and sets owner and mode through a descriptor opened on that folder with O_NOFOLLOW|O_DIRECTORY
+# (INBOX_JS), never through a path: a link, or a hard link to a root file, swapped in at any moment gets nothing.
+# Then it checks again. Any mismatch stops the install with the undo list.
+make_inbox() {
+  emulate -L zsh
+  setopt no_unset
+  local parent=$PFX${INBOX:h} inbox=$PFX$INBOX swap=
+  local -a p0 i0
+  (( ! DRY )) || swap=${WIDEAWAKE_GUARD_DRYRUN_INBOX_SWAP:-}
+  zinfo $parent || die "refused: the inbox's parent ${INBOX:h} is not a folder, or is a link"
+  p0=($ZI)
+  run $MKDIR -m 700 $inbox
+  MADE_SESS+=($INBOX)
+  made_set[$INBOX]=1
+  zinfo $inbox || inbox_changed
+  i0=($ZI)
+  (( i0[3] == ROOT_UID )) || inbox_changed
+  zinfo $parent || inbox_changed
+  [[ "$ZI[1] $ZI[2]" == "$p0[1] $p0[2]" ]] || inbox_changed
+  [[ -z $swap ]] || dry_swap $swap
+  show $ENV -i PATH=$SAFE_PATH $NODE_FS --input-type=module -e '<inbox owner>' -- $inbox $i0[1] $i0[2] $guard_id $SESSION_GID 1730
+  if (( DRY )); then
+    $ENV -i PATH=$SAFE_PATH $NODE_FS --input-type=module -e $INBOX_JS -- $inbox $i0[1] $i0[2] $EUID $EGID 1730 2>/dev/null || inbox_changed
+  else
+    $ENV -i PATH=$SAFE_PATH $NODE_FS --input-type=module -e $INBOX_JS -- $inbox $i0[1] $i0[2] $guard_id $SESSION_GID 1730 || inbox_changed
+  fi
+  zinfo $inbox || inbox_changed
+  [[ "$ZI[1] $ZI[2]" == "$i0[1] $i0[2]" ]] || inbox_changed
+  (( (ZI[4] & 8#7777) == 8#1730 )) || inbox_changed
+  (( DRY || ZI[3] == guard_id )) || inbox_changed
+  zinfo $parent || inbox_changed
+  [[ "$ZI[1] $ZI[2]" == "$p0[1] $p0[2]" ]] || inbox_changed
+}
+
+# pick_uid <used ids...>: the highest free id from 499 down to 400.
+pick_uid() {
+  emulate -L zsh
+  setopt no_unset
+  local -A used
+  local u i
+  for u in "$@"; do used[$u]=1; done
+  for i in {499..400}; do
+    (( ${+used[$i]} )) || { print -r -- $i; return 0 }
+  done
+  return 1
+}
+
+# used_ids: every user id and group id in the directory service, one per line (nobody and nogroup have negative
+# ones). It fails if dscl fails, if a line does not end in an id, or if
+# the list is empty (system accounts always exist). A dry run runs no dscl: the hook WIDEAWAKE_GUARD_DRYRUN_DSCL_FAIL=1
+# makes it fail, for the test; =late makes only the second listing fail, in step 2.
+used_ids() {
+  emulate -L zsh
+  setopt no_unset
+  local out1 out2 line
+  integer n=0
+  if (( DRY )); then
+    [[ ${WIDEAWAKE_GUARD_DRYRUN_DSCL_FAIL:-} != 1 ]] && { (( STAGE < 2 )) || [[ ${WIDEAWAKE_GUARD_DRYRUN_DSCL_FAIL:-} != late ]] }
+    return
+  fi
+  out1=$($DSCL . -list /Users UniqueID) || return 1
+  out2=$($DSCL . -list /Groups PrimaryGroupID) || return 1
+  for line in "${(@f)out1}" "${(@f)out2}"; do
+    [[ -n $line ]] || continue
+    [[ ${${=line}[-1]} == (-|)<-> ]] || return 1
+    print -r -- ${${=line}[-1]}
+    (( ++n ))
+  done
+  (( n > 0 ))
+}
+
+# pick_ids: sets guard_id and check_id to two ids that are free now. Called in step 2: an id can have been taken
+# since the check at the start.
+pick_ids() {
+  emulate -L zsh
+  setopt no_unset
+  local ids
+  local -a now
+  ids=$(used_ids) || die 'refused: could not read the user and group ids from the directory service'
+  now=(${(f)ids})
+  guard_id=$(pick_uid $now) || die 'no free id below 500'
+  now+=($guard_id)
+  check_id=$(pick_uid $now) || die 'no free id below 500'
+}
+
+# check_no_links <path>: no part of <path> that exists (under the prefix) is a link.
+check_no_links() {
+  emulate -L zsh
+  setopt no_unset
+  local cur= seg
+  for seg in ${(s:/:)1}; do
+    cur+=/$seg
+    [[ ! -L $PFX$cur ]] || die "refused: a link at $cur"
+  done
+}
+
+# check_brew: nothing under Homebrew's prefix, which holds Node, is owned or writable by the sessions' account.
+check_brew() {
+  emulate -L zsh
+  setopt no_unset
+  local brew uid g hit gtext
+  local -a gids perms
+  case $NODE in
+    /opt/homebrew/*) brew=/opt/homebrew ;;
+    /usr/local/*) brew=/usr/local ;;
+    *) die "refused: node is not under Homebrew's prefix (/opt/homebrew or /usr/local): $NODE" ;;
+  esac
+  [[ -d $PFX$brew && ! -L $PFX$brew ]] || die "refused: Homebrew's prefix $brew is not a folder"
+  uid=$($ID -u $SESSION_USER 2>/dev/null) || uid=
+  gtext=$($ID -G $SESSION_USER 2>/dev/null) || gtext=
+  gids=(${=gtext})
+  perms=(-perm -0002)
+  for g in $gids; do perms+=(-o '(' -group $g -perm -0020 ')'); done
+  # The whole test is one group, so that -print -quit applies to both halves. Any find error is a refusal.
+  if [[ -n $uid ]]; then
+    hit=$($FIND $PFX$brew '(' '(' -user $uid ')' -o '(' ! -type l '(' $perms ')' ')' ')' -print -quit) || die "refused: could not read all of Homebrew's prefix $brew"
+  else
+    hit=$($FIND $PFX$brew '(' ! -type l '(' $perms ')' ')' -print -quit) || die "refused: could not read all of Homebrew's prefix $brew"
+  fi
+  [[ -z $hit ]] || die "refused: under Homebrew's prefix, ${hit#$PFX} is owned or writable by the sessions' account (or by anyone)"
+}
+
+# check_root_chain <path>: every part of <path> (under the prefix) is root-owned, and not writable by anyone
+# else, by the sessions' account, or by a group that account is in.
+check_root_chain() {
+  emulate -L zsh
+  setopt no_unset
+  local cur= seg g uid gtext
+  local -a gids
+  local -A st
+  uid=$($ID -u $SESSION_USER 2>/dev/null) || uid=
+  gtext=$($ID -G $SESSION_USER 2>/dev/null) || gtext=
+  gids=(${=gtext})
+  for seg in ${(s:/:)1}; do
+    cur+=/$seg
+    [[ ! -L $PFX$cur ]] || return 1
+    zstat -H st -- $PFX$cur || return 1
+    (( st[uid] == ROOT_UID )) || return 1
+    (( (st[mode] & 8#002) == 0 )) || return 1
+    if (( st[mode] & 8#020 )); then
+      for g in $gids; do (( st[gid] != g )) || return 1; done
+    fi
+  done
+  return 0
+}
+
+# root_held <path>: <path> is absolute and names itself (no link anywhere in it), and it and every folder above it pass
+# check_root_chain. In a dry run it must lie under the prefix, which stands for /.
+root_held() {
+  emulate -L zsh
+  setopt no_unset
+  local p=$1
+  [[ $p == /* && ${p:A} == $p ]] || return 1
+  if (( DRY )); then
+    [[ $p == ${PFX:A}/* ]] || return 1
+    p=${p#${PFX:A}}
+  fi
+  check_root_chain $p
+}
+
+# program_files: the guard program files in --guard-src that are pinned and run, one path a line: every .ts but the
+# tests and their temp helper. The one filter for the manifest, the install's copy and the recovery's copy.
+program_files() {
+  emulate -L zsh
+  setopt no_unset
+  local f
+  for f in $GUARD_SRC/*.ts(N); do
+    [[ $f == *.test.ts || ${f:t} == test-tmp.ts ]] && continue
+    print -r -- $f
+  done
+}
+
+# install_program <guard folder>: copies every program file into that folder under the prefix, 444. The caller
+# sets the owner and closes the folder.
+install_program() {
+  emulate -L zsh
+  setopt no_unset
+  local f
+  local -a files
+  files=(${(f)"$(program_files)"})
+  (( ${#files} )) || die 'refused: no guard program in --guard-src'
+  for f in $files; do
+    [[ -f $f && ! -L $f ]] || die "refused: not a plain file: $f"
+    run $CP -P $f $PFX$1/${f:t}
+    run $CHMOD 444 $PFX$1/${f:t}
+  done
+}
+
+# covered: the files the manifest covers, as "<name>|<path>" with the name it has in the repository: every guard
+# program file the installer pins, guard.plist, and this installer.
+covered() {
+  emulate -L zsh
+  setopt no_unset
+  local f
+  for f in ${(f)"$(program_files)"}; do print -r -- "guard/${f:t}|$f"; done
+  print -r -- "guard/guard.plist|$GUARD_SRC/guard.plist"
+  print -r -- "mac/install/guard-install|$SELF"
+}
+
+# manifest: one hash over the covered files: the list of "<name> <sha256>" lines sorted by name, then the sha256 of
+# that list. It does not depend on where the tree sits.
+manifest() {
+  emulate -L zsh
+  setopt no_unset
+  local e h list=
+  local -A src
+  for e in ${(f)"$(covered)"}; do src[${e%%|*}]=${e#*|}; done
+  for e in ${(ok)src}; do
+    [[ -f $src[$e] && ! -L $src[$e] ]] || return 1
+    h=$($SHA -q $src[$e]) || return 1
+    [[ $h =~ '^[0-9a-f]{64}$' ]] || return 1
+    list+="$e $h"$'\n'
+  done
+  h=$(print -rn -- $list | $SHA -q) || return 1
+  [[ $h =~ '^[0-9a-f]{64}$' ]] || return 1
+  print -r -- $h
+}
+
+# code_checks [given files...]: root runs nothing the sessions can write. The installer is run by its own path, and it,
+# the guard tree and every covered file and given file are root_held; then the manifest must equal --expect.
+code_checks() {
+  emulate -L zsh
+  setopt no_unset
+  local e f got
+  [[ ${ARG0:a} == $SELF ]] || die "refused: run the installer by its physical path, with no link in it ($SELF)"
+  local hint='Copy the reviewed commit, as root, into a folder that only root can write, and run the installer from there'
+  root_held $SELF || die "refused: the installer is not in a root-owned folder chain closed to the sessions ($SELF). $hint"
+  root_held $GUARD_SRC || die "refused: the guard tree is not in a root-owned folder chain closed to the sessions ($GUARD_SRC). $hint"
+  for e in ${(f)"$(covered)"}; do
+    f=${e#*|}
+    root_held $f || die "refused: $f is not a root-owned file in a folder chain closed to the sessions. $hint"
+  done
+  for f in "$@"; do
+    root_held $f || die "refused: $f is not a root-owned file in a folder chain closed to the sessions. Copy it, as root, into the folder the installer runs from"
+  done
+  got=$(manifest) || die 'refused: could not hash the code'
+  [[ $got == $EXPECT ]] || die "refused: the code here hashes to $got, which does not match --expect $EXPECT. Check the commit and the hash in the reviewer's message"
+}
+
+# next_pin_n <pins folder>: the number of the next guard key, guard-pub-<n>.pem, n = 2, 3, ... with no gap. Fails on a
+# gap, on any other guard-pub name, or with no guard-pub.pem, as the guard's own loadPins does.
+next_pin_n() {
+  emulate -L zsh
+  setopt no_unset
+  local d=$1 f n
+  local -A seen
+  integer i count=0
+  [[ -f $d/guard-pub.pem && ! -L $d/guard-pub.pem ]] || return 1
+  for f in $d/guard-pub*(N); do
+    n=${f:t}
+    [[ $n == guard-pub.pem ]] && continue
+    [[ $n =~ '^guard-pub-([2-9]|[1-9][0-9]+)\.pem$' && ! -L $f ]] || return 1
+    n=${${n#guard-pub-}%.pem}
+    seen[$n]=1
+    (( ++count ))
+  done
+  for (( i = 2; i < count + 2; i++ )); do (( ${+seen[$i]} )) || return 1; done
+  print -r -- $(( count + 2 ))
+}
+
+# check_xcode: the developer-tools link (xcode-select) and what it points at are root's. With no link, the
+# developer folder that xcode-select -p falls back to must be root's all the way down.
+check_xcode() {
+  emulate -L zsh
+  setopt no_unset
+  local link=$PFX/private/var/db/xcode_select_link tgt dev d
+  local -A st
+  local xp found=0
+  if [[ ! -L $link ]]; then
+    # No link: git uses a default developer folder. Every one that exists must be root's, whichever git picks.
+    for d in /Applications/Xcode.app/Contents/Developer /Library/Developer/CommandLineTools; do
+      [[ -d $PFX$d ]] || continue
+      found=1
+      check_root_chain $d || die "refused: there is no developer-tools link, and the developer folder $d (a fallback) is not root-owned and closed, or has a link in its path. Fix: as root, point xcode-select at a root-owned folder (xcode-select --switch <folder>), or make every part of $d root-owned and not writable by the sessions' account"
+    done
+    (( found )) || die 'refused: there is no developer-tools link and no developer folder, so git cannot be trusted. Fix: install the command line tools (xcode-select --install), then run again'
+    if (( ! DRY )); then
+      xp=$($ENV -i PATH=$SAFE_PATH $XCSEL -p) || die 'refused: xcode-select -p failed. Fix: xcode-select --switch <a root-owned developer folder>'
+      check_root_chain ${xp:A} || die "refused: the developer folder xcode-select -p gives ($xp) is not root-owned and closed. Fix: as root, xcode-select --switch <a root-owned developer folder>"
+    fi
+    return 0
+  fi
+  zstat -L -H st -- $link || die 'refused: cannot read the developer-tools link'
+  (( st[uid] == ROOT_UID )) || die 'refused: the developer-tools link (xcode-select) is not root-owned'
+  tgt=${link:A}
+  [[ -d $tgt ]] || die 'refused: the developer-tools link points at nothing'
+  zstat -H st -- $tgt || die 'refused: cannot read the developer-tools folder'
+  (( st[uid] == ROOT_UID )) || die 'refused: the developer-tools folder is not root-owned'
+}
+
+# pin_line <path>: prints the pin's hash line, or stops if it cannot be hashed.
+pin_line() {
+  emulate -L zsh
+  setopt no_unset
+  local h
+  h=$($SHA -q $PFX$1) || die "could not hash $1"
+  [[ $h =~ '^[0-9a-f]{64}$' ]] || die "could not hash $1"
+  print -r -- "pin $h  $1"
+}
+
+# pub_fingerprint: the sha-256 of the DER public key read on stdin, as the guard and the dashboard compute it. Root's
+# only fingerprint call, under env -i with a fixed PATH.
+pub_fingerprint() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  local h
+  h=$($ENV -i PATH=$SAFE_PATH $OPENSSL pkey -pubin -outform DER | $SHA -q) || return 1
+  [[ $h =~ '^[0-9a-f]{64}$' ]] || return 1
+  print -r -- $h
+}
+
+# must_be_free <Users|Groups> <name>: looks again, directly before the record is made, since the check at the start
+# is minutes old by then and dscl -create on a name that exists changes that account. Only the directory service's
+# own "no such record" counts as free: a look-up that fails in any other way stops too. A dry run runs no dscl: the
+# hook WIDEAWAKE_GUARD_DRYRUN_EXISTING=late stands in for a record made since the start.
+must_be_free() {
+  emulate -L zsh
+  setopt no_unset
+  local out
+  integer code=0
+  if (( DRY )); then
+    [[ ${WIDEAWAKE_GUARD_DRYRUN_EXISTING:-} == late ]] || return 0
+  else
+    out=$($DSCL . -read /$1/$2 2>&1) || code=$?
+  fi
+  (( code )) || die "refused: /$1/$2 exists now and did not at the start; it is left as it is"
+  (( code == 56 )) && [[ $out == *eDSRecordNotFound* ]] || die "refused: could not look up /$1/$2 in the directory service"
+}
+
+make_user() {
+  emulate -L zsh
+  setopt no_unset
+  local u=$1 uid=$2 home=$3 what=$4
+  must_be_free Groups $u
+  must_be_free Users $u
+  priv $DSCL . -create /Groups/$u
+  MADE_GROUPS+=("$u|$uid")
+  priv $DSCL . -create /Groups/$u PrimaryGroupID $uid
+  must_be_free Users $u
+  priv $DSCL . -create /Users/$u
+  MADE_USERS+=("$u|$uid")
+  priv $DSCL . -create /Users/$u UniqueID $uid
+  priv $DSCL . -create /Users/$u UserShell /usr/bin/false
+  priv $DSCL . -create /Users/$u RealName "$what ($PROJECT)"
+  priv $DSCL . -create /Users/$u PrimaryGroupID $uid
+  priv $DSCL . -create /Users/$u NFSHomeDirectory $home
+  priv $DSCL . -create /Users/$u Password '*'
+  priv $DSCL . -create /Users/$u IsHidden 1
+  if (( ! DRY )); then
+    [[ " $($ID -Gn $u) " != *' admin '* ]] || die "refused: $u is an admin"
+  fi
+}
+
+# fetch_main <url> <app id> <installation id> <app key file> <guard repository>: run as the guard user. Signs an
+# App token, trades it for an installation token, fetches main into the guard repository and prints its hash.
+# The App key is read from its file by openssl; the tokens travel through a pipe and the environment, never argv.
+fetch_main() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  zmodload zsh/datetime
+  local url=$1 appid=$2 inst=$3 keyf=$4 repo=$5 hdr pay sig tok
+  b64() { openssl base64 -A | tr '+/' '-_' | tr -d '=' }
+  hdr=$(print -rn -- '{"alg":"RS256","typ":"JWT"}' | b64) || return 1
+  pay=$(print -rn -- "{\"iat\":$(( EPOCHSECONDS - 60 )),\"exp\":$(( EPOCHSECONDS + 540 )),\"iss\":\"$appid\"}" | b64) || return 1
+  sig=$(print -rn -- "$hdr.$pay" | openssl dgst -sha256 -sign $keyf -binary | b64) || return 1
+  tok=$(print -r -- "header = \"Authorization: Bearer $hdr.$pay.$sig\"" | curl -q -sS --fail -X POST -H 'Accept: application/vnd.github+json' -K - https://api.github.com/app/installations/$inst/access_tokens | plutil -extract token raw -o - -) || return 1
+  [[ -d $repo ]] || git init --bare -q $repo || return 1
+  # The header goes only to the target's url and never follows a redirect; every fetched object is checked.
+  GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0="http.$url.extraHeader" GIT_CONFIG_VALUE_0="Authorization: Basic $(print -rn -- "x-access-token:$tok" | openssl base64 -A)" GIT_CONFIG_KEY_1=transfer.fsckObjects GIT_CONFIG_VALUE_1=true GIT_CONFIG_KEY_2=http.followRedirects GIT_CONFIG_VALUE_2=false \
+    git --git-dir=$repo fetch -q --no-tags $url +refs/heads/main:refs/heads/main || return 1
+  git --git-dir=$repo rev-parse refs/heads/main
+}
+
+# fetch_record <url> <app id> <installation id> <app key file> <guard repository> <ledger out>: run as the guard user,
+# for a recovery. The token is made as in fetch_main and travels the same way, never in argv. It fetches
+# GitHub's main and guard/ledger into refs/recover/ of the guard repository, never over its own main or guard/ledger,
+# writes guard/ledger's ledger.jsonl to <ledger out> as a new file, mode 600, and prints GitHub's main hash. With no
+# guard/ledger on GitHub it fails: a lost GitHub copy is not recovered by the installer.
+fetch_record() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  zmodload zsh/datetime
+  umask 077
+  local url=$1 appid=$2 inst=$3 keyf=$4 repo=$5 out=$6 hdr pay sig tok h
+  b64() { openssl base64 -A | tr '+/' '-_' | tr -d '=' }
+  [[ -d $repo && ! -e $out && ! -L $out ]] || return 1
+  hdr=$(print -rn -- '{"alg":"RS256","typ":"JWT"}' | b64) || return 1
+  pay=$(print -rn -- "{\"iat\":$(( EPOCHSECONDS - 60 )),\"exp\":$(( EPOCHSECONDS + 540 )),\"iss\":\"$appid\"}" | b64) || return 1
+  sig=$(print -rn -- "$hdr.$pay" | openssl dgst -sha256 -sign $keyf -binary | b64) || return 1
+  tok=$(print -r -- "header = \"Authorization: Bearer $hdr.$pay.$sig\"" | curl -q -sS --fail -X POST -H 'Accept: application/vnd.github+json' -K - https://api.github.com/app/installations/$inst/access_tokens | plutil -extract token raw -o - -) || return 1
+  # The header goes only to the target's url and never follows a redirect; every fetched object is checked.
+  GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0="http.$url.extraHeader" GIT_CONFIG_VALUE_0="Authorization: Basic $(print -rn -- "x-access-token:$tok" | openssl base64 -A)" GIT_CONFIG_KEY_1=transfer.fsckObjects GIT_CONFIG_VALUE_1=true GIT_CONFIG_KEY_2=http.followRedirects GIT_CONFIG_VALUE_2=false \
+    git --git-dir=$repo fetch -q --no-tags $url +refs/heads/main:refs/recover/main +refs/heads/guard/ledger:refs/recover/ledger || return 1
+  h=$(git --git-dir=$repo rev-parse --verify -q 'refs/recover/main^{commit}') || return 1
+  [[ $h =~ '^[0-9a-f]{40}$' ]] || return 1
+  ( setopt no_clobber; GIT_NO_REPLACE_OBJECTS=1 git --git-dir=$repo cat-file blob refs/recover/ledger:ledger.jsonl > $out ) || { [[ -L $out ]] || rm -f -- $out; return 1 }
+  print -r -- $h
+}
+
+# The node program that writes pins.json: the folder and inode numbers come from the files themselves.
+readonly PINS_JS='
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+const [pfx, project, repo, inbox, outbox, work, url, appId, installationId, out] = process.argv.slice(1);
+const r = statSync(pfx + repo), g = statSync(pfx + repo + "/.git"), i = statSync(pfx + inbox);
+const base = []; let name = "", watched = false;
+let text = "", fd;
+try { fd = openSync(pfx + repo + "/.git/config", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) { if (e.code !== "ENOENT") throw e; }
+if (fd !== undefined) {
+  try { if (!fstatSync(fd).isFile()) throw new Error(".git/config is not a plain file"); text = readFileSync(fd, "utf8"); } finally { closeSync(fd); }
+}
+{
+  for (const raw of text.split(/\r?\n/)) {
+    const l = raw.trim();
+    const m = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/.exec(l);
+    if (m) { const s = m[1].toLowerCase(); name = m[2] === undefined ? s : s + "." + m[2]; watched = ["core", "extensions"].includes(s.split(".")[0]); continue; }
+    if (watched && l !== "" && l[0] !== "#" && l[0] !== ";") base.push(name + "\t" + l);
+  }
+}
+for (const b of base) console.log("config baseline: " + b.replace("\t", "  "));
+writeFileSync(out, JSON.stringify({ project, repo, repoDev: r.dev, repoIno: r.ino, gitDev: g.dev, gitIno: g.ino, inbox, inboxDev: i.dev, inboxIno: i.ino, outbox, work, target: { url, mainRef: "refs/heads/main", ledgerRef: "refs/heads/guard/ledger", appId, installationId }, configBaseline: base }) + "\n", { mode: 0o600 });
+'
+
+# The node program that writes line 0 of the ledger, as the guard user, with the guard's own code.
+readonly LINE0_JS='
+import { readFileSync } from "node:fs";
+import { createPrivateKey } from "node:crypto";
+const [dir, ledger, keyFile, project, hash, time] = process.argv.slice(1);
+const { appendLine, GENESIS_PREV } = await import(dir + "/ledger.ts");
+appendLine(ledger, createPrivateKey(readFileSync(keyFile)), { seq: 0, prev: GENESIS_PREV, project, kind: "install", old: "", new: hash, ids: [], time: Number(time) });
+'
+
+# The node program, run as root, that gives the inbox its owner and mode: only through a descriptor opened on the
+# folder with O_NOFOLLOW|O_DIRECTORY, and only if that is the folder just made (device and inode).
+readonly INBOX_JS='
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, openSync } from "node:fs";
+const [path, dev, ino, uid, gid, mode] = process.argv.slice(1);
+const m = parseInt(mode, 8);
+const made = (s) => s.isDirectory() && String(s.dev) === dev && String(s.ino) === ino;
+const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+try {
+  if (!made(fstatSync(fd, { bigint: true }))) throw new Error("the inbox is not the folder just made");
+  fchownSync(fd, Number(uid), Number(gid));
+  fchmodSync(fd, m);
+  const s = fstatSync(fd, { bigint: true });
+  if (!made(s) || s.uid !== BigInt(uid) || s.gid !== BigInt(gid) || Number(s.mode & 0o7777n) !== m) throw new Error("the inbox did not take its owner and mode");
+} finally {
+  closeSync(fd);
+}
+'
+
+# Sourced by a test: only the functions are wanted.
+if [[ $ZSH_EVAL_CONTEXT == *:file* ]]; then return 0; fi
+
+# A stop of any kind, from step 2 on (a recovery: from its step 1 on), prints the undo list.
+TRAPINT() { print -ru2 -- 'guard-install: interrupted'; (( STAGE < UNDO_FROM )) || undo_list; exit 130 }
+TRAPTERM() { print -ru2 -- 'guard-install: terminated'; (( STAGE < UNDO_FROM )) || undo_list; exit 143 }
+TRAPZERR() {
+  local rc=$?
+  [[ $ZSH_SUBSHELL == 0 ]] || return $rc
+  print -ru2 -- 'guard-install: a command failed unexpectedly'
+  (( STAGE < UNDO_FROM )) || undo_list
+  exit 1
+}
+
+# ---- entry ------------------------------------------------------------------------------------
+
+while (( $# )); do
+  case $1 in
+    --dry-run) DRY=1; shift ;;
+    --prefix) (( $# >= 2 )) || usage; PFX=$2; shift 2 ;;
+    --project) (( $# >= 2 )) || usage; PROJECT=$2; shift 2 ;;
+    --session-user) (( $# >= 2 )) || usage; SESSION_USER=$2; shift 2 ;;
+    --session-group) (( $# >= 2 )) || usage; SESSION_GROUP=$2; shift 2 ;;
+    --repo) (( $# >= 2 )) || usage; REPO=$2; shift 2 ;;
+    --inbox-root) (( $# >= 2 )) || usage; INBOX_ROOT=$2; shift 2 ;;
+    --target-url) (( $# >= 2 )) || usage; TARGET_URL=$2; shift 2 ;;
+    --app-id) (( $# >= 2 )) || usage; APP_ID=$2; shift 2 ;;
+    --installation-id) (( $# >= 2 )) || usage; INSTALLATION_ID=$2; shift 2 ;;
+    --node) (( $# >= 2 )) || usage; NODE=$2; shift 2 ;;
+    --check-runner) (( $# >= 2 )) || usage; CHECK_RUNNER=$2; shift 2 ;;
+    --dashboard-keys) (( $# >= 2 )) || usage; DASHBOARD_KEYS=$2; shift 2 ;;
+    --guard-src) (( $# >= 2 )) || usage; GUARD_SRC=$2; shift 2 ;;
+    --expect) (( $# >= 2 )) || usage; EXPECT=$2; shift 2 ;;
+    --recover) RECOVER=1; shift ;;
+    --print-manifest) PRINT_MANIFEST=1; shift ;;
+    *) usage ;;
+  esac
+done
+(( $# == 0 )) || usage
+
+# --print-manifest: unprivileged, nothing but the hash; it takes --guard-src only.
+if (( PRINT_MANIFEST )); then
+  [[ -z $PFX$PROJECT$SESSION_USER$SESSION_GROUP$REPO$INBOX_ROOT$TARGET_URL$APP_ID$INSTALLATION_ID$NODE$CHECK_RUNNER$DASHBOARD_KEYS$EXPECT ]] || usage
+  (( ! DRY && ! RECOVER )) || usage
+  [[ $GUARD_SRC =~ $PATH_RE && -d $GUARD_SRC && ! -L $GUARD_SRC ]] || die 'refused: --guard-src is missing or not a folder'
+  h=$(manifest) || die 'refused: could not hash the code (a covered file is missing, or is a link)'
+  print -r -- $h
+  exit 0
+fi
+
+[[ -z $PFX ]] || (( DRY )) || die 'refused: --prefix is for --dry-run'
+(( DRY )) || (( EUID == 0 )) || die 'refused: this must run as root (the only other way is --dry-run --prefix, for tests)'
+if (( DRY )); then
+  [[ -n $PFX ]] || die 'refused: --dry-run needs --prefix'
+  [[ $PFX =~ $PATH_RE && $PFX != */ && $PFX != *..* && -d $PFX && ! -L $PFX ]] || die 'refused: the prefix is misshapen, or not a folder'
+fi
+[[ $PROJECT =~ $ID_RE ]] || die 'refused: --project is missing or misshapen'
+if (( RECOVER )); then
+  [[ -z $SESSION_GROUP$REPO$INBOX_ROOT$TARGET_URL$APP_ID$INSTALLATION_ID$CHECK_RUNNER$DASHBOARD_KEYS ]] || usage
+  [[ $SESSION_USER =~ $USER_RE ]] || die 'refused: --session-user is missing or misshapen'
+else
+  [[ $SESSION_USER =~ $USER_RE && $SESSION_GROUP =~ $USER_RE ]] || die 'refused: --session-user or --session-group is missing or misshapen'
+  [[ $REPO =~ $PATH_RE && $REPO != */ && $REPO != *..* ]] || die 'refused: --repo is missing or misshapen'
+  [[ $INBOX_ROOT =~ $PATH_RE && $INBOX_ROOT != */ && $INBOX_ROOT != *..* ]] || die 'refused: --inbox-root is missing or misshapen'
+  [[ $TARGET_URL =~ $URL_RE && $TARGET_URL != *..* ]] || die 'refused: --target-url must be an https address'
+  [[ $APP_ID =~ $DIGITS_RE && $INSTALLATION_ID =~ $DIGITS_RE ]] || die 'refused: --app-id and --installation-id are digits'
+fi
+[[ $NODE =~ $PATH_RE && $NODE != *..* ]] || die 'refused: --node must be an absolute path'
+[[ $EXPECT =~ '^[0-9a-f]{64}$' ]] || die "refused: --expect <sha256> is required: the manifest hash of the reviewed code, from the reviewer's message"
+[[ $GUARD_SRC =~ $PATH_RE ]] || die 'refused: --guard-src is misshapen'
+if (( ! RECOVER )); then
+  [[ $CHECK_RUNNER =~ $PATH_RE && $DASHBOARD_KEYS =~ $PATH_RE ]] || die 'refused: --check-runner or --dashboard-keys is missing or misshapen'
+  for f in $CHECK_RUNNER $DASHBOARD_KEYS; do
+    [[ -f $f && ! -L $f ]] || die "refused: not a plain file: $f"
+  done
+fi
+[[ -f $GUARD_SRC/guard.plist && ! -L $GUARD_SRC/guard.plist ]] || die "refused: not a plain file: $GUARD_SRC/guard.plist"
+[[ -d $GUARD_SRC && ! -L $GUARD_SRC ]] || die 'refused: --guard-src is not a folder'
+(( RECOVER )) || [[ -d $PFX$REPO/.git && ! -L $PFX$REPO && ! -L $PFX$REPO/.git ]] || die 'refused: --repo has no .git folder of its own'
+(( DRY )) || $ID -u $SESSION_USER >/dev/null 2>&1 || die 'refused: no such session user'
+(( ! DRY )) || ROOT_UID=${WIDEAWAKE_GUARD_DRYRUN_ROOT_UID:-$EUID}
+# The sessions' group by number, for the inbox's owner. A dry run uses the runner's group.
+SESSION_GID=$EGID
+if (( ! DRY && ! RECOVER )); then
+  gl=$($DSCL . -read /Groups/$SESSION_GROUP PrimaryGroupID 2>/dev/null) || die 'refused: no such session group'
+  SESSION_GID=${${=gl}[-1]}
+  [[ $SESSION_GID == <-> ]] || die 'refused: could not read the session group id'
+fi
+# The real path of node is what the daemon will run, and what is pinned.
+NODE_FS=$PFX$NODE
+NODE_FS=${NODE_FS:A}
+[[ -f $NODE_FS && -x $NODE_FS ]] || die 'refused: --node is not an executable file'
+NODE=$NODE_FS
+[[ -z $PFX ]] || NODE=${NODE_FS#${PFX:A}}
+[[ $NODE =~ $PATH_RE && $NODE != *..* ]] || die 'refused: the real path of node is misshapen'
+
+readonly GUARD_USER=_guard_$PROJECT CHECK_USER=_check_$PROJECT
+readonly LABEL=local.wideawake.guard.$PROJECT
+readonly PROJ=/Library/Wideawake/$PROJECT
+readonly PINS=$PROJ/pins GUARDDIR=$PROJ/guard OUTBOX=$PROJ/outbox CHECK_IN=$PROJ/check-in CHECK_OUT=$PROJ/check-out
+readonly GHOME=/private/var/db/wideawake-guard/$PROJECT
+readonly WORK=$GHOME/work
+readonly INBOX=$INBOX_ROOT/$PROJECT/inbox
+readonly PLIST=/Library/LaunchDaemons/$LABEL.plist
+
+# ---- recovery of a lost signing key ------------------------------------------------
+# The daemon is stopped, the old key moved aside, a new key made by the guard user, its fingerprint printed, and on
+# the principal's yes its public key pinned as the next guard-pub-<n>.pem; old keys are never removed, the chain needs them. Then
+# the guard's own recover runs as the guard user, on their terminal, and checks the candidate ledger, the floor, the
+# head commit, and GitHub's ledger and main (fetched as the App, before the key moves): it never rolls back or forks.
+# Only then does it ask for their yes again. Last, the daemon starts again. Before any of that, right after the stop,
+# the staged guard program (the code --expect covers) replaces the installed one, which is kept aside. The candidate
+# is GitHub's ledger, the guard's own local guard/ledger branch, or a file they staged in a root-owned folder chain
+# closed to the sessions; root never opens a path in the sessions' folders.
+if (( RECOVER )); then
+  [[ -d $PFX$GHOME && ! -L $PFX$GHOME && -d $PFX$PINS && ! -L $PFX$PINS && -f $PFX$PLIST && ! -L $PFX$PLIST && -f $PFX$GUARDDIR/cli.ts ]] || die "refused: the guard is not installed for $PROJECT, so there is nothing to recover (a first install is guard-install without --recover)"
+  for f in $PROJ $GHOME ${PLIST:h} /private/var/empty; do check_no_links $f; done
+  check_brew
+  check_xcode
+  code_checks
+  pin_n=$(next_pin_n $PFX$PINS) || die 'refused: the pins folder has a gap in its guard-pub-<n>.pem keys, or another guard-pub name; the guard would not start with it either'
+  # GitHub's address and the App's numbers, from the root-owned pins the install wrote.
+  [[ -f $PFX$PINS/pins.json && ! -L $PFX$PINS/pins.json ]] || die 'refused: the pins have no pins.json'
+  TARGET_URL=$($PLUTIL -extract target.url raw -o - $PFX$PINS/pins.json 2>/dev/null) || TARGET_URL=
+  APP_ID=$($PLUTIL -extract target.appId raw -o - $PFX$PINS/pins.json 2>/dev/null) || APP_ID=
+  INSTALLATION_ID=$($PLUTIL -extract target.installationId raw -o - $PFX$PINS/pins.json 2>/dev/null) || INSTALLATION_ID=
+  [[ $TARGET_URL =~ $URL_RE && $TARGET_URL != *..* && $APP_ID =~ $DIGITS_RE && $INSTALLATION_ID =~ $DIGITS_RE ]] || die "refused: pins.json has no valid target url, App id and installation id"
+  STEP_WORD='recover step'
+  UNDO_FROM=1
+  print -r -- "Recovering the signing key of the guard for $PROJECT. The new key will be pinned as guard-pub-$pin_n.pem."
+  # the answers, before anything is done. Root reads a candidate only from their staging folder: a root-owned folder
+  # chain closed to the sessions, with no link. It never opens a path in the sessions' folders.
+  integer tries=0 ok=0
+  candidate=
+  while (( ! ok )); do
+    print -rn -- "Candidate ledger: the path of one you copied into a root-owned folder, or local for the guard's own guard/ledger branch, or press return for GitHub's guard/ledger as it stands: "
+    read -r candidate || { print -r -- ''; die 'refused: no answer; nothing was done'; }
+    [[ -n ${candidate//[[:space:]]/} ]] || { candidate=; break; }
+    [[ $candidate != local ]] || break
+    (( ++tries <= 5 )) || die 'refused: too many tries; nothing was done'
+    if [[ ! $candidate =~ $PATH_RE || $candidate == *..* || ! -f $candidate || -L $candidate ]] || ! root_held $candidate; then
+      print -r -- 'not a plain file in a root-owned folder chain closed to the sessions (as root, copy it into a folder that only root can write); try again'
+      continue
+    fi
+    ok=1
+  done
+  print -rn -- 'Floor: the highest seq the dashboard has verified, read in your admin account: '
+  read -r floor || { print -r -- ''; die 'refused: no answer; nothing was done'; }
+  [[ $floor =~ '^[0-9]{1,15}$' ]] || die 'refused: the floor is a whole number; nothing was done'
+  show cd /
+  cd /
+
+  step 1 "stop the daemon"
+  show $LAUNCHCTL bootout system/$LABEL
+  (( DRY )) || $LAUNCHCTL bootout system/$LABEL 2>/dev/null || print -r -- 'the daemon was not loaded'
+
+  # The code recover and the restarted daemon run is the staged code that --expect covers: the installed program is
+  # moved aside, kept, and the staged one put in its place with the install's own filter, root-owned, 444.
+  step 2 "the reviewed guard program, over the installed one"
+  CODE_ASIDE=$GUARDDIR.before-recover-$EPOCHSECONDS
+  [[ ! -e $PFX$CODE_ASIDE && ! -L $PFX$CODE_ASIDE ]] || die "refused: $CODE_ASIDE already exists"
+  [[ -d $PFX$GUARDDIR && ! -L $PFX$GUARDDIR ]] || die "refused: $GUARDDIR is not a folder"
+  run $MV -n $PFX$GUARDDIR $PFX$CODE_ASIDE
+  [[ ! -e $PFX$GUARDDIR && ! -L $PFX$GUARDDIR ]] || die "refused: $GUARDDIR could not be moved aside"
+  run $MKDIR -m 755 $PFX$GUARDDIR
+  install_program $GUARDDIR
+  priv $CHOWN -R root:wheel $PFX$GUARDDIR
+  run $CHMOD 555 $PFX$GUARDDIR
+  for f in ${(f)"$(program_files)"}; do pin_line $GUARDDIR/${f:t}; done
+  print -r -- "the program it replaced is kept as $CODE_ASIDE"
+
+  # Before the key moves: recover never goes behind GitHub or forks from it, so it needs GitHub's own copy.
+  step 3 "GitHub's main and guard/ledger, fetched as the App by the guard user"
+  ghl=$GHOME/recover-github-ledger.jsonl
+  show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+    $ZSH -f -c '<fetch_record>' fetch $TARGET_URL $APP_ID $INSTALLATION_ID $GHOME/github-app.pem $GHOME/guard.git $ghl
+  if (( DRY )); then
+    gh_main=$DRY_MAIN
+  else
+    gh_main=$($SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      $ZSH -f -c "$(typeset -f fetch_record); fetch_record \"\$@\"" fetch $TARGET_URL $APP_ID $INSTALLATION_ID $GHOME/github-app.pem $GHOME/guard.git $ghl) || gh_main=
+  fi
+  [[ $gh_main =~ '^[0-9a-f]{40}$' ]] || die "refused: could not fetch GitHub's main and guard/ledger as the App (a $ghl left by an earlier run, the network, the App key, or no guard/ledger on GitHub). If GitHub's ledger copy is lost too, the installer does not recover it"
+  print -r -- "GitHub's main: $gh_main"
+
+  step 4 "the old key aside"
+  if [[ -e $PFX$GHOME/guard-key.pem || -L $PFX$GHOME/guard-key.pem ]]; then
+    asguard $MV -n $GHOME/guard-key.pem $GHOME/guard-key.pem.lost-$EPOCHSECONDS
+    KEY_ASIDE=$GHOME/guard-key.pem.lost-$EPOCHSECONDS
+    (( DRY )) || [[ ! -e $GHOME/guard-key.pem && ! -L $GHOME/guard-key.pem ]] || die 'refused: the old key could not be moved aside'
+  else
+    print -r -- "there is no old key at $GHOME/guard-key.pem"
+  fi
+
+  step 5 "the new key, made by the guard user"
+  asguard $ENV -i PATH=$SAFE_PATH $OPENSSL ecparam -name prime256v1 -genkey -noout -out $GHOME/guard-key.pem
+  asguard $CHMOD 600 $GHOME/guard-key.pem
+  asguard $ENV -i PATH=$SAFE_PATH $OPENSSL ec -in $GHOME/guard-key.pem -pubout -out $GHOME/guard-pub.pem
+  asguard $CHMOD 644 $GHOME/guard-pub.pem
+  # Root takes the public key as the guard user prints it, and never opens a file in the guard's home itself.
+  show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH $OPENSSL pkey -in $GHOME/guard-key.pem -pubout
+  if (( DRY )); then
+    pub='<signing-key public, recovered>'
+    fingerprint='<signing-key fingerprint>'
+  else
+    pub=$($SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH $OPENSSL pkey -in $GHOME/guard-key.pem -pubout) || die 'could not read the new public key'
+    [[ $pub == '-----BEGIN PUBLIC KEY-----'$'\n'*$'\n''-----END PUBLIC KEY-----' ]] || die 'could not read the new public key'
+    fingerprint=$(print -r -- $pub | pub_fingerprint) || die 'could not read the new public key'
+  fi
+
+  step 6 "pin the new key"
+  print -r -- "new key fingerprint (sha-256): $fingerprint"
+  print -rn -- "Pin it as guard-pub-$pin_n.pem? Compare the fingerprint with the one the dashboard will show. Type yes: "
+  read -r answer || answer=
+  print -r -- ''
+  [[ $answer == yes ]] || die 'refused: the new key is not pinned'
+  [[ $(next_pin_n $PFX$PINS) == $pin_n ]] || die 'refused: the pins folder changed'
+  pinf=$PINS/guard-pub-$pin_n.pem
+  run $CHMOD 755 $PFX$PINS
+  show write $PFX$pinf
+  ( setopt no_clobber; print -r -- $pub > $PFX$pinf ) || die "refused: $pinf could not be written new"
+  PINNED=$pinf
+  priv $CHOWN root:wheel $PFX$pinf
+  run $CHMOD 444 $PFX$pinf
+  run $CHMOD 555 $PFX$PINS
+  pin_line $pinf
+
+  step 7 "the candidate ledger, handed to the guard user"
+  cand=$GHOME/recover-candidate.jsonl
+  if [[ -z $candidate ]]; then
+    # GitHub's ledger as it stands; the guard user copies it inside its own home.
+    asguard $CP -- $ghl $cand
+  elif [[ $candidate == local ]]; then
+    # The guard's own local guard/ledger branch, read by the guard user from its bare repository's objects.
+    asguard $ENV -i PATH=$SAFE_PATH HOME=$GHOME GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
+      $ZSH -f -c 'umask 077; setopt no_clobber; git --git-dir="$1" cat-file blob refs/heads/guard/ledger:ledger.jsonl > "$2"' local $GHOME/guard.git $cand
+  else
+    # Root opens only the file they staged, checked again here: a root-owned folder chain closed to the sessions.
+    [[ -f $candidate && ! -L $candidate ]] && root_held $candidate || die 'refused: the staged candidate is no longer a plain file in a root-owned folder chain closed to the sessions'
+    asguard $INSTALL -m 600 /dev/null $cand
+    show $SUDO -u $GUARD_USER $TEE $cand '<' $candidate
+    if (( ! DRY )); then
+      $SUDO -u $GUARD_USER $TEE $cand < $candidate >/dev/null || die 'could not hand the candidate ledger to the guard user'
+    fi
+  fi
+
+  step 8 "the guard's own recover, as the guard user"
+  print -r -- "It checks the chain, the floor, the head commit, that neither its own ledger nor GitHub's is cut or forked, and that GitHub's main is in the candidate; it prints the new key fingerprint again, and asks for yes."
+  show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS $GUARDDIR/cli.ts recover --pins $PINS --candidate $cand --floor $floor --github-ledger $ghl --github-main $gh_main '<' /dev/tty
+  if (( ! DRY )); then
+    $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS $GUARDDIR/cli.ts recover --pins $PINS --candidate $cand --floor $floor --github-ledger $ghl --github-main $gh_main </dev/tty || die 'refused: the guard did not recover (its reason is above)'
+  fi
+  RECOVERED=1
+  asguard $RM -f -- $cand $ghl
+
+  step 9 "start the daemon"
+  priv $LAUNCHCTL bootstrap system $PFX$PLIST
+  print -r -- "recovered. Register the new key at the next dashboard deploy: its fingerprint must read $fingerprint"
+  exit 0
+fi
+
+# ---- the checks, before anything is asked or made ---------------------------------------------
+# dir_exists <name> <Users|Groups> <hook word>: the record exists. A dry run runs no dscl; the hook stands in.
+dir_exists() {
+  if (( DRY )); then [[ ${WIDEAWAKE_GUARD_DRYRUN_EXISTING:-} == $3 ]]; else $DSCL . -read /$2/$1 >/dev/null 2>&1; fi
+}
+installed() { die "refused: the guard is already installed for this project ($1 exists). Reinstalling is a separate, deliberate act, not a second run of this installer" }
+dir_exists $GUARD_USER Users user && installed "the user $GUARD_USER"
+dir_exists $CHECK_USER Users user && installed "the user $CHECK_USER"
+dir_exists $GUARD_USER Groups group && installed "the group $GUARD_USER"
+dir_exists $CHECK_USER Groups group && installed "the group $CHECK_USER"
+[[ ! -e $PFX$GHOME && ! -L $PFX$GHOME ]] || installed "the folder $GHOME"
+[[ ! -e $PFX$PLIST && ! -L $PFX$PLIST ]] || installed "the file $PLIST"
+[[ ! -e $PFX$REPO/.git/config && ! -L $PFX$REPO/.git/config ]] || [[ -f $PFX$REPO/.git/config && ! -L $PFX$REPO/.git/config ]] || die 'refused: --repo .git/config is a link or not a plain file'
+[[ ! -e $PFX$INBOX && ! -L $PFX$INBOX ]] || die "refused: $INBOX already exists; the installer makes the inbox itself. Remove it (as yourself, the sessions' user) and run again"
+for f in $PROJ $GHOME ${GHOME:h} ${PLIST:h} $INBOX_ROOT /private/var/empty; do check_no_links $f; done
+ids=$(used_ids) || die 'refused: could not read the user and group ids from the directory service'
+check_brew
+check_xcode
+code_checks $CHECK_RUNNER $DASHBOARD_KEYS
+
+# ---- step 1 ----------------------------------------------------------------------------------
+step 1 "the exception line"
+INPUT_PHASE=1
+print -rn -- "Is the guard's exception line in the Mac's rules page? Type yes: "
+read -r answer || answer=
+print -r -- ''
+[[ $answer == yes ]] || die 'refused: nothing was done'
+# The guard user cannot read the folder this was started from; every sudo -u below needs a folder it can read.
+show cd /
+cd /
+print -r -- "the daemon will run node at $NODE; a brew upgrade that removes that path silences the guard until the guard is reinstalled"
+
+# ---- the answers that need nothing from GitHub, asked before anything is made ----------------
+# A bad paste stops here, with nothing done. Nothing typed or pasted is ever printed back, and a refusal first
+# drains whatever is still waiting on the input.
+INPUT_PHASE=1
+integer tries=0 ok=0 got_begin=0 nlines=0
+while (( ! ok )); do
+  print -rn -- 'Path of the downloaded App key file (what you type here is not shown): '
+  read -rs download || { print -r -- ''; die 'refused: no answer'; }
+  print -r -- ''
+  [[ -n ${download//[[:space:]]/} ]] || continue
+  (( ++tries <= 5 )) || die 'refused: too many tries'
+  if [[ ! $download =~ $PATH_RE || $download == *..* ]]; then
+    print -r -- 'that is not a usable path; try again'
+    continue
+  fi
+  if [[ ! -f $PFX$download || -L $PFX$download ]]; then
+    print -r -- 'no such file there; try again'
+    continue
+  fi
+  ok=1
+done
+print -r -- 'found that file'
+print -rn -- 'App key (hidden; paste it whole, then press return): '
+appkey=
+while IFS= read -rs line; do
+  line=${line%$'\r'}
+  if (( ! got_begin )); then
+    [[ -n ${line//[[:space:]]/} ]] || continue
+    if [[ $line != '-----BEGIN '*' PRIVATE KEY-----' ]]; then
+      print -r -- ''
+      die 'refused: that is not a private key (it must begin with a BEGIN line); nothing was done'
+    fi
+    got_begin=1
+  fi
+  appkey+=$line$'\n'
+  (( ++nlines <= 200 )) || die 'refused: the key is too long; nothing was done'
+  [[ $line == '-----END '*' PRIVATE KEY-----' ]] && break
+done
+print -r -- ''
+if [[ $appkey != *'-----END '*' PRIVATE KEY-----'$'\n' ]]; then
+  die 'refused: the key was not whole; nothing was done'
+fi
+want=$(<$PFX$download) || die 'refused: the downloaded file could not be read (does Terminal have access to that folder?); nothing was done'
+want=${want//$'\r'/}
+if [[ ${appkey%$'\n'} != "$want" ]]; then
+  die 'refused: the pasted key does not match the downloaded file; nothing was done'
+fi
+want=
+INPUT_PHASE=0
+
+# ---- step 2 ----------------------------------------------------------------------------------
+step 2 "the guard user and the check user"
+integer guard_id check_id
+pick_ids
+make_user $GUARD_USER $guard_id $GHOME 'Wideawake guard'
+make_user $CHECK_USER $check_id /private/var/empty 'Wideawake check'
+
+# ---- step 3 ----------------------------------------------------------------------------------
+step 3 "the folders"
+mkpath 755 root:wheel $PROJ
+mkpath 755 root:wheel $PINS
+mkpath 755 root:wheel $GUARDDIR
+mkpath 755 $GUARD_USER:$GUARD_USER $OUTBOX
+mkpath 755 $GUARD_USER:$GUARD_USER $CHECK_IN
+mkpath 755 $CHECK_USER:$CHECK_USER $CHECK_OUT
+mkpath 755 root:wheel ${GHOME:h}
+mkpath 700 $GUARD_USER:$GUARD_USER $GHOME
+mkpath 700 $GUARD_USER:$GUARD_USER $WORK
+# The sessions' side: its folders are made by the sessions' user; root makes only the inbox, by make_inbox.
+sess_mkpath ${INBOX:h}
+make_inbox
+priv $CHOWN $GUARD_USER:$GUARD_USER $PFX$GHOME $PFX$WORK
+priv $CHOWN $GUARD_USER:$GUARD_USER $PFX$OUTBOX $PFX$CHECK_IN
+priv $CHOWN $CHECK_USER:$CHECK_USER $PFX$CHECK_OUT
+
+# ---- step 4 ----------------------------------------------------------------------------------
+step 4 "the guard user's read and search entries"
+typeset -A acl_done
+# search on every folder on the way to a path, from the second level down, once each
+acl_search() {
+  emulate -L zsh
+  setopt no_unset
+  local dir=$1 cur= seg
+  integer depth=0
+  for seg in ${(s:/:)dir}; do
+    cur+=/$seg
+    (( ++depth > 1 )) || continue
+    (( ${+acl_done[$cur]} )) && continue
+    acl_done[$cur]=1
+    acl_add search $cur
+  done
+}
+acl_search $REPO
+acl_search $REPO/.git
+# Git rewrites HEAD, packed-refs and refs by renaming a new file into place: these entries are inherited by it.
+for d in $REPO/.git $REPO/.git/refs/heads; do
+  acl_add read,file_inherit,only_inherit $d
+done
+for d in refs refs/heads objects objects/info info; do
+  if [[ -d $PFX$REPO/.git/$d ]]; then
+    acl_search $REPO/.git/$d
+  else
+    print -r -- "# absent, no entry: $REPO/.git/$d"
+  fi
+done
+acl_search ${INBOX:h}
+for f in HEAD config refs/heads/main packed-refs info/grafts objects/info/alternates; do
+  if [[ -f $PFX$REPO/.git/$f ]]; then
+    acl_add read $REPO/.git/$f
+  else
+    print -r -- "# absent, no entry: $REPO/.git/$f"
+  fi
+done
+for d in refs/replace reftable; do
+  if [[ -d $PFX$REPO/.git/$d ]]; then
+    acl_add list,search $REPO/.git/$d
+  else
+    print -r -- "# absent, no entry: $REPO/.git/$d"
+  fi
+done
+
+# ---- step 5 ----------------------------------------------------------------------------------
+step 5 "the pins"
+typeset -a pin_files
+install_program $GUARDDIR
+for f in ${(f)"$(program_files)"}; do pin_files+=($GUARDDIR/${f:t}); done
+run $CP -P $CHECK_RUNNER $PFX$PINS/check-runner
+run $CP -P $DASHBOARD_KEYS $PFX$PINS/dashboard-keys.pem
+show $ENV -i PATH=$SAFE_PATH $NODE_FS --input-type=module -e '<pins.json writer>' -- "$PFX" $PROJECT $REPO $INBOX $OUTBOX $WORK $TARGET_URL $APP_ID $INSTALLATION_ID $PFX$PINS/pins.json
+$ENV -i PATH=$SAFE_PATH $NODE_FS --input-type=module -e $PINS_JS -- "$PFX" $PROJECT $REPO $INBOX $OUTBOX $WORK $TARGET_URL $APP_ID $INSTALLATION_ID $PFX$PINS/pins.json || die 'could not write pins.json'
+pin_files+=($PINS/check-runner $PINS/dashboard-keys.pem $PINS/pins.json)
+for f in $PINS/check-runner $PINS/dashboard-keys.pem $PINS/pins.json; do run $CHMOD 444 $PFX$f; done
+priv $CHOWN -R root:wheel $PFX$GUARDDIR $PFX$PINS
+run $CHMOD 555 $PFX$GUARDDIR
+run $CHMOD 555 $PFX$PINS
+for f in $pin_files; do pin_line $f; done
+
+# ---- step 6 ----------------------------------------------------------------------------------
+step 6 "the signing key"
+asguard $ENV -i PATH=$SAFE_PATH $OPENSSL ecparam -name prime256v1 -genkey -noout -out $GHOME/guard-key.pem
+asguard $CHMOD 600 $GHOME/guard-key.pem
+asguard $ENV -i PATH=$SAFE_PATH $OPENSSL ec -in $GHOME/guard-key.pem -pubout -out $GHOME/guard-pub.pem
+asguard $CHMOD 644 $GHOME/guard-pub.pem
+if (( DRY )); then
+  print -r -- '<signing-key public>' > $PFX$GHOME/guard-pub.pem
+  fingerprint='<signing-key fingerprint>'
+else
+  fingerprint=$(pub_fingerprint < $GHOME/guard-pub.pem) || die 'could not read the public key'
+fi
+run $CHMOD 755 $PFX$PINS
+run $CP -P $PFX$GHOME/guard-pub.pem $PFX$PINS/guard-pub.pem
+priv $CHOWN root:wheel $PFX$PINS/guard-pub.pem
+run $CHMOD 444 $PFX$PINS/guard-pub.pem
+run $CHMOD 555 $PFX$PINS
+print -r -- "signing key public fingerprint (sha-256): $fingerprint"
+pin_line $PINS/guard-pub.pem
+
+# ---- step 7 ----------------------------------------------------------------------------------
+step 7 "the App key"
+asguard $INSTALL -m 600 /dev/null $GHOME/github-app.pem
+show '<app-key>' '|' $SUDO -u $GUARD_USER $TEE $GHOME/github-app.pem
+if (( ! DRY )); then
+  print -rn -- $appkey | $SUDO -u $GUARD_USER $TEE $GHOME/github-app.pem >/dev/null || die 'could not write the App key'
+fi
+appkey=
+# The stored key must load before the download goes.
+asguard $ENV -i PATH=$SAFE_PATH $OPENSSL pkey -in $GHOME/github-app.pem -noout
+show $RM -f -- '<download>'
+(( DRY )) || $RM -f -- $download || die 'could not delete the download'
+
+# ---- step 8 ----------------------------------------------------------------------------------
+step 8 "GitHub's main"
+show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+  $ZSH -f -c '<fetch_main>' fetch $TARGET_URL $APP_ID $INSTALLATION_ID $GHOME/github-app.pem $GHOME/guard.git
+if (( DRY )); then
+  main_hash=$DRY_MAIN
+else
+  main_hash=$($SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+    $ZSH -f -c "$(typeset -f fetch_main); fetch_main \"\$@\"" fetch $TARGET_URL $APP_ID $INSTALLATION_ID $GHOME/github-app.pem $GHOME/guard.git) || die 'could not fetch main'
+fi
+[[ $main_hash =~ '^[0-9a-f]{40}$' ]] || die 'refused: GitHub gave no valid main hash'
+print -r -- "main: $main_hash"
+
+# ---- step 9 ----------------------------------------------------------------------------------
+step 9 "line 0"
+tries=0
+while true; do
+  print -rn -- 'Type the hash of main you accept as line 0: '
+  read -r accepted || { print -r -- ''; die 'refused: no answer'; }
+  print -r -- ''
+  [[ -n ${accepted//[[:space:]]/} ]] || continue
+  (( ++tries <= 5 )) || die 'refused: too many tries'
+  [[ ${(L)accepted} == $main_hash ]] && break
+  print -r -- 'that is not the hash of the main that was fetched; try again'
+done
+integer now_ms=$(( EPOCHSECONDS * 1000 ))
+show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS --input-type=module -e '<line 0 writer>' -- $GUARDDIR $GHOME/ledger.jsonl $GHOME/guard-key.pem $PROJECT $main_hash $now_ms
+if (( ! DRY )); then
+  $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS --input-type=module -e $LINE0_JS -- $GUARDDIR $GHOME/ledger.jsonl $GHOME/guard-key.pem $PROJECT $main_hash $now_ms || die 'could not write line 0'
+fi
+
+# ---- step 10 ---------------------------------------------------------------------------------
+step 10 "the daemon"
+mkpath 755 root:wheel ${PLIST:h}
+plist=$(<$GUARD_SRC/guard.plist)
+plist=${plist//@LABEL@/$LABEL}
+plist=${plist//@USER@/$GUARD_USER}
+plist=${plist//@HOME@/$GHOME}
+plist=${plist//@NODE@/$NODE}
+plist=${plist//@GUARD@/$GUARDDIR}
+plist=${plist//@PINS@/$PINS}
+[[ $plist != *@[A-Z]##@* ]] || die 'refused: the plist template has an unfilled place'
+show write $PFX$PLIST
+print -r -- $plist > $PFX$PLIST || die 'could not write the plist'
+run $PLUTIL -lint $PFX$PLIST
+priv $CHOWN root:wheel $PFX$PLIST
+run $CHMOD 644 $PFX$PLIST
+priv $LAUNCHCTL bootstrap system $PFX$PLIST
+print -r -- 'done'
+exit 0

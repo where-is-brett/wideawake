@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="745" height="649" viewBox="0 0 745 649" role="img" xml:space="preserve">
+<title>A landing is refused, goes through once Sam's dated answer is recorded, and the answer shows in git log.</title>
+<style>
+text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;fill:#c9d1d9}
+.command{fill:#ffffff;font-weight:600}
+.heading{fill:#79c0ff;font-weight:600}
+.refused{fill:#ff7b72}
+.landed{fill:#7ee787}
+.words{fill:#e3b341}
+.cut{fill:#8b949e}
+@keyframes l0{0%{opacity:1}}
+@keyframes l1{0%{opacity:0}3.9%{opacity:1}}
+@keyframes l3{0%{opacity:0}8.37%{opacity:1}}
+@keyframes l4{0%{opacity:0}10.6%{opacity:1}}
+@keyframes l5{0%{opacity:0}14.5%{opacity:1}}
+@keyframes l7{0%{opacity:0}18.96%{opacity:1}}
+@keyframes l8{0%{opacity:0}21.19%{opacity:1}}
+@keyframes l9{0%{opacity:0}23.43%{opacity:1}}
+@keyframes l10{0%{opacity:0}25.66%{opacity:1}}
+@keyframes l11{0%{opacity:0}27.89%{opacity:1}}
+@keyframes l12{0%{opacity:0}30.12%{opacity:1}}
+@keyframes l14{0%{opacity:0}34.58%{opacity:1}}
+@keyframes l15{0%{opacity:0}36.81%{opacity:1}}
+@keyframes l16{0%{opacity:0}40.72%{opacity:1}}
+@keyframes l17{0%{opacity:0}42.95%{opacity:1}}
+@keyframes l18{0%{opacity:0}45.18%{opacity:1}}
+@keyframes l19{0%{opacity:0}49.08%{opacity:1}}
+@keyframes l20{0%{opacity:0}51.31%{opacity:1}}
+@keyframes l22{0%{opacity:0}55.77%{opacity:1}}
+@keyframes l23{0%{opacity:0}58.01%{opacity:1}}
+@keyframes l24{0%{opacity:0}61.91%{opacity:1}}
+@keyframes l25{0%{opacity:0}64.14%{opacity:1}}
+@keyframes l26{0%{opacity:0}66.37%{opacity:1}}
+@keyframes l27{0%{opacity:0}68.6%{opacity:1}}
+@keyframes l28{0%{opacity:0}70.83%{opacity:1}}
+@media (prefers-reduced-motion: no-preference){
+.l0{animation:l0 24s step-end infinite}
+.l1{animation:l1 24s step-end infinite}
+.l3{animation:l3 24s step-end infinite}
+.l4{animation:l4 24s step-end infinite}
+.l5{animation:l5 24s step-end infinite}
+.l7{animation:l7 24s step-end infinite}
+.l8{animation:l8 24s step-end infinite}
+.l9{animation:l9 24s step-end infinite}
+.l10{animation:l10 24s step-end infinite}
+.l11{animation:l11 24s step-end infinite}
+.l12{animation:l12 24s step-end infinite}
+.l14{animation:l14 24s step-end infinite}
+.l15{animation:l15 24s step-end infinite}
+.l16{animation:l16 24s step-end infinite}
+.l17{animation:l17 24s step-end infinite}
+.l18{animation:l18 24s step-end infinite}
+.l19{animation:l19 24s step-end infinite}
+.l20{animation:l20 24s step-end infinite}
+.l22{animation:l22 24s step-end infinite}
+.l23{animation:l23 24s step-end infinite}
+.l24{animation:l24 24s step-end infinite}
+.l25{animation:l25 24s step-end infinite}
+.l26{animation:l26 24s step-end infinite}
+.l27{animation:l27 24s step-end infinite}
+.l28{animation:l28 24s step-end infinite}
+}
+</style>
+<rect width="745" height="649" rx="10" fill="#0d1117"/>
+<text class="command l0" x="20" y="35">$ scripts/demo</text>
+<text class="cut l1" x="20" y="56">[...]</text>
+<text class="heading l3" x="20" y="98">== 1. A landing refused: the design was never agreed ==</text>
+<text class="command l4" x="20" y="119">$ scripts/land piece price-list -m "Land the price list"</text>
+<text class="refused l5" x="20" y="140">land: refused: land piece price-list: the row is "next", not agreed</text>
+<text class="heading l7" x="20" y="182">== 2. Sam's answer, recorded as a dated, numbered turn ==</text>
+<text class="cut l8" x="20" y="203">[...]</text>
+<text class="plain l9" x="20" y="224">### T1: Is the price-list design agreed?</text>
+<text class="cut l10" x="20" y="245">[...]</text>
+<text class="words l11" x="20" y="266">- Answer: Sam, "Agreed: one page, prices in pence.", 2026-12-22</text>
+<text class="cut l12" x="20" y="287">[...]</text>
+<text class="heading l14" x="20" y="329">== 3. The landing goes through ==</text>
+<text class="command l15" x="20" y="350">$ scripts/land design price-list</text>
+<text class="landed l16" x="20" y="371">landed design price-list</text>
+<text class="cut l17" x="20" y="392">[...]</text>
+<text class="command l18" x="20" y="413">$ scripts/land piece price-list -m "Land the price list"</text>
+<text class="landed l19" x="20" y="434">landed piece price-list</text>
+<text class="cut l20" x="20" y="455">[...]</text>
+<text class="heading l22" x="20" y="497">== 4. The dated trailer in git log ==</text>
+<text class="command l23" x="20" y="518">$ git log --first-parent --format='%h %ad %s%n%(trailers)' --date=short main</text>
+<text class="plain l24" x="20" y="539">e7ec2dc 2026-12-22 Land the price list</text>
+<text class="cut l25" x="20" y="560">[...]</text>
+<text class="plain l26" x="20" y="581">0bef9ff 2026-12-22 Record Sam's answer on the price-list design</text>
+<text class="words l27" x="20" y="602">Principal-words: price-list#T1: "Agreed: one page, prices in pence." (2026-12-22)</text>
+<text class="cut l28" x="20" y="623">[...]</text>
+</svg>

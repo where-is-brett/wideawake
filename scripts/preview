@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$PWD"
+cd "$(dirname "$0")/.."
+if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
+  echo "scripts/preview [folder]: the dashboard on made-up data, or on a project folder's records, at 127.0.0.1 (PORT sets the port, 8788 by default)"
+  exit 0
+fi
+if [ "$#" -gt 1 ]; then
+  echo "scripts/preview: expected at most one project folder; PORT sets the port" >&2
+  exit 2
+fi
+if [ "$#" -eq 1 ]; then
+  case "$1" in
+    "" | -*)
+      echo "scripts/preview: expected at most one project folder; PORT sets the port" >&2
+      exit 2
+      ;;
+  esac
+fi
+port="${PORT:-8788}"
+if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
+  echo "scripts/preview: PORT must be a whole number from 1 to 65535" >&2
+  exit 2
+fi
+if [ "$#" -eq 0 ]; then
+  exec node scripts/preview.ts --port "${PORT:-8788}"
+fi
+case "$1" in
+  /*) folder="$1" ;;
+  *) folder="$here/$1" ;;
+esac
+exec node scripts/preview.ts --port "${PORT:-8788}" "$folder"

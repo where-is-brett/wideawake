@@ -1,0 +1,211 @@
+#!/bin/sh -p
+# Hands over to the Wideawake version pinned on main. In the protected set: changed only with the principal's words.
+ENTRY=check
+IFS='
+ 	'
+PATH=/usr/bin:/bin; export PATH
+LC_ALL=C; export LC_ALL
+umask 077
+set -eu
+no() { for l in "$@"; do printf '%s\n' "$l" >&2; done; exit 3; }
+case $0 in */*) ;; *) no 'the hand-over must be run by its path' ;; esac
+envdirty() { # prints x when a line of the environment is not NAME=... of an allowed name, a name repeats, or PATH, always there, is not
+  seen=' '
+  while IFS= read -r l; do
+    case $l in PATH=*|LC_ALL=*|HOME=*|TMPDIR=*|SHLVL=*|_=*|WIDEAWAKE_HANDOVER_ENV=*) k=${l%%=*} ;; *) printf x; return 0 ;; esac
+    case $seen in *" $k "*) printf x; return 0 ;; esac
+    seen="$seen$k "
+  done
+  case $seen in *' PATH '*) ;; *) printf x ;; esac
+}
+unset PWD OLDPWD
+dirty=$(/usr/bin/env | envdirty)
+if [ -n "$dirty" ]; then
+  [ -z "${WIDEAWAKE_HANDOVER_ENV+x}" ] || no 'the hand-over could not clear its environment'
+  exec /usr/bin/env -i ${HOME+"HOME=$HOME"} ${TMPDIR+"TMPDIR=$TMPDIR"} WIDEAWAKE_HANDOVER_ENV=1 /bin/sh -p "$0" "$@"
+fi
+g() { /usr/bin/env -i GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 /usr/bin/git --no-replace-objects --no-lazy-fetch --no-pager -c core.fsmonitor=false "$@"; }
+nl='
+'
+top=$(g rev-parse --show-toplevel 2>/dev/null && printf .) || no 'not in a git repository'
+top=${top%.}; top=${top%"$nl"}
+case $top in *"$nl"*) no "the project folder's name holds a newline" ;; esac
+m=$(g -C "$top" ls-tree --format='%(objectmode)' refs/heads/main -- wideawake.yaml 2>/dev/null) || no 'wideawake.yaml is not on main'
+[ -n "$m" ] || no 'wideawake.yaml is not on main'
+[ "$m" = 100644 ] || no 'wideawake.yaml on main is not a plain file'
+y=$(g -C "$top" cat-file blob refs/heads/main:wideawake.yaml 2>/dev/null) || no 'wideawake.yaml is not on main'
+val() { # key, extended pattern, 1 when the key may be absent
+  n=$(printf '%s\n' "$y" | /usr/bin/grep -Ec "^[\"']?$1([^A-Za-z0-9_-]|\$)" || true)
+  if [ "$n" = 0 ] && [ "$3" = 1 ]; then return 0; fi
+  v=$(printf '%s\n' "$y" | /usr/bin/sed -n "s/^$1: \{1,\}\([^ #]*\)\( \{1,\}#.*\)\{0,1\} *\$/\1/p")
+  { [ "$n" = 1 ] && printf '%s\n' "$v" | /usr/bin/grep -Eqx "$2"; } || no "wideawake.yaml on main: $1 is missing, repeated or not in the form the hand-over reads"
+  printf '%s' "$v"
+}
+ver=$(val wideawake '[0-9]+\.[0-9]+\.[0-9]+' 0) || exit 3
+want=$(val core_hash 'sha256:[0-9a-f]{64}' 0) || exit 3
+from=$(val core_from 'user|system' 1) || exit 3
+if [ "$from" = system ]; then
+SYS=/usr/local/lib/wideawake
+ROOT_UID=0
+UP='/ /usr /usr/local /usr/local/lib'
+TRUST=
+project=$(val project '[a-z0-9-]{1,20}' 0 2>/dev/null) || no "Wideawake $ver: wideawake.yaml on main: project is missing, repeated or not in the form the hand-over reads"
+vd=$SYS/$ver; rec=$SYS/records/$ver
+if [ ! -d "$vd" ] || [ ! -f "$rec" ]; then no "Wideawake $ver is not installed in the system form on this machine" "install it at the admin login: wideawake-install-version $ver $want --from <folder> --session-user <name> --node <path>"; fi
+aclbad() { # 0 when the ACL of $1 cannot be listed, allows anything, or holds a line that is not an entry
+  l=$(/bin/ls -lde "$1" 2>/dev/null) || return 0
+  [ -n "$l" ] || return 0
+  case $l in *"$nl"*) e=${l#*"$nl"} ;; *) return 1 ;; esac
+  if printf '%s\n' "$e" | /usr/bin/grep -Eqw 'allow' || printf '%s\n' "$e" | /usr/bin/grep -Evq '^ *[0-9]+: (.*[^[:alnum:]_])?deny([^[:alnum:]_].*)?$|^ *$'; then return 0; fi
+  return 1
+}
+acl() { if aclbad "$1"; then no "Wideawake $ver: $1 could not be listed, or has an ACL entry that allows access or one that could not be read"; fi; }
+chkp() { # one folder or file of the version chain: not a link, owned by ROOT_UID, no group or other write bit, not writable here, no allow ACL
+  [ ! -L "$1" ] || no "Wideawake $ver: $1 is a link"
+  s=$(/usr/bin/stat -f '%u %03Lp' "$1" 2>/dev/null) || no "Wideawake $ver: $1 is missing or could not be read"
+  printf '%s\n' "$s" | /usr/bin/grep -Eq "^$ROOT_UID [0-7]*[0145][0145]\$" || no "Wideawake $ver: $1 is not owned by $ROOT_UID, or a group or others may write it"
+  [ ! -w "$1" ] || no "Wideawake $ver: $1 can be written by this account"
+  acl "$1"
+}
+for d in $UP "$SYS" "$vd" "$SYS/records" "$rec"; do chkp "$d"; done
+cd "$vd" 2>/dev/null || no "Wideawake $ver: $vd could not be entered"
+[ -z "$(/usr/bin/find . -name "*$nl*" | /usr/bin/sed -n 1p)" ] || no "Wideawake $ver: $vd holds a file name the hash does not take"
+names=$(/usr/bin/find . -mindepth 1 | /usr/bin/sed 's|^\./||' | /usr/bin/sort) || no "Wideawake $ver: $vd could not be read"
+bad=$(printf '%s\n' "$names" | /usr/bin/grep -Evx '[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*' | /usr/bin/sed -n 1p || true)
+[ -z "$bad" ] || no "Wideawake $ver: $vd/$(printf '%s\n' "$bad" | /usr/bin/tr -c '[:print:]\n' '?') has a name the hash does not take"
+odd=$(/usr/bin/find . ! -type f ! -type d) || no "Wideawake $ver: $vd could not be read"
+[ -z "$odd" ] || no "Wideawake $ver: $vd/$(printf '%s\n' "$odd" | /usr/bin/sed -n '1s|^\./||p' | /usr/bin/tr -c '[:print:]\n' '?') is a link or special file"
+st=$(/usr/bin/find . -exec /usr/bin/stat -f '%u %03Lp %N' {} + 2>/dev/null) || no "Wideawake $ver: $vd could not be read"
+bad=$(printf '%s\n' "$st" | /usr/bin/grep -Evx "$ROOT_UID [0-7]*[0145][0145] .*" | /usr/bin/sed -n 1p || true)
+if [ -n "$bad" ]; then p=${bad#* }; p=${p#* }; no "Wideawake $ver: $vd/${p#./} is not owned by $ROOT_UID, or a group or others may write it"; fi
+p=$(/usr/bin/find . | while IFS= read -r p; do [ ! -w "$p" ] || { printf '%s' "$p"; break; }; done)
+[ -z "$p" ] || no "Wideawake $ver: $vd/${p#./} can be written by this account"
+p=$(/usr/bin/find . -acl | while IFS= read -r p; do if aclbad "$p"; then printf '%s' "$p"; break; fi; done)
+[ -z "$p" ] || no "Wideawake $ver: $vd/${p#./} could not be listed, or has an ACL entry that allows access or one that could not be read"
+rtxt=$(/bin/cat "$rec" 2>/dev/null && printf x) || no "Wideawake $ver: the record $rec could not be read"
+rtxt=${rtxt%x}
+if /usr/bin/tr -c '[:print:]\n' '?' < "$rec" | /usr/bin/grep -q '?'; then no "Wideawake $ver: the record $rec holds a byte that is not a printable character"; fi
+case $rtxt in *"$nl") rtxt=${rtxt%"$nl"} ;; *) no "Wideawake $ver: the record $rec does not end in a new line" ;; esac
+case $rtxt in "$nl"*|*"$nl$nl"*|*"$nl") no "Wideawake $ver: the record $rec holds an empty line" ;; esac
+rl() { printf '%s\n' "$rtxt" | /usr/bin/sed -n "${1}p"; }
+[ "$(rl 1)" = 'wideawake-install 1' ] || no "Wideawake $ver: the record $rec does not start with wideawake-install 1"
+x=$(rl 2 | /usr/bin/sed -n 's/^version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
+[ -n "$x" ] || no "Wideawake $ver: the record $rec line 2 is not \"version <x.y.z>\""
+[ "$x" = "$ver" ] || no "Wideawake $ver: the record $rec is for version $x"
+rh=$(rl 3 | /usr/bin/sed -n 's/^hash \(sha256:[0-9a-f]\{64\}\)$/\1/p')
+[ -n "$rh" ] || no "Wideawake $ver: the record $rec line 3 is not \"hash sha256:<64 hex digits>\""
+node=$(rl 4 | /usr/bin/sed -n 's|^node \(/[A-Za-z0-9._/:@+_-]*\)$|\1|p')
+[ -n "$node" ] || no "Wideawake $ver: the record $rec line 4 is not \"node <absolute path>\""
+admin=$(rl 5 | /usr/bin/sed -n 's/^admin \([1-9][0-9]*\)$/\1/p')
+case $admin in ''|???????????*) no "Wideawake $ver: the record $rec line 5 is not \"admin <uid>\"" ;; esac
+[ "$admin" -le 2147483647 ] || no "Wideawake $ver: the record $rec line 5 is not \"admin <uid>\""
+x=$(/usr/bin/id -u) || no "Wideawake $ver: this account's uid could not be read"
+[ "$admin" != "$x" ] || no "Wideawake $ver: the record $rec names this account as the administrator"
+plines=$(rl '6,$')
+[ -n "$plines" ] || no "Wideawake $ver: the record $rec holds no project line"
+lab='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+bad=$(printf '%s\n' "$plines" | /usr/bin/grep -Evxc "project [a-z0-9-]{1,20} guard_pins (none|/[A-Za-z0-9._/:@+_-]*) hostname (none|$lab(\.$lab)*)" || true)
+[ "$bad" = 0 ] || no "Wideawake $ver: the record $rec holds a line that is not a project line in its form"
+pins=$(printf '%s\n' "$plines" | /usr/bin/sed -n 's/^project [^ ]* guard_pins \([^ ]*\) hostname .*$/\1/p' | /usr/bin/grep -E '//|/\.\.?(/|$)|/$' | /usr/bin/sed -n 1p || true)
+[ -z "$pins" ] || no "Wideawake $ver: the record $rec has a guard_pins that is not a plain absolute path: $pins"
+printf '%s\n' "$plines" | /usr/bin/sed -n 's/^project \([^ ]*\) .*$/\1/p' | /usr/bin/sort -c -u 2>/dev/null || no "Wideawake $ver: the record $rec holds project ids that are not in sorted order, or repeated"
+n=$(printf '%s\n' "$plines" | /usr/bin/grep -c "^project $project " || true)
+[ "$n" = 1 ] || no "Wideawake $ver: the record $rec has no single project line for $project"
+top_p=$(cd -P "$top" 2>/dev/null && pwd -P) || no "Wideawake $ver: the project folder $top could not be entered"
+case $node in *//*|*/./*|*/../*|*/.|*/..|*/) no "Wideawake $ver: the recorded Node $node has an empty, . or .. component" ;; esac
+chkn() { # one component of the Node's path: owned by 0, ROOT_UID or the admin, not by this account unless that is ROOT_UID, not writable here, no allow ACL; TRUST and its ancestors are not judged
+  if [ -n "$TRUST" ]; then case $TRUST/ in "${1%/}"/*) return 0 ;; esac; fi
+  o=$(/usr/bin/stat -f %u "$1" 2>/dev/null) || no "Wideawake $ver: $1 on the recorded Node's path is missing or could not be read"
+  case $o in 0|"$ROOT_UID"|"$admin") ;; *) no "Wideawake $ver: $1 on the recorded Node's path is not owned by the administrator" ;; esac
+  [ -L "$1" ] || [ ! -O "$1" ] || [ "$o" = "$ROOT_UID" ] || no "Wideawake $ver: $1 on the recorded Node's path is owned by the account that runs this"
+  [ -L "$1" ] || [ ! -w "$1" ] || no "Wideawake $ver: $1 on the recorded Node's path can be written by this account"
+  acl "$1"
+}
+cur=/; rest=${node#/}; links=0; ok=0
+chkn /
+while [ -n "$rest" ]; do
+  ok=0
+  comp=${rest%%/*}
+  case $rest in */*) rest=${rest#*/} ;; *) rest= ;; esac
+  case $comp in '') continue ;; .) continue ;; ..) cur=${cur%/*}; [ -n "$cur" ] || cur=/; continue ;; esac
+  next=${cur%/}/$comp
+  case $next in "$top"|"$top_p"|"${top%/}"/*|"${top_p%/}"/*) no "Wideawake $ver: the recorded Node is inside the project folder: $next" ;; esac
+  chkn "$next"
+  if [ -L "$next" ]; then
+    links=$((links + 1))
+    [ "$links" -le 16 ] || no "Wideawake $ver: the recorded Node's path has too many links, at $next"
+    target=$(/usr/bin/readlink "$next") || no "Wideawake $ver: the link $next could not be read"
+    sz=$(/usr/bin/stat -f %z "$next" 2>/dev/null) || no "Wideawake $ver: the link $next could not be read"
+    case $target in *"$nl"*) no "Wideawake $ver: the link $next holds a new line in its target" ;; esac
+    [ "${#target}" = "$sz" ] || no "Wideawake $ver: the link $next holds a new line in its target"
+    case $target in /*) cur=/; target=${target#/} ;; esac
+    rest=$target${rest:+/$rest}
+    continue
+  fi
+  if [ -n "$rest" ]; then
+    [ -d "$next" ] || no "Wideawake $ver: $next on the recorded Node's path is not a folder"
+    cur=$next
+  else
+    { [ -f "$next" ] && [ -x "$next" ]; } || no "Wideawake $ver: the recorded Node $next is not an executable plain file"
+    ok=1
+  fi
+done
+[ "$ok" = 1 ] || no "Wideawake $ver: the recorded Node $node does not end in an executable plain file"
+files=$(/usr/bin/find . -type f | /usr/bin/sed 's|^\./||' | /usr/bin/sort || true)
+[ -n "$files" ] || no "Wideawake $ver: $vd holds no files"
+list=$(printf '%s\n' "$files" | while IFS= read -r p; do m=100644; [ ! -x "./$p" ] || m=100755; printf '%s %s %s\n' "$m" "$(/sbin/sha256 -q "./$p")" "$p"; done)
+got=sha256:$(printf '%s\n' "$list" | /sbin/sha256 -q) || no "Wideawake $ver: $vd could not be hashed"
+[ "$got" = "$want" ] || no "Wideawake $ver: the installed copy's hash at $vd differs" "main says $want" "the copy is $got"
+[ "$rh" = "$got" ] || no "Wideawake $ver: the record $rec names a hash that is not the installed folder's: $rh" "the copy is $got"
+[ -f "core/scripts/$ENTRY.mjs" ] || no "Wideawake $ver: $vd has no $ENTRY"
+case ${HOME:-} in /*) home=$HOME ;; *) no "Wideawake $ver: HOME is not an absolute path" ;; esac
+case ${TMPDIR:-} in /*) tmpdir=$TMPDIR ;; *) tmpdir=/tmp ;; esac
+case $tmpdir in *\\*) no "Wideawake $ver: TMPDIR holds a backslash" ;; esac
+cd "$top" 2>/dev/null || no "Wideawake $ver: the project folder $top could not be entered"
+set +e
+/usr/bin/env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$tmpdir" "$node" --disable-sigusr1 "$SYS/$ver/core/scripts/$ENTRY.mjs" "$@"
+exit $?
+fi
+case ${HOME:-} in /*) home=$HOME ;; *) no 'HOME is not an absolute path' ;; esac
+case ${TMPDIR:-} in /*) tmpdir=$TMPDIR ;; *) tmpdir=/tmp ;; esac
+case $tmpdir in *\\*) no 'TMPDIR holds a backslash' ;; esac
+w=$home/.wideawake; src=$w/versions/$ver
+for d in "$w" "$w/versions" "$src"; do [ ! -L "$d" ] || no "Wideawake $ver: $d is a link"; done
+[ -d "$src" ] || no "Wideawake $ver is not installed on this machine" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+tmp=
+trap '[ -z "$tmp" ] || { /bin/chmod -R u+w "$tmp" 2>/dev/null; /bin/rm -rf "$tmp"; }' EXIT
+trap 'exit 130' HUP INT TERM
+tmp=$(/usr/bin/mktemp -d "$tmpdir/wideawake.XXXXXX" 2>/dev/null) || no "Wideawake $ver: the private copy could not be made"
+copy=$tmp/v
+/bin/mkdir "$copy" 2>/dev/null || no "Wideawake $ver: the private copy could not be made"
+/bin/cp -R "$src/." "$copy/" 2>/dev/null || no "Wideawake $ver: the private copy could not be made"
+cd "$copy" 2>/dev/null || no "Wideawake $ver: the private copy could not be made"
+[ -z "$(/usr/bin/find . -name "*$nl*" | /usr/bin/sed -n 1p)" ] || no "Wideawake $ver: the installed copy holds a file name the hash does not take"
+odd=$(/usr/bin/find . ! -type f ! -type d) || no "Wideawake $ver: the private copy could not be read"
+[ -z "$odd" ] || no "Wideawake $ver: the installed copy holds a link or special file: $(printf '%s\n' "$odd" | /usr/bin/sed -n '1s|^\./||p' | /usr/bin/tr -c '[:print:]\n' '?')"
+files=$(/usr/bin/find . -type f | /usr/bin/sed 's|^\./||' | /usr/bin/sort || true)
+[ -n "$files" ] || no "Wideawake $ver: the installed copy holds no files"
+bad=$(printf '%s\n' "$files" | /usr/bin/grep -Evx '[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*' | /usr/bin/sed -n 1p || true)
+[ -z "$bad" ] || no "Wideawake $ver: the installed copy holds a file name the hash does not take: $(printf '%s\n' "$bad" | /usr/bin/tr -c '[:print:]\n' '?')"
+list=$(printf '%s\n' "$files" | while IFS= read -r p; do m=100644; [ ! -x "./$p" ] || m=100755; printf '%s %s %s\n' "$m" "$(/sbin/sha256 -q "./$p")" "$p"; done)
+got=sha256:$(printf '%s\n' "$list" | /sbin/sha256 -q) || no "Wideawake $ver: the private copy could not be hashed"
+[ "$got" = "$want" ] || no "Wideawake $ver: the installed copy's hash differs" "main says $want" "the copy is $got" "remove ~/.wideawake/versions/$ver yourself, then fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+[ -f "core/scripts/$ENTRY.mjs" ] || no "Wideawake $ver has no $ENTRY"
+rec=$w/node
+[ ! -L "$rec" ] || no "Wideawake: the Node record $rec is a link" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+[ -e "$rec" ] || no "Wideawake has no Node recorded on this machine" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+{ [ -f "$rec" ] && [ -O "$rec" ]; } || no "Wideawake: the Node record $rec is not a plain file of this account" "remove $rec yourself, then fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+node=$(/bin/cat "$rec" 2>/dev/null) || no "Wideawake: the Node record $rec could not be read" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+case $node in /*) ;; *) no "Wideawake: the Node record names no absolute path" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>" ;; esac
+case $node in *=*) no "Wideawake: the Node record names a path with \"=\"" "Node's path holds =; install Node in a folder without =, then fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>" ;; esac
+{ [ ! -L "$node" ] && [ -f "$node" ] && [ -x "$node" ]; } || no "Wideawake: the recorded Node is not an executable plain file: $node" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+top_p=$(cd -P "$top" 2>/dev/null && pwd -P) || no "Wideawake $ver: the project folder $top could not be entered"
+node_dir=${node%/*}; [ -n "$node_dir" ] || node_dir=/
+node_dir_p=$(cd -P "$node_dir" 2>/dev/null && pwd -P) || no "Wideawake: the recorded Node is not an executable plain file: $node" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>"
+node_p=${node_dir_p%/}/${node##*/}
+case $node in "$top"|"$top_p"|"${top%/}"/*|"${top_p%/}"/*) no "Wideawake: the recorded Node is inside the project folder: $node" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>" ;; esac
+case $node_p in "$top"|"$top_p"|"${top%/}"/*|"${top_p%/}"/*) no "Wideawake: the recorded Node is inside the project folder: $node" "fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs $ver --from <your Wideawake clone>" ;; esac
+cd "$top" 2>/dev/null || no "Wideawake $ver: the project folder $top could not be entered"
+set +e
+/usr/bin/env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$tmpdir" "$node" "$copy/core/scripts/$ENTRY.mjs" "$@"
+exit $?
