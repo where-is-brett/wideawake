@@ -3,7 +3,7 @@
 // then its file is moved aside by the exact name the folder lists, or its line is cut out of packed-refs. What can be
 // seen to be wrong is refused before anything moves. After that a step can still fail, or find that another process
 // has changed a name in between: then restore refuses as well, and says what has moved by then.
-// Also here: the file writes and the stray branch `restore` shares with it.
+// Also here: the file writes, the folder for what is moved and the stray branch, which `restore` shares with it.
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -43,7 +43,8 @@ type Second = {
 type Content = { link: string | null; bytes: Buffer };
 type Loose = Second & Content;
 
-export const exists = (path: string): boolean => {
+/** Whether anything has that name, a link that leads nowhere as well. */
+export const exists = (path: string | Buffer): boolean => {
   try {
     lstatSync(path);
     return true;
@@ -52,6 +53,30 @@ export const exists = (path: string): boolean => {
     throw e;
   }
 };
+
+/** A link where a folder has to be, `folder` by the name it is told with: somebody may be at work in the project. */
+export class LinkInTheWay extends Error {
+  readonly folder: string;
+  constructor(folder: string, why: string) {
+    super(`${folder} ${why}`);
+    this.folder = folder;
+  }
+}
+
+/**
+ * Makes one folder for what is moved, or takes the one that is there, but never a link: what is moved would land behind
+ * it. Asked again right before each thing goes in, since somebody may have changed it. `told` is its name in the refusal.
+ */
+export function ownFolder(path: string | Buffer, told: string): void {
+  try {
+    mkdirSync(path, { mode: 0o700 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    const st = lstatSync(path);
+    if (st.isSymbolicLink()) throw new LinkInTheWay(told, 'is not a folder of its own');
+    if (!st.isDirectory()) throw new Error(`${told} is not a folder of its own`);
+  }
+}
 
 /** Writes a file so that no reader sees it half done: a random dot name made with O_EXCL (never through a link), then a rename. */
 export function writeBeside(dir: string, name: string, text: string): void {
@@ -366,14 +391,15 @@ export function moveSecondNames(o: { repo: string; git: RunGit; head: string; ti
     if (s.commit === head) moves.headMoved = true;
   };
 
+  const aside = join(gitDir, `guard-restored-${time}`);
+  const place = (): void => ownFolder(aside, `.git/guard-restored-${time}`);
+  place();
+
   // HEAD before the move, so that a run cut short is one a second run can finish.
   if (at !== MAIN) {
     git(['symbolic-ref', 'HEAD', MAIN]);
     moves.told.push('HEAD was set back to main');
   }
-
-  const aside = join(gitDir, `guard-restored-${time}`);
-  mkdirSync(aside, { recursive: true, mode: 0o700 });
 
   /** Renames a name, then looks at it again where it lies: only what was read before, and so was kept, may go. */
   const move = (s: Loose, to: string, expected: Content): void => {
@@ -395,6 +421,7 @@ export function moveSecondNames(o: { repo: string; git: RunGit; head: string; ti
   // Loose names go first: with a file `Main` there, git would write main into it.
   for (const s of loose) {
     const kept = join(aside, `second-${s.name}`);
+    place();
     if (s !== becomes) {
       move(s, kept, s);
       continue;
@@ -423,7 +450,10 @@ export function moveSecondNames(o: { repo: string; git: RunGit; head: string; ti
       if (isSecond(ref) && !read.has(`${commit} ${ref}`)) throw changed(ref);
       return isSecond(ref);
     };
-    cutPackedRefs(gitDir, drop, (removed) => writeFileSync(join(aside, 'packed-refs-second'), removed, { flag: 'wx', mode: 0o600, encoding: 'latin1' }));
+    cutPackedRefs(gitDir, drop, (removed) => {
+      place();
+      writeFileSync(join(aside, 'packed-refs-second'), removed, { flag: 'wx', mode: 0o600, encoding: 'latin1' });
+    });
     for (const s of packed) note(s, 'was moved aside');
   }
   if (!hasMain && !moves.mainMade) throw new Error(`${MAIN} is not a commit: there is none; make it with git update-ref --no-deref ${MAIN} ${head}, and run restore again`);

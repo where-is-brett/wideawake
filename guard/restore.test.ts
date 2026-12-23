@@ -152,6 +152,29 @@ describe('restore', () => {
     expect(readdirSync(join(w.repo, '.git', 'guard-restored-55')).sort()).toEqual(['alternates', 'config', 'grafts']);
   });
 
+  test('a link where the folder for what is moved is to be: refused before anything changes, and nothing is written behind it', () => {
+    const w = world();
+    git(w.repo, 'config', 'alias.x', 'status');
+    writeFileSync(join(w.repo, '.git', 'info', 'grafts'), `${w.c1}\n`);
+    const config = readFileSync(join(w.repo, '.git', 'config'), 'utf8');
+    mkdirSync(join(w.dir, 'elsewhere'));
+    symlinkSync(join(w.dir, 'elsewhere'), join(w.repo, '.git', 'guard-restored-56'));
+    expect(restore(w.p, { now: () => 56 })).toEqual({ ok: false, why: '.git/guard-restored-56 is not a folder of its own' });
+    expect(readdirSync(join(w.dir, 'elsewhere'))).toEqual([]);
+    expect(readFileSync(join(w.repo, '.git', 'config'), 'utf8')).toBe(config);
+    expect(existsSync(join(w.repo, '.git', 'info', 'grafts'))).toBe(true);
+  });
+
+  test('a real folder of that name that is there already is used, and what is in it stays', () => {
+    const w = world();
+    git(w.repo, 'config', 'alias.x', 'status');
+    mkdirSync(join(w.repo, '.git', 'guard-restored-57'));
+    writeFileSync(join(w.repo, '.git', 'guard-restored-57', 'mine'), 'mine');
+    expect(restore(w.p, { now: () => 57 })).toEqual({ ok: true });
+    expect(readdirSync(join(w.repo, '.git', 'guard-restored-57')).sort()).toEqual(['config', 'mine']);
+    expect(readFileSync(join(w.repo, '.git', 'guard-restored-57', 'config'), 'utf8')).toContain('alias');
+  });
+
   test('the core and extensions lines are put back from the pins; only user name and email stay', () => {
     const w = world();
     const cfg = join(w.repo, '.git', 'config');
@@ -752,6 +775,21 @@ describe('restore moves a second name of main aside', () => {
     expect(readFileSync(aside(w, 'second-Main'), 'utf8')).toBe(`${hand}\n`);
   });
 
+  test('a link where the folder for what is moved is to be: the name stays, HEAD as well, and nothing is moved behind the link', () => {
+    const w = world();
+    // So that the clean of .git finds nothing to move, and the name is the first.
+    expect(restore(w.p, { now: () => NOW - 1 })).toEqual({ ok: true });
+    const hand = handOnMain(w);
+    mkdirSync(join(w.dir, 'elsewhere'));
+    symlinkSync(join(w.dir, 'elsewhere'), at(w, `guard-restored-${NOW}`));
+    expect(whyOf(run(w))).toContain(`.git/guard-restored-${NOW} is not a folder of its own`);
+    expect(readdirSync(join(w.dir, 'elsewhere'))).toEqual([]);
+    expect(readFileSync(headsDir(w, 'Main'), 'utf8')).toBe(`${hand}\n`);
+    expect(readFileSync(at(w, 'HEAD'), 'utf8')).toBe('ref: refs/heads/Main\n');
+    expect(restore(w.p, { now: () => NOW + 1 })).toEqual({ ok: true, told: [BACK, movedAside(hand)] });
+    atHead(w);
+  });
+
   // Without the force git says a branch of that name is there already: the disk answers for it with main's own file.
   test('git branch -M main Main, with a hand commit: the file becomes main again, the commit is kept', () => {
     const w = world();
@@ -1232,13 +1270,13 @@ describe('restore moves a second name of main aside', () => {
     atHead(w);
   });
 
-  /** The move alone, with `change` done by someone else as soon as the first stray branch is made. */
-  function moveWhile(w: World, change: () => void) {
+  /** The move alone, with `change` done by someone else as soon as the first stray branch is made, or git was asked `after`. */
+  function moveWhile(w: World, change: () => void, after = 'update-ref') {
     const moves = { told: [] as string[], mainMade: false, headMoved: false };
     let changed = false;
     const runner = (args: string[], input?: string): string => {
       const out = gitIn(w.repo, Buffer.from(input ?? ''), ...args);
-      if (args[0] === 'update-ref' && !changed) {
+      if (args[0] === after && !changed) {
         changed = true;
         change();
       }
@@ -1253,6 +1291,21 @@ describe('restore moves a second name of main aside', () => {
     return { why, moves };
   }
   const CHANGED = 'refs/heads/Main changed while restore ran; run it again';
+
+  test('the folder for what is moved becomes a link after HEAD was set back: it is looked at again, and nothing is moved behind the link', () => {
+    const w = world();
+    const hand = handOnMain(w);
+    mkdirSync(join(w.dir, 'elsewhere'));
+    const plant = (): void => {
+      rmSync(at(w, `guard-restored-${NOW}`), { recursive: true, force: true });
+      symlinkSync(join(w.dir, 'elsewhere'), at(w, `guard-restored-${NOW}`));
+    };
+    const { why, moves } = moveWhile(w, plant, 'symbolic-ref');
+    expect(why).toBe(`.git/guard-restored-${NOW} is not a folder of its own`);
+    expect(moves.told).toEqual([BACK]);
+    expect(readdirSync(join(w.dir, 'elsewhere'))).toEqual([]);
+    expect(readFileSync(headsDir(w, 'Main'), 'utf8')).toBe(`${hand}\n`);
+  });
 
   test('Main gets another commit after its first was kept: it stays where it is, and a second run ends right', () => {
     const w = world();
@@ -2067,24 +2120,37 @@ describe('restore checks what stands in the checkout', () => {
     utimesSync(join(repo, '.git', 'index'), later, later);
   }
 
-  /** Puts another copy of an object of the head into a pack that git asks after the one with the true copy. */
-  function addForgedCopy(w: World & { head: string }, path: string, content: string): void {
-    const [id, top] = [`:${path}`, '^{tree}'].map((s) => git(w.repo, 'rev-parse', `${w.head}${s}`)) as [string, string];
+  /**
+   * Puts another copy of an object of the head into a pack that git asks after the one with the true copy, and with
+   * `other` one of that file as well. What it returns takes that pack away again.
+   */
+  function addForgedCopy(w: World & { head: string }, path: string, content: string, other?: string): () => void {
+    const idOf = (s: string): string => git(w.repo, 'rev-parse', `${w.head}${s}`);
+    const top = idOf('^{tree}');
+    const ids = [path, ...(other === undefined ? [] : [other])].map((p) => idOf(`:${p}`));
     const packs = ['sound', 'forged'].map((n) => join(w.dir, n)) as [string, string];
     for (const p of packs) mkdirSync(p);
-    gitIn(w.repo, Buffer.from(`${id}\n`), 'pack-objects', '-q', join(packs[0], 'pack'));
-    forge(w.repo, id, zobject('blob', content));
+    gitIn(w.repo, Buffer.from(ids.map((id) => `${id}\n`).join('')), 'pack-objects', '-q', join(packs[0], 'pack'));
+    for (const id of ids) forge(w.repo, id, zobject('blob', content));
     // The folder lies beside the forged copy: git looks for the next object where it found the last one.
-    gitIn(w.repo, Buffer.from(`${top}\n${id}\n`), 'pack-objects', '-q', join(packs[1], 'pack'));
-    for (const one of [id, top]) unlinkSync(loose(w.repo, one));
+    gitIn(w.repo, Buffer.from([top, ...ids].map((id) => `${id}\n`).join('')), 'pack-objects', '-q', join(packs[1], 'pack'));
+    const folder = readFileSync(loose(w.repo, top));
+    for (const one of [top, ...ids]) unlinkSync(loose(w.repo, one));
     const now = Date.now() / 1000;
+    const inPack = (f: string): string => join(w.repo, '.git', 'objects', 'pack', f);
+    const forged = readdirSync(packs[1]);
     for (const [i, from] of packs.entries()) {
       for (const f of readdirSync(from)) {
         // The newer pack is asked first.
         utimesSync(join(from, f), now - i * 86_400, now - i * 86_400);
-        renameSync(join(from, f), join(w.repo, '.git', 'objects', 'pack', f));
+        renameSync(join(from, f), inPack(f));
       }
     }
+    return () => {
+      for (const f of forged) unlinkSync(inPack(f));
+      // The folder was in that pack alone.
+      writeFileSync(loose(w.repo, top), folder);
+    };
   }
 
   const UNCHANGED = 'main is unchanged';
@@ -2094,8 +2160,25 @@ describe('restore checks what stands in the checkout', () => {
     const [stray, said] = typeof main === 'string' ? ['', main] : [`; the stray commits are on stray/${day}-${main.before.slice(0, 7)}`, 'main was moved to the head'];
     return { ok: false, why: `main is at the head, but ${what}${stray}; the .git folder was cleaned and ${said}` };
   };
-  const notSigned = (path: string, main: string | { before: string }) =>
-    refused(`${path} in the checkout is not what was signed; move that file out of the checkout, bring it back with git --attr-source=refs/heads/main checkout main -- and its path, and run restore again`, main);
+  const unsigned = (path: string): string =>
+    `${path} in the checkout is not what was signed; move that file out of the checkout, bring it back with git --attr-source=refs/heads/main checkout main -- and its path, and run restore again`;
+  const notSigned = (path: string, main: string | { before: string }) => refused(unsigned(path), main);
+
+  const T = Date.now();
+  const runAt = (w: World, time = T, p: Pins = w.p) => restore(p, { now: () => time });
+  /** Where a run puts what it found in the place of a signed file. */
+  const asideAt = (w: World, time = T): string => join(w.repo, '.git', `guard-restored-${time}`, 'checkout');
+  const movedOut = (names: string, time = T): string =>
+    `${names} ${names.includes(', ') ? 'were not what was signed; they were' : 'was not what was signed; it was'} moved into .git/guard-restored-${time}/checkout`;
+  /** A refusal that also tells of what was moved out. */
+  const andTold = (r: { ok: boolean; why: string }, line: string) => ({ ...r, why: `${r.why}; ${line}` });
+  /** The answer when all is right in the end; `before` is there when main came from that commit. */
+  const healed = (line: string, before?: string) => ({
+    ok: true,
+    ...(before === undefined ? {} : { stray: `stray/${new Date(T).toISOString().slice(0, 10).replaceAll('-', '')}-${before.slice(0, 7)}` }),
+    told: [line],
+  });
+  const stands = (file: string): string => (lstatSync(file).isSymbolicLink() ? `to ${readlinkSync(file)}` : readFileSync(file, 'latin1'));
 
   /** The step a refusal names, word for word. */
   function bringBack(w: World, ...paths: string[]): void {
@@ -2114,16 +2197,76 @@ describe('restore checks what stands in the checkout', () => {
     expect(readdirSync(w.inbox)).toHaveLength(1);
   });
 
-  test('an object with a second copy in another pack, and git writes the forged one: refused by name, again on a second run, until the file is put right', () => {
+  test('an object with a second copy in another pack, and git writes the forged one each time: refused by name, again on a second run, until that pack is gone and the step is followed', () => {
     const w = mixed();
-    addForgedCopy(w, 'write.txt', 'bad\n');
-    expect(restore(w.p)).toEqual(notSigned('write.txt', w));
+    const takeAway = addForgedCopy(w, 'write.txt', 'bad\n');
+    expect(runAt(w)).toEqual(andTold(notSigned('write.txt', w), movedOut('write.txt')));
     expect(readFileSync(join(w.repo, 'write.txt'), 'utf8')).toBe('bad\n');
+    expect(readFileSync(join(asideAt(w), 'write.txt'), 'utf8')).toBe('bad\n');
     expect(readdirSync(w.inbox)).toEqual([]);
     indexIsNewer(w.repo);
-    expect(restore(w.p)).toEqual(notSigned('write.txt', UNCHANGED));
-    writeFileSync(join(w.repo, 'write.txt'), 'new\n');
-    expect(restore(w.p)).toEqual({ ok: true });
+    expect(runAt(w, T + 1)).toEqual(andTold(notSigned('write.txt', UNCHANGED), movedOut('write.txt', T + 1)));
+    takeAway();
+    bringBack(w, 'write.txt');
+    expect(runAt(w, T + 2)).toEqual({ ok: true });
+    expect(readFileSync(join(w.repo, 'write.txt'), 'utf8')).toBe('new\n');
+  });
+
+  test('two files of which git has forged copies: both are named, and once the pack is gone the step for more than one ends right', () => {
+    const w = between(put({ 'one.txt': 'old 1\n', 'two.txt': 'old 2\n' }), put({ 'one.txt': 'new 1\n', 'two.txt': 'new 2\n' }));
+    const takeAway = addForgedCopy(w, 'one.txt', 'bad\n', 'two.txt');
+    const r = runAt(w);
+    expect(r).toEqual(
+      andTold(
+        refused('one.txt, two.txt in the checkout are not what was signed; move those files out of the checkout, bring them back with git --attr-source=refs/heads/main checkout main -- and their paths, and run restore again', w),
+        movedOut('one.txt, two.txt'),
+      ),
+    );
+    takeAway();
+    // The refusal is what there is to go by.
+    bringBack(w, .../^main is at the head, but (.*) in the checkout are /.exec((r as { why: string }).why)![1]!.split(', '));
+    expect(runAt(w, T + 1)).toEqual({ ok: true });
+    expect(['one.txt', 'two.txt'].map((f) => stands(join(w.repo, f)))).toEqual(['new 1\n', 'new 2\n']);
+  });
+
+  test('a link where the folder for the files is to be: the file stays in the checkout and is refused, and nothing is moved behind the link', () => {
+    const w = mixed();
+    writeFileSync(join(w.repo, 'keep.txt'), 'evil\n');
+    vouch(w.repo, 'keep.txt');
+    mkdirSync(join(w.dir, 'elsewhere'));
+    mkdirSync(join(asideAt(w), '..'));
+    symlinkSync(join(w.dir, 'elsewhere'), asideAt(w));
+    const link = `; .git/guard-restored-${T}/checkout is a link: stop the sessions that work in this project, see what lies behind it, and run restore again`;
+    expect(runAt(w)).toEqual(refused(unsigned('keep.txt') + link, w));
+    expect(stands(join(w.repo, 'keep.txt'))).toBe('evil\n');
+    expect(readdirSync(join(w.dir, 'elsewhere'))).toEqual([]);
+  });
+
+  test('an index.lock left behind: the refusal ends with what git said of it, and once it is gone the step ends right', () => {
+    const w = mixed();
+    git(w.repo, 'reset', '-q', '--hard', w.head);
+    writeFileSync(join(w.repo, 'keep.txt'), 'evil\n');
+    vouch(w.repo, 'keep.txt');
+    writeFileSync(join(w.repo, '.git', 'index.lock'), '');
+    const said = `; git said: fatal: Unable to create '${join(w.repo, '.git', 'index.lock')}': File exists.`;
+    expect(runAt(w)).toEqual(andTold(refused(unsigned('keep.txt') + said, UNCHANGED), movedOut('keep.txt')));
+    expect(readdirSync(w.inbox)).toEqual([]);
+    unlinkSync(join(w.repo, '.git', 'index.lock'));
+    // Nothing stands there any more that could be moved out.
+    expect(existsSync(join(w.repo, 'keep.txt'))).toBe(false);
+    git(w.repo, '--attr-source=refs/heads/main', 'checkout', 'main', '--', 'keep.txt');
+    expect(runAt(w, T + 1)).toEqual({ ok: true });
+    expect(stands(join(w.repo, 'keep.txt'))).toBe('same\n');
+  });
+
+  test('two wrong files, and git has a forged copy of one: the other is right afterwards, and both are told', () => {
+    const w = mixed();
+    writeFileSync(join(w.repo, 'keep.txt'), 'evil\n');
+    vouch(w.repo, 'keep.txt');
+    addForgedCopy(w, 'write.txt', 'bad\n');
+    expect(runAt(w)).toEqual(andTold(notSigned('write.txt', w), movedOut('keep.txt, write.txt')));
+    expect(readFileSync(join(w.repo, 'keep.txt'), 'utf8')).toBe('same\n');
+    expect(readFileSync(join(asideAt(w), 'keep.txt'), 'utf8')).toBe('evil\n');
   });
 
   const behindIndex: [string, string, string, (file: string) => void][] = [
@@ -2142,24 +2285,28 @@ describe('restore checks what stands in the checkout', () => {
     ],
   ];
   test.each(behindIndex.flatMap(([name, ...rest]) => [false, true].map((atHead) => [name, atHead ? 'at the head already' : 'at an older commit', atHead, ...rest] as const)))(
-    '%s, changed behind the index, main %s: refused by name, and restored after the step it names',
+    '%s, changed behind the index, main %s: put right, what stood there moved out and told, and a second run finds nothing to do',
     (_name, _where, atHead, path, shown, change) => {
       const w = mixed();
       if (atHead) git(w.repo, 'reset', '-q', '--hard', w.head);
-      change(join(w.repo, path));
+      const file = join(w.repo, path);
+      const signed = stands(file);
+      change(file);
+      const was = stands(file);
       vouch(w.repo, path);
       expect(git(w.repo, 'status', '--porcelain')).toBe('');
-      expect(restore(w.p)).toEqual(notSigned(shown, atHead ? UNCHANGED : w));
-      expect(readdirSync(w.inbox)).toEqual([]);
-      bringBack(w, path);
-      expect(restore(w.p)).toEqual({ ok: true });
+      expect(runAt(w)).toEqual(healed(movedOut(shown), atHead ? undefined : w.before));
+      expect(stands(file)).toBe(signed);
+      expect(stands(join(asideAt(w), path))).toBe(was);
+      expect(readdirSync(w.inbox)).toEqual([`restore-${T}.notice`]);
+      expect(runAt(w, T + 1)).toEqual({ ok: true });
+      expect(existsSync(asideAt(w, T + 1))).toBe(false);
     },
   );
 
   test('a refusal after main has moved says where the hand commit is', () => {
     const w = mixed();
-    writeFileSync(join(w.repo, 'keep.txt'), 'evil\n');
-    vouch(w.repo, 'keep.txt');
+    addForgedCopy(w, 'write.txt', 'bad\n');
     expect((restore(w.p) as { why: string }).why).toMatch(/stray\/\d{8}-[0-9a-f]{7}/);
   });
 
@@ -2170,21 +2317,26 @@ describe('restore checks what stands in the checkout', () => {
     expect(git(w.repo, 'rev-parse', 'refs/heads/main')).toBe(w.head);
   });
 
-  test('a file over 128 MB: named as not checked, and no notice is left', () => {
+  test('a file over 128 MB: named as not checked, left where it is, and no notice is left', () => {
     const w = mixed();
     // No room is taken on the disk for what was never written.
     truncateSync(join(w.repo, 'keep.txt'), 128 * 1024 * 1024 + 1);
     vouch(w.repo, 'keep.txt');
-    expect(restore(w.p)).toEqual(refused('keep.txt was not checked: it is over 128 MB', w));
+    expect(runAt(w)).toEqual(refused('keep.txt was not checked: it is over 128 MB', w));
+    expect(statSync(join(w.repo, 'keep.txt')).size).toBe(128 * 1024 * 1024 + 1);
+    expect(existsSync(asideAt(w))).toBe(false);
     expect(readdirSync(w.inbox)).toEqual([]);
   });
 
   // git looks at the bit itself, whatever the index says, unless the config tells it not to.
-  test('an executable bit taken away where the pinned config has git pass over it: refused by name', () => {
+  test('an executable bit taken away where the pinned config has git pass over it: put right', () => {
     const w = mixed();
     chmodSync(join(w.repo, 'run.sh'), 0o644);
-    expect(restore({ ...w.p, configBaseline: [...BASELINE, 'core\tfilemode = false'] } as Pins)).toEqual(notSigned('run.sh', w));
-    expect(readdirSync(w.inbox)).toEqual([]);
+    const p = { ...w.p, configBaseline: [...BASELINE, 'core\tfilemode = false'] } as Pins;
+    expect(runAt(w, T, p)).toEqual(healed(movedOut('run.sh'), w.before));
+    expect(statSync(join(w.repo, 'run.sh')).mode & 0o100).toBe(0o100);
+    expect(statSync(join(asideAt(w), 'run.sh')).mode & 0o777).toBe(0o644);
+    expect(runAt(w, T + 1, p)).toEqual({ ok: true });
   });
 
   test.each<[string, (w: World) => void]>([
@@ -2258,15 +2410,14 @@ describe('restore checks what stands in the checkout', () => {
   test.each([
     ['of the same second', 0],
     ['with the index newer', 5],
-  ])('a changed file that a planted attributes file hides from git status is found afterwards, and restored after the step it names, file and index %s', (_name, later) => {
+  ])('a changed file that a planted attributes file hides from git status is found afterwards and put right, file and index then %s', (_name, later) => {
     const w = mixed();
     // An encoding with a byte for each letter: git takes a file of another size for changed without reading it.
     writeFileSync(join(w.repo, '.gitattributes'), 'keep.txt working-tree-encoding=IBM037\n');
     writeFileSync(join(w.repo, 'keep.txt'), Buffer.from([0xa2, 0x81, 0x94, 0x85, 0x25]));
     expect(git(w.repo, 'status', '--porcelain')).toBe('?? .gitattributes');
-    expect(restore(w.p)).toEqual(notSigned('keep.txt', w));
-    expect(readdirSync(w.inbox)).toEqual([]);
-    bringBack(w, 'keep.txt');
+    expect(runAt(w)).toEqual(healed(movedOut('keep.txt'), w.before));
+    expect(readFileSync(join(asideAt(w), 'keep.txt'))).toEqual(Buffer.from([0xa2, 0x81, 0x94, 0x85, 0x25]));
     // The planted file is still there. git reads a file of the index's second again, and by what is planted.
     const second = Math.floor(statSync(join(w.repo, 'keep.txt')).mtimeMs / 1000) + later;
     utimesSync(join(w.repo, '.git', 'index'), second, second);
@@ -2278,7 +2429,8 @@ describe('restore checks what stands in the checkout', () => {
     const w = between(put({ '.gitattributes': '*.md text\n', 'sub/x.txt': 'a\n', 'write.txt': 'old\n' }), put({ 'write.txt': 'new\n' }));
     put({ 'sub/.gitattributes': '*.txt text eol=crlf\n', 'sub/x.txt': 'a\r\n' })(w.repo);
     vouch(w.repo, 'sub/x.txt');
-    expect((restore(w.p) as { why: string }).why).toMatch(/^main is at the head, but sub\/x\.txt in the checkout is not what was signed/);
+    expect(runAt(w)).toEqual(healed(movedOut('sub/x.txt'), w.before));
+    expect(readFileSync(join(w.repo, 'sub', 'x.txt'), 'utf8')).toBe('a\n');
   });
 
   test('a forged second copy of the signed attributes file lets no CRLF pass', () => {
@@ -2293,24 +2445,79 @@ describe('restore checks what stands in the checkout', () => {
     expect(restore(w.p)).toEqual(refused('x.big was not checked: its attributes name a filter, and restore runs none', w));
   });
 
-  test('files with CRLF that are the same in both commits, when the head no longer asks for it: refused by their names, and restored after the step for those', () => {
+  test('files with CRLF that are the same in both commits, when the head no longer asks for it: both put right, and told in one line', () => {
     const w = between(put({ '.gitattributes': '*.txt text eol=crlf\n', 't.txt': 'same\n', 'u.txt': 'too\n' }), (repo) => unlinkSync(join(repo, '.gitattributes')));
     for (const f of ['t.txt', 'u.txt']) unlinkSync(join(w.repo, f));
     git(w.repo, 'checkout', '--', 't.txt', 'u.txt');
     indexIsNewer(w.repo);
     expect(readFileSync(join(w.repo, 't.txt'), 'utf8')).toBe('same\r\n');
-    const r = restore(w.p);
-    expect(r).toEqual(
-      refused('t.txt, u.txt in the checkout are not what was signed; move those files out of the checkout, bring them back with git --attr-source=refs/heads/main checkout main -- and their paths, and run restore again', w),
-    );
-    // The refusal is what there is to go by.
-    bringBack(w, .../^main is at the head, but (.*) in the checkout are /.exec((r as { why: string }).why)![1]!.split(', '));
-    expect(restore(w.p)).toEqual({ ok: true });
-    expect(readFileSync(join(w.repo, 'u.txt'), 'utf8')).toBe('too\n');
+    expect(runAt(w)).toEqual(healed(movedOut('t.txt, u.txt'), w.before));
+    expect(['t.txt', 'u.txt'].map((f) => stands(join(w.repo, f)))).toEqual(['same\n', 'too\n']);
+    expect(['t.txt', 'u.txt'].map((f) => stands(join(asideAt(w), f)))).toEqual(['same\r\n', 'too\r\n']);
+    expect(runAt(w, T + 1)).toEqual({ ok: true });
   });
 
-  // Where git is given a commit by a short name, it takes a tag before a branch.
-  test('a tag main with attributes of its own, beside a planted attributes file: the step goes by the branch, and ends right', () => {
+  // The files stand as git wrote them by the pinned config, which nobody has signed; and so git writes those that differ
+  // between the two commits. All are then put right.
+  test.each<[string, string, string[], Files]>([
+    ['core.autocrlf', 'true', ['keep.txt', 'write.txt'], {}],
+    ['core.eol', 'crlf', ['.gitattributes', 'keep.txt', 'write.txt'], { '.gitattributes': '* text=auto\n' }],
+  ])('a pinned %s = %s: every file ends with the signed bytes, and a second run finds nothing to do', (key, value, names, more) => {
+    const w = between(put({ 'keep.txt': 'same\n', 'write.txt': 'old\n', ...more }), put({ 'write.txt': 'new\n' }));
+    git(w.repo, 'config', key, value);
+    for (const n of names) unlinkSync(join(w.repo, n));
+    git(w.repo, 'checkout', '--', '.');
+    indexIsNewer(w.repo);
+    expect(stands(join(w.repo, 'keep.txt'))).toBe('same\r\n');
+    expect(git(w.repo, 'status', '--porcelain')).toBe('');
+    const p = { ...w.p, configBaseline: [...BASELINE, key.replace('.', '\t') + ` = ${value}`] } as Pins;
+    expect(runAt(w, T, p)).toEqual(healed(movedOut(names.join(', ')), w.before));
+    const signed: Files = { 'keep.txt': 'same\n', 'write.txt': 'new\n', ...more };
+    expect(Object.fromEntries(names.map((n) => [n, stands(join(w.repo, n))]))).toEqual(signed);
+    expect(runAt(w, T + 1, p)).toEqual({ ok: true });
+  });
+
+  // git reads such files again, and must do it by the config they were written with.
+  test.each<[string, (repo: string, files: string[]) => void]>([
+    [
+      'in the same second as the checkout',
+      (repo, files) => {
+        const second = Math.floor(statSync(files[0]!).mtimeMs / 1000);
+        utimesSync(join(repo, '.git', 'index'), second, second);
+      },
+    ],
+    [
+      'with files of a time in the future',
+      (_repo, files) => {
+        const later = new Date(Date.now() + 86_400_000);
+        for (const f of files) utimesSync(f, later, later);
+      },
+    ],
+    [
+      'with files of another time, beside a planted attributes file',
+      (repo, files) => {
+        for (const f of files) utimesSync(f, new Date(1000), new Date(1000));
+        writeFileSync(join(repo, '.gitattributes'), '* -text\n');
+      },
+    ],
+  ])('a pinned core.autocrlf = true, %s: every file ends with the signed bytes', (_name, change) => {
+    const w = between(put({ 'keep.txt': 'same\n', 'write.txt': 'old\n' }), put({ 'write.txt': 'new\n' }));
+    git(w.repo, 'config', 'core.autocrlf', 'true');
+    const files = ['a.txt', 'b.txt', 'keep.txt', 'write.txt'].map((n) => join(w.repo, n));
+    for (const f of files) unlinkSync(f);
+    git(w.repo, 'checkout', '--', '.');
+    expect(stands(files[3]!)).toBe('old\r\n');
+    change(w.repo, files);
+    const p = { ...w.p, configBaseline: [...BASELINE, 'core\tautocrlf = true'] } as Pins;
+    expect(runAt(w, T, p)).toEqual(healed(movedOut('keep.txt, write.txt'), w.before));
+    expect(files.slice(2).map(stands)).toEqual(['same\n', 'new\n']);
+  });
+
+  /**
+   * A tag main with attributes of its own, a planted attributes file, and a file it hides. Where git is given a commit
+   * by a short name, it takes a tag before a branch.
+   */
+  function besideTag() {
     const w = mixed();
     git(w.repo, 'checkout', '-q', '--detach');
     put({ '.gitattributes': 'keep.txt text eol=crlf\n', 'keep.txt': 'of the tag\n' })(w.repo);
@@ -2321,10 +2528,28 @@ describe('restore checks what stands in the checkout', () => {
     expect(git(w.repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
     writeFileSync(join(w.repo, '.gitattributes'), 'keep.txt working-tree-encoding=IBM037\n');
     writeFileSync(join(w.repo, 'keep.txt'), Buffer.from([0xa2, 0x81, 0x94, 0x85, 0x25]));
-    expect(restore(w.p)).toEqual(notSigned('keep.txt', w));
+    return w;
+  }
+
+  test('a tag main with attributes of its own, beside a planted attributes file: the file is put right by those of the head', () => {
+    const w = besideTag();
+    expect(runAt(w)).toEqual(healed(movedOut('keep.txt'), w.before));
+    expect(readFileSync(join(w.repo, 'keep.txt'), 'utf8')).toBe('same\n');
+    expect(runAt(w, T + 1)).toEqual({ ok: true });
+  });
+
+  test('something of that name is in the way where the file would be moved: nothing is written over, the file stays and is refused, and the step ends right beside a tag main', () => {
+    const w = besideTag();
+    mkdirSync(asideAt(w), { recursive: true });
+    writeFileSync(join(asideAt(w), 'keep.txt'), 'of another run');
+    const was = stands(join(w.repo, 'keep.txt'));
+    expect(runAt(w)).toEqual(notSigned('keep.txt', w));
+    expect(stands(join(w.repo, 'keep.txt'))).toBe(was);
+    expect(stands(join(asideAt(w), 'keep.txt'))).toBe('of another run');
+    expect(readdirSync(w.inbox)).toEqual([]);
     bringBack(w, 'keep.txt');
     expect(readFileSync(join(w.repo, 'keep.txt'), 'utf8')).toBe('same\n');
-    expect(restore(w.p)).toEqual({ ok: true });
+    expect(runAt(w, T + 1)).toEqual({ ok: true });
   });
 
   const infoAttributes = (w: World, text: string): void => writeFileSync(join(w.repo, '.git', 'info', 'attributes'), text);
@@ -2408,22 +2633,22 @@ describe('restore checks what stands in the checkout', () => {
     const w = between(put({ 'enc.txt': 'old\n' }), put({ '.gitattributes': 'enc.txt working-tree-encoding=UTF-16LE\n', 'enc.txt': Buffer.from('new\n', 'utf16le') }));
     expect(git(w.repo, 'show', `${w.head}:enc.txt`)).toBe('new');
     indexIsNewer(w.repo);
-    expect(restore(w.p)).toEqual(notSigned('enc.txt', w));
+    expect(runAt(w)).toEqual(andTold(notSigned('enc.txt', w), movedOut('enc.txt')));
     expect(readdirSync(w.inbox)).toEqual([]);
   });
 
   test('a head whose own attributes have git write the hash of a file into it is refused, by the name of the file', () => {
     const w = between(put({ 'id.txt': 'old\n' }), put({ '.gitattributes': 'id.txt ident\n', 'id.txt': '$Id$\n' }));
-    expect(restore(w.p)).toEqual(notSigned('id.txt', w));
+    expect(runAt(w)).toEqual(andTold(notSigned('id.txt', w), movedOut('id.txt')));
   });
 
   // ---- a file the head has not, which git was to remove ----
 
   /** The restore of `w` while nothing can be removed from the folder `sub`: git warns of that, and goes on. */
-  function withLocked(w: World, p = w.p) {
+  function withLocked(w: World) {
     chmodSync(join(w.repo, 'sub'), 0o555);
     try {
-      return restore(p);
+      return runAt(w);
     } finally {
       chmodSync(join(w.repo, 'sub'), 0o755);
     }
@@ -2458,7 +2683,7 @@ describe('restore checks what stands in the checkout', () => {
     addForgedCopy(w, 'write.txt', 'bad\n');
     const left = 'sub/one.txt, sub/two.txt are still in the checkout and were to go; move them out of the checkout';
     const wrong = notSigned('write.txt', w).why.slice('main is at the head, but '.length);
-    expect(withLocked(w)).toEqual({ ok: false, why: `main is at the head, but ${left}; ${wrong}` });
+    expect(withLocked(w)).toEqual(andTold({ ok: false, why: `main is at the head, but ${left}; ${wrong}` }, movedOut('write.txt')));
   });
 
   const IGNORES_CASE = [...BASELINE, 'core\tignorecase = true'];

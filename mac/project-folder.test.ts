@@ -211,7 +211,7 @@ describe('the command in a project folder', () => {
   });
 
   it('with two adapters, a call without a command prints the usage', () => {
-    expect(run(project('alpha', 'beta'), []).result).toEqual({ code: 2, out: '', err: USAGE });
+    expect(run(project('alpha', 'beta'), []).result).toEqual({ code: 2, out: '', err: `${USAGE}  wideawake keeper [--project <name>]\n` });
   });
 
   it('with two adapters, push --example needs neither', () => {

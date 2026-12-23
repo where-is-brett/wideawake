@@ -1,6 +1,9 @@
 // @ts-check
 // A theme's own home: what it is given, what the base puts into it, and what stands when it cannot be drawn. The plain
 // home stands while the theme's module is on its way, without a display, and whenever the theme has failed.
+// What a theme may not do: give the panel's spot, or anything round it, a transform (translate, rotate, scale), filter,
+// backdrop-filter, perspective, contain, will-change, z-index, opacity or mask, or a running animation of one, and raise
+// nothing above 10: the panel's bar with Undo is fixed at the foot of the window, and each of these would move or cover it.
 import { announce } from '../announce.js';
 import { h } from '../h.js';
 import { realMotion, useMotion } from '../motion.js';
@@ -8,8 +11,9 @@ import { aboveMoved } from '../view-held.js';
 import { setHomeRefresh } from '../view-run.js';
 import { dayView } from './day.js';
 import { draw } from './draw.js';
-import { goalPart, keepingFocus, mountedHome, needsSection, noticeParts } from './home.js';
+import { goalPart, keepingFocus, mountedHome, noticeParts, watchingPanel } from './home.js';
 import { icon } from './icons.js';
+import { panel } from './panel.js';
 import { SPOTS } from './theme-kit.js';
 
 /** @typedef {import('../model.js').State} State */
@@ -31,17 +35,14 @@ export const failureLine = (name) => `${name} could not be drawn. Everything is 
 
 const LINKS = ['plan', 'list', 'decided', 'settings', 'tokens'];
 
-/** @param {() => DayView | undefined} seen the view the home was drawn from last @returns {Tools} */
-const toolsFor = (seen) => ({
+/** @param {(id: string) => void} select the home's panel's @returns {Tools} */
+const toolsFor = (select) => ({
   link: (name) => (LINKS.includes(name) ? `#/${name}` : null),
   draw,
   icon,
   say: announce,
   reduced: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  select: (id) => {
-    const found = seen()?.waiting.find((w) => w.id === id);
-    if (found !== undefined) location.hash = found.href;
-  },
+  select,
 });
 
 /**
@@ -68,27 +69,34 @@ function checked(made) {
 const same = (a, b) => a.length === b.length && a.every((n, i) => n.isEqualNode(b[i]));
 
 /**
+ * A notice's kind, not its words: a text that grows a line moves the panel, which is seen for itself. A theme may have
+ * left what is no element there.
+ * @param {Node} n
+ */
+const kind = (n) => (n instanceof Element ? `${n.localName} ${n.className} ${n.getAttribute('href')}` : String(n.nodeType));
+
+/** @param {readonly Node[]} a @param {readonly Node[]} b */
+const sameKinds = (a, b) => a.length === b.length && a.every((n, i) => kind(n) === kind(b[i]));
+
+/**
  * Puts the nodes into the spot, unless equal ones are there: those keep their focus.
  * @param {Element} spot @param {(Element | null)[]} parts
  */
 function fill(spot, parts) {
   const nodes = parts.filter((x) => x !== null);
   if (same(nodes, [...spot.childNodes])) return;
-  const root = /** @type {HTMLElement} */ (spot);
-  keepingFocus(root, () => {
-    root.replaceChildren(...nodes);
-    return root;
-  });
+  spot.replaceChildren(...nodes);
 }
 
 /**
- * Fills the base's spots; `strip` stays empty.
- * @param {Spots} spots @param {State} state @param {DayView} view @param {Date} now
+ * Fills the base's spots; `strip` stays empty, as the panel holds the strip's place.
+ * @param {Spots} spots @param {State} state @param {DayView} view @param {Date} now @param {Element} card the panel's node
  */
-function fillSpots(spots, state, view, now) {
+function fillSpots(spots, state, view, now, card) {
   const { heavy, stale, mac, failed: lost } = noticeParts(state, view, now);
   fill(spots.goal, [goalPart(view.goal)]);
-  fill(spots.panel, [needsSection(view)]);
+  // That very node, and left where it is when it stands there.
+  if (spots.panel.firstChild !== card || spots.panel.childNodes.length !== 1) spots.panel.replaceChildren(card);
   fill(spots.notices, [/** @type {Element | null} */ (heavy), stale, view.mac ? mac : null, lost]);
 }
 
@@ -163,21 +171,28 @@ export function themedHome({ name, load, wait = 4000 }) {
     let line;
     /** @type {Drawn | null} */
     let drawn = null;
-    /** @type {DayView | undefined} */
-    let seen;
-    const tools = toolsFor(() => (left ? undefined : seen));
+    const refresh = () => {
+      if (!left && root.isConnected) redraw();
+    };
+    /** Whether a draw is running, and whether the one that follows a selection is. */
+    let drawing = false;
+    let following = false;
+    /** Selected while a draw ran. @type {string | null} */
+    let wanted = null;
+    // One for both homes, for as long as this one stands. Once left it selects nothing. The draw that follows a
+    // selection runs also before the home is in the page.
+    const card = panel({ redraw: () => (following ? redraw() : refresh()), say: announce });
+    const tools = toolsFor((id) => {
+      if (drawing) wanted = id;
+      else card.select(id);
+    });
 
-    /**
-     * What `next` gives takes the root's place. The focus is noted before `next` runs, which may take it away, as a
-     * theme's `leave` can.
-     * @param {() => Element} next
-     */
+    /** What `next` gives takes the root's place. @param {() => Element} next */
     const swap = (next) => {
       const stood = root.firstChild !== null;
-      keepingFocus(root, () => {
-        root.replaceChildren(next());
-        return root;
-      });
+      root.replaceChildren(next());
+      // The plain home keeps its own room for the bar at the foot.
+      root.classList.toggle('plain-themed', plain === null);
       if (stood) aboveMoved();
     };
 
@@ -198,24 +213,19 @@ export function themedHome({ name, load, wait = 4000 }) {
       swap(() => {
         // Its `leave` may fail the theme, so the line is asked for afterwards.
         dropTheme();
-        plain?.leave();
         line = lineNow();
-        plain = mountedHome(newest.state, newest.ctx, line);
+        plain = mountedHome(newest.state, newest.ctx, line, card);
+        // The plain home's own refresh shows no panel.
+        setHomeRefresh(refresh);
         return plain.node;
       });
     };
 
-    const refresh = () => {
-      if (!left && root.isConnected) redraw();
-    };
-
     /** @param {ThemeModule} module @param {DayView} view */
     const showTheme = (module, view) => {
-      seen = view;
       if (drawn === null) {
         const made = checked(module.home(view, tools));
-        fillSpots(made.spots, newest.state, view, newest.ctx.now);
-        plain?.leave();
+        fillSpots(made.spots, newest.state, view, newest.ctx.now, card.node);
         plain = null;
         swap(() => made.node);
         drawn = made;
@@ -225,18 +235,17 @@ export function themedHome({ name, load, wait = 4000 }) {
         const noticed = [...drawn.spots.notices.childNodes];
         drawn.update(view);
         checkSpots(drawn);
-        fillSpots(drawn.spots, newest.state, view, newest.ctx.now);
-        if (!same(noticed, [...drawn.spots.notices.childNodes])) aboveMoved();
+        fillSpots(drawn.spots, newest.state, view, newest.ctx.now, card.node);
+        if (!sameKinds(noticed, [...drawn.spots.notices.childNodes])) aboveMoved();
       }
       plug();
     };
 
-    const redraw = () => {
-      if (left) return;
-      if (theme !== null && !failed.has(name) && newest.state.display) {
-        const view = dayView(newest.state, newest.ctx.now);
+    /** The theme's home or the plain one, round the panel. @param {Readonly<DayView> | null} day */
+    const stand = (day) => {
+      if (theme !== null && !failed.has(name) && day !== null) {
         try {
-          return showTheme(theme, view);
+          return showTheme(theme, Object.freeze({ ...day, at: card.at() }));
         } catch {
           fail();
         }
@@ -244,11 +253,52 @@ export function themedHome({ name, load, wait = 4000 }) {
       showPlain();
     };
 
-    const leave = () => {
+    /** Stands the home, which may move the panel's node: it has its focus and scroll again. @param {Readonly<DayView> | null} day */
+    const carrying = (day) => {
+      const top = card.node.scrollTop;
+      keepingFocus(root, () => {
+        stand(day);
+        return root;
+      });
+      if (card.node.scrollTop !== top) card.node.scrollTop = top;
+    };
+
+    const drawOnce = () =>
+      watchingPanel(card.node, () =>
+        // Round the panel's draw as well, which may take away the link that has the focus.
+        keepingFocus(root, () => {
+          const day = newest.state.display ? dayView(newest.state, newest.ctx.now) : null;
+          // Before the theme is told, which hears where it stands. A throw of its own is no failure of the theme's.
+          if (day !== null) card.show(newest.state, day, newest.ctx.act);
+          carrying(day);
+          return root;
+        }),
+      );
+
+    const redraw = () => {
       if (left) return;
+      const within = drawing;
+      if (!within) wanted = null;
+      drawing = true;
+      try {
+        drawOnce();
+      } finally {
+        drawing = within;
+      }
+      if (within || following || wanted === null) return;
+      // One draw more and no more: what is selected during that one is dropped.
+      following = true;
+      try {
+        card.select(wanted);
+      } finally {
+        following = false;
+      }
+    };
+
+    const leave = () => {
       left = true;
       dropTheme();
-      plain?.leave();
+      card.leave();
       if (current === redraw) current = null;
     };
 

@@ -80,7 +80,7 @@ function refused(kind: Kind, text: string, said: string): void {
   else expect(r.w.field('outbox')).toBe('0/0/1');
 }
 
-/** For each kind: [a key of the body, the text to put it in front of]. */
+/** For each kind: a key of the body. */
 const FIRST_KEY: Record<Kind, string> = { display: 'format', reply: 'text', settle: 'item', receipt: 'ids', outcome: 'receipts' };
 
 describe('what plutil does not read does not leave', { timeout: 300_000 }, () => {

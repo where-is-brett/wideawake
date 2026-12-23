@@ -12,7 +12,7 @@ const script = join(import.meta.dirname, 'courier');
 const dir = mkdtempSync(join(tmpdir(), 'wideawake-display-table-'));
 const home = join(dir, 'home');
 mkdirSync(home);
-// No case here asserts "late", so the one copy has the clock lifted.
+// The shared copy has the clock lifted. The cases that assert "late" run copies of their own.
 const copy = testCopy(script, join(dir, 'bin'), 'lifted');
 const real = fakeBin(dir, {});
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

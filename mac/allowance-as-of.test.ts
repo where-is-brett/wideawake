@@ -58,6 +58,13 @@ describe('an old allowance figure is kept, however old', () => {
     expect(await allowanceFrom({ usedPercent: 100, at: '2026-01-01T00:00:00.000Z' })).toEqual({ usedPercent: 100, at: '2026-01-01T00:00:00.000Z' });
   });
 
+  it('is given with at most two decimal places', async () => {
+    const at = NOW.toISOString();
+    for (const [from, to] of [[41.2025550143, 41.2], [41.199999999999996, 41.2], [12.345, 12.35], [0.001, 0], [99.999, 100], [41.25, 41.25]] as const) {
+      expect(await allowanceFrom({ usedPercent: from, at })).toEqual({ usedPercent: to, at });
+    }
+  });
+
   it('still gives none for a time in the future, even a second ahead', async () => {
     expect(await allowanceFrom({ usedPercent: 42, at: '2026-12-08T09:00:01.000Z' })).toBeNull();
   });

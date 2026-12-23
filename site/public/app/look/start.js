@@ -11,6 +11,7 @@ import { writeChoice } from './choice.js';
 import { THEMES, TODAY } from './themes.js';
 import { mountedHome } from './home.js';
 import { areaScreen } from './area.js';
+import { cardScreens } from './card.js';
 import { decidedItemScreen, decidedScreen } from './decided.js';
 import { planScreen } from './plan.js';
 import { settingsScreen } from './settings.js';
@@ -48,6 +49,15 @@ async function dressed() {
 /** The looks to choose among, in the order shown. */
 const names = [...THEMES.map(({ id, name }) => ({ id, name })), { id: TODAY, name: TODAY_NAME }];
 const settings = settingsScreen({ names, worn: () => worn(), pick: pickLook });
+const cards = cardScreens({ redraw });
+/** A screen asked for a draw before `load` had answered. */
+let wanted = false;
+
+/** Draws the page again, as a look's screen asks. */
+function redraw() {
+  if (page === undefined) wanted = true;
+  else page.redraw();
+}
 
 /** A theme's own home, made once for its id and kept, so a return to it asks for nothing again. @type {Map<string, ReturnType<typeof themedHome>>} */
 const homes = new Map();
@@ -77,6 +87,7 @@ const lookScreens = (id, line) => ({
   'decided-item': decidedItemScreen,
   plan: planScreen,
   settings,
+  ...cards,
 });
 
 /** Today's look draws its own screens; with a theme to go back to, Settings is the way there. @returns {import('../router.js').Look['screens']} */
@@ -147,6 +158,6 @@ void dressed().then(async ({ id, line }) => {
   if (movedEarly) follow();
   const before = setFor;
   page = await load((url, init) => pageFetch(url, init), undefined, undefined, look);
-  // Changed while it loaded: the page may still be drawn as before.
-  if (setFor !== before) page.redraw();
+  // Changed while it loaded, or a screen asked: the page may still be drawn as before.
+  if (setFor !== before || wanted) page.redraw();
 });

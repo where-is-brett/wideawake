@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateDisplay, type Display } from '../../format/display.ts';
@@ -154,7 +155,7 @@ const BOUNDS: [string, string, number[], number[], boolean][] = [
   ['plan.now.total', 'plan.now.total', [0, 10_000], [-1, 10_001], false],
   ['items.0.order', 'items[0].order', [0, 9_999], [-1, 10_000], false],
   ['items.0.waiting', 'items[0].waiting', [0, 9_999], [-1, 10_000], false],
-  ['usage.allowance.usedPercent', 'usage.allowance.usedPercent', [0, 999.999999, 0.0000001, 41.2025550143], [-1, -0.5, 1_000, 1e300], true],
+  ['usage.allowance.usedPercent', 'usage.allowance.usedPercent', [0, 0.01, 0.07, 999.99, 41.2], [-1, -0.5, 1_000, 1e300, 41.2025550143, 999.999999, 0.0000001, 0.005, 12.345], true],
 ];
 
 describe('the bounds of seven numbers', () => {
@@ -169,4 +170,39 @@ describe('the bounds of seven numbers', () => {
   it.each(BOUNDS)('%s with a broken number', (path, place, _inside, _beyond, passes) => {
     expect(verdict(set(full(), path, 1.5))).toBe(passes ? '0 ok' : `1 refused ${place} shape`);
   });
+});
+
+// `plutil` writes a number with up to 17 digits: 41.2 comes back as 41.200000000000003, and 10.03 as 10.029999999999999.
+// The rule is the script's own text, run on `plutil`'s own writing of every number of at most two decimal places.
+describe('the share of the allowance as plutil writes it', () => {
+  const rule = /^number_fits\(\) \{\n[\s\S]*?\n\}$/m.exec(readFileSync(script, 'utf8'))![0];
+  const written = (values: number[]): string[] => {
+    const from = join(dir, `n${counter++}.json`);
+    writeFileSync(from, JSON.stringify({ a: values }));
+    const out = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', from], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout;
+    return out.slice(out.indexOf('[') + 1, out.indexOf(']')).split(',').map((t) => t.trim());
+  };
+  /** The numbers the rule refuses, as they are written. */
+  const refused = (texts: string[]): string[] => {
+    const at = join(dir, `t${counter++}.txt`);
+    writeFileSync(at, texts.map((t) => `${t}\n`).join(''));
+    const run = `setopt extendedglob\n${rule}\nwhile IFS= read -r t; do number_fits usage.allowance.usedPercent $t || print -r -- $t; done < $1`;
+    const r = spawnSync('/bin/zsh', ['-f', '-c', run, 'rule', at], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    expect([r.status, r.stderr]).toEqual([expect.any(Number), '']);
+    return r.stdout.split('\n').filter((l) => l !== '');
+  };
+
+  it('every number from 0 to 999.99 with at most two places passes', () => {
+    const texts = written(Array.from({ length: 100_000 }, (_, i) => i / 100));
+    expect(texts).toHaveLength(100_000);
+    expect(texts.filter((t) => t.length > 10).length).toBeGreaterThan(50_000);
+    expect(refused(texts)).toEqual([]);
+  }, 120_000);
+
+  it('a number with a third place is refused', () => {
+    const values = Array.from({ length: 10_000 }, (_, i) => (i * 97 + 1) / 1000).filter((v) => Math.round(v * 100) / 100 !== v);
+    const texts = written(values);
+    expect(texts.length).toBeGreaterThan(8_000);
+    expect(refused(texts)).toEqual(texts);
+  }, 120_000);
 });

@@ -118,7 +118,7 @@ function classify(t: string, b: string, a: string, line: string, f: Forms, owner
     if (t === f.camel && !endsWord(b) && (/^[A-Z0-9]/.test(a) || f.camel !== f.slug)) return 'camel';
     if (t === f.display && !startsWord(a) && (!endsWord(b) || /\\[rnt]$/.test(b))) return 'display';
     if (slug && alone && isPackageName(b, a)) return 'package';
-    if (slug && !endsWord(b) && (/^ (\[--|\(\[a-z|(fetch|init|install|doctor|preview|build|allowance|chat|lead|selftest|push|answers|answer-key|heavy)\b)/.test(a) || (b.endsWith('`') && a.startsWith('`')) || /bin\/$/.test(b))) return 'command';
+    if (slug && !endsWord(b) && (/^ (\[--|\(\[a-z|(fetch|init|install|doctor|preview|build|allowance|chat|lead|selftest|push|answers|answer-key|heavy|keeper)\b)/.test(a) || (b.endsWith('`') && a.startsWith('`')) || /bin\/$/.test(b))) return 'command';
     if (
       slug &&
       alone &&

@@ -564,3 +564,21 @@ describe('runChild', () => {
     expect(alive(own!)).toBe(true);
   }, 15_000);
 });
+
+it('builds at the start though the display is from main already, and says nothing of it', async () => {
+  const alpha = made('alpha');
+  const m = mac([listLines(alpha)]);
+  adapter(m.adapters, 'alpha');
+  const first = git(alpha.repo, 'rev-parse', 'refs/heads/main');
+  const builtAt = (): string => (JSON.parse(readFileSync(display(alpha), 'utf8')) as { built: { at: string } }).built.at;
+  const k = start(m);
+  await until(k, () => lines(k).length === 2, 'first build');
+  await stop(k);
+  const before = builtAt();
+  const again = start(m);
+  await until(again, () => builtAt() !== before, 'build at the start');
+  expect(builtFrom(alpha)).toBe(first);
+  await sleep(500);
+  expect(lines(again)).toEqual(['serves alpha']);
+  expect((await stop(again)).code).toBe(0);
+});

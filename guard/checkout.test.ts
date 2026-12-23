@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { asCheckedOut, type AskGit, checkoutFault } from './checkout.ts';
+import { asCheckedOut, type AskGit, checkoutFault, moveAside, putRight } from './checkout.ts';
 import { type Checked, type HeadFile, headFiles } from './head-objects.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
 
@@ -397,6 +397,173 @@ describe('checkoutFault by the attributes of the head', () => {
     };
     expect(() => checkoutFault(failing, w.repo, w.files, [], w.objects)).toThrow('asked in 1 folder, true');
     expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  // ---- putting right what is wrong ----
+
+  /** Puts right what is wrong in `w`, with `aside` as the folder for what stood there. */
+  const mend = (w: ReturnType<typeof written>, aside: string, gone: string[] = []) => {
+    const moved: string[] = [];
+    const fault = putRight(w.ask, w.repo, w.files, gone.map((g) => Buffer.from(g)), w.objects, aside, (paths) => moved.push(...paths.map(String)));
+    return { moved, fault };
+  };
+
+  test('nothing is wrong: one look, and no folder is made', () => {
+    const w = written({ '.gitattributes': '*.txt text eol=crlf\n', 'x.txt': 'x\n' });
+    const aside = join(folder(), 'aside');
+    expect(w.fault()).toBeNull();
+    const oneLook = w.calls.splice(0);
+    expect(mend(w, aside)).toEqual({ moved: [], fault: null });
+    expect(w.calls).toEqual(oneLook);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  test('wrong files are written anew by the attributes of the head, what stood there is moved with its path, and one that was missing is only written', () => {
+    const w = written({ '.gitattributes': '*.txt text eol=crlf\n', 'deep/er/x.txt': 'x\n', 'm.bin': 'm\n' });
+    const aside = join(folder(), 'aside');
+    writeFileSync(join(w.repo, 'deep', 'er', 'x.txt'), 'evil\n');
+    unlinkSync(join(w.repo, 'm.bin'));
+    expect(mend(w, aside)).toEqual({ moved: ['deep/er/x.txt'], fault: null });
+    expect(w.read('deep/er/x.txt').toString()).toBe('x\r\n');
+    expect(w.read('m.bin').toString()).toBe('m\n');
+    expect(readFileSync(join(aside, 'deep', 'er', 'x.txt'), 'utf8')).toBe('evil\n');
+    for (const f of ['', 'deep', 'deep/er']) expect(statSync(join(aside, f)).mode & 0o777).toBe(0o700);
+    expect(git(w.repo, ['status', '--porcelain']).toString()).toBe('');
+  });
+
+  test('a folder where the head has a file is moved whole, with what is in it', () => {
+    const w = written({ 'a.txt': 'a\n' });
+    const aside = join(folder(), 'aside');
+    unlinkSync(join(w.repo, 'a.txt'));
+    mkdirSync(join(w.repo, 'a.txt', 'in'), { recursive: true });
+    writeFileSync(join(w.repo, 'a.txt', 'in', 'mine.txt'), 'mine');
+    expect(mend(w, aside)).toEqual({ moved: ['a.txt'], fault: null });
+    expect(w.read('a.txt').toString()).toBe('a\n');
+    expect(readFileSync(join(aside, 'a.txt', 'in', 'mine.txt'), 'utf8')).toBe('mine');
+  });
+
+  test('a wrong file behind a linked folder stays as it is, and nothing is written there; another one is put right all the same', () => {
+    const w = written({ 'a.txt': 'a\n', 'deep/x.txt': 'x\n', 'deep/y.txt': 'y\n', 'z.txt': 'z\n' });
+    const [aside, far] = [join(folder(), 'aside'), folder({ 'x.txt': 'evil\n' })];
+    renameSync(join(w.repo, 'deep'), join(folder(), 'deep'));
+    symlinkSync(far, join(w.repo, 'deep'));
+    for (const n of ['a.txt', 'z.txt']) writeFileSync(join(w.repo, n), 'evil\n');
+    expect(mend(w, aside)).toEqual({ moved: ['a.txt', 'z.txt'], fault: notSigned('deep/x.txt', 'deep/y.txt') });
+    expect(readdirSync(far)).toEqual(['x.txt']);
+    expect(readFileSync(join(far, 'x.txt'), 'utf8')).toBe('evil\n');
+    expect(readdirSync(aside).sort()).toEqual(['a.txt', 'z.txt']);
+    expect([w.read('a.txt'), w.read('z.txt')].map(String)).toEqual(['a\n', 'z\n']);
+  });
+
+  test('where something stands in the aside folder nothing is written over: the file stays, and another one is put right all the same', () => {
+    const w = written({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n', 'deep/x.txt': 'x\n' });
+    // A file, an empty folder, which a rename would take away, and a file where a folder is needed.
+    const aside = folder({ 'a.txt': 'before', deep: 'before' });
+    mkdirSync(join(aside, 'b.txt'));
+    for (const n of ['a.txt', 'c.txt', 'deep/x.txt']) writeFileSync(join(w.repo, n), 'evil\n');
+    unlinkSync(join(w.repo, 'b.txt'));
+    mkdirSync(join(w.repo, 'b.txt'));
+    expect(mend(w, aside)).toEqual({ moved: ['c.txt'], fault: notSigned('a.txt', 'b.txt', 'deep/x.txt') });
+    expect(['a.txt', 'deep'].map((n) => readFileSync(join(aside, n), 'utf8'))).toEqual(['before', 'before']);
+    expect(['a.txt', 'deep/x.txt', 'c.txt'].map((n) => w.read(n).toString())).toEqual(['evil\n', 'evil\n', 'c\n']);
+  });
+
+  test('a file that was to go and one over 128 MB are left where they are', () => {
+    const w = written({ 'a.txt': 'a\n', 'big.bin': 'b\n' });
+    const aside = join(folder(), 'aside');
+    truncateSync(join(w.repo, 'big.bin'), 129 * MB);
+    writeFileSync(join(w.repo, 'old'), 'old');
+    writeFileSync(join(w.repo, 'a.txt'), 'evil\n');
+    expect(mend(w, aside, ['old'])).toEqual({ moved: ['a.txt'], fault: stays('old') });
+    expect(mend(w, aside)).toEqual({ moved: [], fault: `big.bin was not checked: ${BIG}` });
+    expect(readdirSync(aside)).toEqual(['a.txt']);
+  });
+
+  test('when git writes nothing, what was moved is told, and the look afterwards names it', () => {
+    const w = written({ 'a.txt': 'a\n' });
+    const aside = join(folder(), 'aside');
+    writeFileSync(join(w.repo, 'a.txt'), 'evil\n');
+    writeFileSync(join(w.repo, '.git', 'index.lock'), '');
+    expect(mend(w, aside)).toEqual({ moved: ['a.txt'], fault: expect.stringMatching(/; git said: .*lock/) });
+    expect(readFileSync(join(aside, 'a.txt'), 'utf8')).toBe('evil\n');
+  });
+
+  test.each([
+    ['its first line that says fatal', 'git: error: a cache\nwarning: one\nfatal: two\nerror: three\n\nfour\n', 'fatal: two'],
+    ['its first line that says error', 'one\nerror: two\nfatal: three\n', 'error: two'],
+    ['else its last line that is not empty', 'one\ntwo fatal: error:\n\n \n', 'two fatal: error:'],
+    ['cleaned', 'a\u001b[31mb\n', '"a\\u001b[31mb"'],
+    ['whole at 400 characters', `${'x'.repeat(400)}\n`, 'x'.repeat(400)],
+    ['cut in the middle above that, to 400', `fatal: ${'x'.repeat(400)} end\n`, `fatal: ${'x'.repeat(191)} ... ${'x'.repeat(193)} end`],
+  ])('what git said when it failed is told: %s', (_name, stderr, told) => {
+    const w = written({ 'a.txt': 'a\n' });
+    unlinkSync(join(w.repo, 'a.txt'));
+    const failing: AskGit = (args, input, outBytes, objects) => {
+      if (args[0] === 'checkout-index') throw Object.assign(new Error('failed'), { stderr: Buffer.from(stderr) });
+      return w.ask(args, input, outBytes, objects);
+    };
+    expect(putRight(failing, w.repo, w.files, [], w.objects, join(folder(), 'aside'), () => undefined)).toBe(`${notSigned('a.txt')}; git said: ${told}`);
+  });
+
+  test('something comes to the path before git writes: it is not written over, and the fault names the path', () => {
+    const w = written({ 'a.txt': 'a\n' });
+    writeFileSync(join(w.repo, 'a.txt'), 'evil\n');
+    const comes = (): void => writeFileSync(join(w.repo, 'a.txt'), 'of somebody else\n');
+    expect(putRight(w.ask, w.repo, w.files, [], w.objects, join(folder(), 'aside'), comes)).toContain(notSigned('a.txt'));
+    expect(w.read('a.txt').toString()).toBe('of somebody else\n');
+  });
+
+  // Between the look and the move somebody may put a link in the place of a folder.
+  test('moveAside looks at the folders on the way itself: behind a link nothing is moved', () => {
+    const [repo, far, aside] = [folder({ 'deep/x.txt': 'x\n' }), folder({ 'x.txt': 'far\n' }), join(folder(), 'aside')];
+    renameSync(join(repo, 'deep'), join(folder(), 'deep'));
+    symlinkSync(far, join(repo, 'deep'));
+    expect(() => moveAside(repo, Buffer.from('deep/x.txt'), aside)).toThrow('deep is a link');
+    expect(readFileSync(join(far, 'x.txt'), 'utf8')).toBe('far\n');
+  });
+
+  const isLink = (path: string): string => `${path} is a link: stop the sessions that work in this project, see what lies behind it, and run restore again`;
+
+  test.each([
+    ['at the top', '.git/top', (aside: string, far: string) => symlinkSync(far, join(aside, '..'))],
+    ['at the folder for the files', '.git/top/aside', (aside: string, far: string) => (mkdirSync(join(aside, '..')), symlinkSync(far, aside))],
+    ['below it', '.git/top/aside/deep', (aside: string, far: string) => (mkdirSync(aside, { recursive: true }), symlinkSync(far, join(aside, 'deep')))],
+  ])('a link among the folders for what is moved, %s: it is named, the file stays, and nothing is moved behind the link', (_name, link, plant) => {
+    const w = written({ 'deep/x.txt': 'x\n' });
+    const [aside, far] = [join(w.repo, '.git', 'top', 'aside'), folder()];
+    plant(aside, far);
+    writeFileSync(join(w.repo, 'deep', 'x.txt'), 'evil\n');
+    expect(mend(w, aside)).toEqual({ moved: [], fault: `${notSigned('deep/x.txt')}; ${isLink(link)}` });
+    expect(readdirSync(far)).toEqual([]);
+    expect(w.read('deep/x.txt').toString()).toBe('evil\n');
+  });
+
+  /** Three wrong files, and a link in the way of the second one's move. */
+  function linkInTheMiddle() {
+    const w = written({ 'a/x.txt': 'a\n', 'b/x.txt': 'b\n', 'c/x.txt': 'c\n' });
+    const [aside, far] = [join(w.repo, '.git', 'top', 'aside'), folder()];
+    mkdirSync(aside, { recursive: true });
+    symlinkSync(far, join(aside, 'b'));
+    for (const n of ['a', 'b', 'c']) writeFileSync(join(w.repo, n, 'x.txt'), 'evil\n');
+    return { w, aside, far };
+  }
+
+  test('a link found at the second of three moves: the first file has moved, the others stay, and git is not asked to write', () => {
+    const { w, aside, far } = linkInTheMiddle();
+    expect(mend(w, aside)).toEqual({ moved: ['a/x.txt'], fault: `${notSigned('a/x.txt', 'b/x.txt', 'c/x.txt')}; ${isLink('.git/top/aside/b')}` });
+    expect(w.calls).not.toContain('checkout-index');
+    expect(existsSync(join(w.repo, 'a', 'x.txt'))).toBe(false);
+    expect(readFileSync(join(aside, 'a', 'x.txt'), 'utf8')).toBe('evil\n');
+    expect(['b', 'c'].map((n) => w.read(`${n}/x.txt`).toString())).toEqual(['evil\n', 'evil\n']);
+    expect(readdirSync(far)).toEqual([]);
+  });
+
+  test('a link was found, and the look afterwards finds nothing wrong: a fault all the same', () => {
+    const { w, aside } = linkInTheMiddle();
+    // Somebody puts the files right in the meantime.
+    const mended = (): void => ['a', 'b', 'c'].forEach((n) => writeFileSync(join(w.repo, n, 'x.txt'), `${n}\n`));
+    expect(putRight(w.ask, w.repo, w.files, [], w.objects, aside, mended)).toBe(isLink('.git/top/aside/b'));
+    expect(w.fault()).toBeNull();
   });
 
   // git itself says nothing of it, and answers that there are no attributes.

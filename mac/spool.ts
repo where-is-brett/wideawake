@@ -108,7 +108,7 @@ function checkoutNamed(config: string): string | undefined {
 // The folder a project counts by. A git worktree counts as the same folder in its main checkout, since its sessions
 // work on the same project; anything else, a submodule too, counts as itself. A repository kept apart from its checkout
 // (`git init --separate-git-dir`) does not say where that is: its worktrees count as one folder, its checkout as another.
-function checkoutFolder(folder: string): string {
+export function checkoutFolder(folder: string): string {
   const real = realpathSync.native(folder);
   for (let top = real; ; top = dirname(top)) {
     const found = lstatSync(join(top, '.git'), { throwIfNoEntry: false });

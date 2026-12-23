@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exampleDisplayV2 } from '../../format/example-display-v2.ts';
+import { madeUpKey } from '../../format/test-p256.ts';
 import { ANSWERING_ON } from './fake-answering.ts';
+import { fakeCredentials } from './fake-authenticator.ts';
 import { fakeIdb } from './fake-idb.ts';
 import { dateText } from '../public/app/model.js';
 
@@ -15,6 +17,8 @@ const LIST_START_JS = '../public/app/look/start-list.js';
 const LOCK_JS = '../public/app/lock.js';
 const FETCH_JS = '../public/app/page-fetch.js';
 const DEVICE_KEY_JS = '../public/app/device-key.js';
+const VISIT_KEY_JS = '../public/app/visit-key.js';
+const CONFIRM_JS = '../public/app/view-confirm.js';
 
 // The session that the made-up lock leaves behind it, when a case sets one.
 const lock = vi.hoisted(() => ({ session: null as unknown, keyAt: null as string | null }));
@@ -22,8 +26,9 @@ vi.mock('../public/app/visit-key.js', async (original) => {
   const actual = await original<typeof import('../public/app/visit-key.js')>();
   return {
     ...actual,
-    VisitKey: Object.freeze({ ...actual.VisitKey, current: () => lock.session }),
-    keyAtStart: () => lock.keyAt,
+    // With none set, the page's own: the one a case signs with.
+    VisitKey: Object.freeze({ ...actual.VisitKey, current: () => lock.session ?? actual.VisitKey.current() }),
+    keyAtStart: () => lock.keyAt ?? actual.keyAtStart(),
   };
 });
 
@@ -79,7 +84,8 @@ const stateOf = (over: Record<string, unknown> = {}, display: Record<string, unk
   mac: MAC,
   ...over,
 });
-const answering = (over: Record<string, unknown> = {}) => stateOf({ answering: ANSWERING_ON, liveAnswers: [], rpId: 'dash.example.test', ...over });
+const answering = (over: Record<string, unknown> = {}, display: Record<string, unknown> = {}) =>
+  stateOf({ answering: ANSWERING_ON, liveAnswers: [], rpId: 'dash.example.test', ...over }, display);
 
 /** An answer this dashboard signed today, which the Mac reports as not recorded. */
 const NOT_RECORDED = {
@@ -102,9 +108,45 @@ const HEAVY = {
 let site: { state: any; status: number; lock: { status: number; body?: unknown }; seq: number };
 let asked: string[];
 const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const network = async (url: string) => {
+/** The calls that change something, as the page sent them. */
+let sent: { method: string; path: string; body: any }[];
+/** Set by `signing`: the site then takes answers. `refuse` is the word it refuses the next ones with. */
+let takes: { on: boolean; refuse: string | null; ids: number; held: Set<string> };
+/** The answer routes, as far as the page reads them. */
+const answerRoute = (path: string, method: string, body: any): Response | null => {
+  const holds = /^\/api\/holds\/(.+)$/.exec(path);
+  if (holds !== null) {
+    const id = decodeURIComponent(holds[1]!);
+    const rest = (site.state.holds as string[]).filter((x) => x !== id);
+    site.state = { ...site.state, holds: method === 'PUT' ? [...rest, id] : rest };
+    site.seq++;
+    return method === 'PUT' ? reply(201) : new Response(null, { status: 204 });
+  }
+  if (path === '/api/answering/begin') {
+    const session = { session: 'S'.repeat(26), from: '2026-12-23T12:00:00Z', until: '2026-12-23T13:00:00Z' };
+    return reply(201, { ...session, mode: 'on', rpId: location.hostname });
+  }
+  if (path === '/api/answering/start' || path === '/api/answering/stop') return new Response(null, { status: 204 });
+  if (path === '/api/answers/ids') {
+    const answer = String(++takes.ids).padStart(26, '0');
+    return reply(201, { answer, day: '2026-12-23', builtFrom: 'b'.repeat(40), rpId: location.hostname });
+  }
+  if (path === '/api/answers/withdraw') return takes.held.delete(body.id) ? reply(200, { state: 'withdrawn' }) : reply(404);
+  if (path === '/api/answers') {
+    if (takes.refuse !== null) return reply(422, { error: takes.refuse });
+    takes.held.add(body.answer.id);
+    return reply(201, { id: body.answer.id, wait: site.state.answering.undoWait });
+  }
+  return null;
+};
+const network = async (url: string, init?: any) => {
   const path = String(url).split('?')[0]!;
   asked.push(path);
+  const method = String(init?.method ?? 'GET');
+  const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+  if (method !== 'GET') sent.push({ method, path, body });
+  const answered = takes.on && path !== '/api/answers/held' ? answerRoute(path, method, body) : null;
+  if (answered !== null) return answered;
   if (path === '/api/state') return reply(site.status, site.state);
   if (path === '/api/lock') return reply(site.lock.status, site.lock.body);
   // While the lock is up, the call that prepares its session is left unanswered.
@@ -194,11 +236,16 @@ beforeEach(() => {
   lock.session = null;
   lock.keyAt = null;
   asked = [];
+  sent = [];
+  takes = { on: false, refuse: null, ids: 0, held: new Set() };
   site = { state: stateOf(), status: 200, lock: { status: 403 }, seq: 1 };
   vi.stubGlobal('fetch', network);
   startPage();
 });
-afterEach(() => {
+afterEach(async () => {
+  // A session that a case signed with does not pass to the next.
+  ((await import(/* @vite-ignore */ VISIT_KEY_JS)) as any).resetVisitKey();
+  delete (navigator as any).credentials;
   for (const [t, type, fn] of added.splice(0)) t.removeEventListener(type, fn);
   for (const path of [LOCK_JS, FETCH_JS]) vi.doUnmock(path);
   vi.unstubAllGlobals();
@@ -233,6 +280,89 @@ const draftBox = () => app().querySelector<HTMLTextAreaElement>('textarea[data-d
 const type = async (text: string) => {
   draftBox().value = text;
   draftBox().dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+};
+
+// ------------------------------------------------------------------------------------------------ answering
+
+/** The made-up passkey in the phone's place, and the site taking answers. Before `open`. */
+async function signing() {
+  const passkey = fakeCredentials({ hostname: location.hostname, origin: location.origin, key: await madeUpKey() });
+  Object.defineProperty(navigator, 'credentials', { value: passkey, configurable: true });
+  takes.on = true;
+  return passkey;
+}
+/** The page has no layout here: every question and its answers are 100 px high, so the panel takes them as short. */
+const laidOut = () =>
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return { top: 0, left: 0, right: 0, bottom: 0, width: 0, x: 0, y: 0, height: this.classList.contains('decision-main') ? 100 : 0 } as DOMRect;
+  });
+/** Waits for the thing itself: signing and hashing are real, and take what they take. */
+const until = async (what: () => unknown, said: string) => {
+  const limit = performance.now() + 10_000;
+  while (!what()) {
+    if (performance.now() > limit) throw new Error('not seen: ' + said);
+    await vi.advanceTimersByTimeAsync(0);
+    await new Promise((r) => setImmediate(r));
+  }
+};
+
+/** On the page as the person sees it. */
+const seen = (node: Element | null | undefined) => !!node && node.isConnected && node.closest('[hidden], [inert]') === null;
+const allSeen = (selector: string, within: ParentNode = app()) => [...within.querySelectorAll<HTMLElement>(selector)].filter(seen);
+const textsOf = (selector: string, within: ParentNode = app()) => allSeen(selector, within).map((x) => x.textContent);
+/** Every control that signs, or leads to where one does: "Read and answer" goes to the run, "Read more" to the decision's page. */
+const SIGNS = '.plain-answers button, button.option, button.none-control, button.confirm, button.confirm-this, a.plain-read[href^="#/run/"]';
+const answerButtons = () => allSeen('.plain-answers button');
+const answerButton = (k: string) => allSeen(`.plain-answers button[data-key="${k}"]`)[0];
+/** The answers are drawn and can be tapped, and the 600 ms of the guard are over. */
+const tappable = async () => {
+  await until(() => answerButtons().length > 0 && answerButtons().every((b) => !b.hasAttribute('aria-disabled')), 'answers to tap');
+  await advance(600);
+};
+const press = async (el: Element | null | undefined) => {
+  expect(seen(el), 'something to press').toBe(true);
+  (el as HTMLElement).click();
+  await settle();
+};
+const posted = (path: string) => sent.filter((c) => c.path === path);
+/** The answers sent, each as its choice and its text. */
+const answered = () => posted('/api/answers').map((c) => [c.body.answer.choice, c.body.answer.text]);
+const undoIn = (selector: string) => allSeen(`${selector} button`).find((b) => b.textContent === 'Undo');
+/** What the page's own lines say of an item today, as one text; null with no line. */
+const todaysLine = async (id: string) =>
+  (((await import(/* @vite-ignore */ CONFIRM_JS)) as any).cardLineOf(id)?.line.textContent as string | undefined) ?? null;
+
+const itemOf = (id: string) => exampleDisplayV2.items.find((i) => i.id === id)!;
+/** The made-up item with some of its fields written anew. */
+const rewritten = (id: string, texts: Record<string, string>) => ({
+  ...itemOf(id),
+  fields: itemOf(id).fields.map((f) => (f.name in texts ? { ...f, text: texts[f.name]! } : f)),
+});
+/** A second light decision. */
+const SECOND = { ...rewritten('v2-tap', { question: 'Should the list be sorted by date?' }), id: 'v2-tap2', group: 'beta' };
+
+const press600 = async (el: Element | null | undefined) => {
+  await advance(600);
+  await press(el);
+};
+/** Opens More on the card or panel and presses one of its items. */
+const fromMenu = async (item: string) => {
+  await press(allSeen('button.menu-more')[0]);
+  await press600(allSeen('.menu ' + item)[0]);
+};
+/** A finger's swipe across the run card. */
+const swipe = async (from: number, to: number) => {
+  const card = app().querySelector('article.run-card')!;
+  const at = (type: string, x: number) =>
+    card.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'touch', pointerId: 1, clientX: x, clientY: 300 }));
+  const before = location.hash;
+  const done = moved();
+  at('pointerdown', from);
+  at('pointermove', to);
+  at('pointerup', to);
+  expect(location.hash, 'the swipe moves').not.toBe(before);
+  await done;
   await settle();
 };
 
@@ -452,16 +582,33 @@ describe('Home', () => {
     const line = app().querySelector('a.plain-attention')!;
     expect(line.textContent).toBe('2 not delivered');
     expect(line.getAttribute('href')).toBe('#/run/v2-tap');
-    expect(link('#/run'), 'the rest stays usable').not.toBeNull();
+    const usable = app().querySelector('.plain-panel article.run-card :is(.plain-answers button, a.plain-read[href^="#/run/"])');
+    expect(usable, 'the rest stays usable').not.toBeNull();
     await tap(line);
     expect(screen()).toBe('run');
   });
 
-  it('Start', async () => {
+  it.each([
+    ['its answers', true],
+    ['"Read and answer"', false],
+  ])('Start: the first waiting decision stands on the home with %s', async (_, short) => {
+    site.state = answering();
+    if (short) laidOut();
     await open();
-    expect(link('#/run')!.textContent).toBe('Start');
-    await tap(link('#/run'));
-    expect(screen()).toBe('run');
+    const card = app().querySelector('.plain-panel article.run-card')!;
+    expect(card.getAttribute('data-item')).toBe('v2-confirm');
+    expect(card.querySelector('.question')!.textContent).toBe('Which colour for the submit button?');
+    const buttons = card.querySelectorAll('.plain-answers button');
+    const read = card.querySelector('a.plain-read');
+    if (short) {
+      expect(buttons.length).toBeGreaterThan(0);
+      expect(read).toBeNull();
+    } else {
+      expect(buttons.length).toBe(0);
+      expect(read!.textContent).toBe('Read and answer');
+      await tap(read);
+      expect(screen()).toBe('run');
+    }
   });
   it.todo('Start');
 
@@ -538,7 +685,32 @@ describe('Home', () => {
     expect(app().querySelector('.session-head a.off-row')!.textContent).toContain('Face ID check off');
   });
 
-  it.todo('Held answer with Undo');
+  it('Held answer with Undo', async () => {
+    const passkey = await signing();
+    laidOut();
+    site.state = answering({}, { items: [itemOf('v2-tap'), SECOND] });
+    await open();
+    await tappable();
+    await press(answerButton('option-1'));
+    await until(() => undoIn('.plain-panel .answer-bar'), 'Undo on the panel');
+    expect(answered()).toEqual([['option', 'Yes, optional']]);
+    const id = posted('/api/answers')[0]!.body.answer.id;
+    expect(allSeen('.plain-panel .answer-bar')[0]!.textContent).toContain('Sending in');
+    expect(allSeen('.hold-strip'), 'one line, on the panel').toEqual([]);
+
+    await go('#/settings');
+    await until(() => undoIn('.hold-strip'), 'Undo in the strip');
+    await press600(undoIn('.hold-strip'));
+    await until(() => words().includes('Undone. Nothing was sent.'), 'undone');
+    expect(posted('/api/answers/withdraw').map((c) => c.body)).toEqual([{ id }]);
+
+    await go('#/');
+    await tappable();
+    await press(answerButton('proposed'));
+    await until(() => posted('/api/answers').length === 2, 'the answer given again');
+    expect(answered()[1]).toEqual(['proposed', 'No, email only.']);
+    expect(passkey.calls, 'one Face ID for the session').toHaveLength(1);
+  });
 });
 
 describe('Area', () => {
@@ -582,17 +754,348 @@ describe('Area', () => {
 });
 
 describe('Decisions', () => {
-  it.todo('List of all, by area, with tags');
-  it.todo('Run: one at a time, count left, Back and Next, swipe, end screen');
-  it.todo('Card: recommended first, other options, None of these');
-  it.todo("Choosing None of these opens the decision's chat");
-  it.todo('More about this: why, if otherwise, meanwhile, where it sits, what for, asked, settles, what waits on it');
-  it.todo('Not now, Undo of the last Not now, Bring back');
-  it.todo('Status lines, receipts (Sent, Picked up, Done), refused, already answered elsewhere');
-  it.todo('New version, Replaced');
-  it.todo('Where to answer when it cannot be done here');
-  it.todo('Undo-off warning, "Face ID check off"');
-  it.todo('Confirm screen, heavy card');
+  it('List of all, by area, with tags', async () => {
+    site.state = stateOf({ holds: ['v2-tap'] });
+    await open('#/list');
+    const areas = allSeen('.list-group').map((g) => [
+      g.querySelector('.capsule')!.textContent,
+      allSeen('a.list-row', g).map((r) => r.getAttribute('data-item')),
+    ]);
+    expect(areas).toEqual([
+      ['Alpha', ['v2-confirm', 'v2-tap']],
+      ['Beta', ['v2-session', 'v2-check']],
+      [exampleDisplayV2.vocab.looseGroup, ['v2-bare']],
+    ]);
+    const row = (id: string) => app().querySelector(`a.list-row[data-item="${id}"]`)!;
+    expect(textsOf('.held-tag', row('v2-tap'))).toEqual(['Not now']);
+    expect(textsOf('.new-version-tag', row('v2-session'))).toEqual(['New version']);
+    expect(allSeen('.held-tag, .new-version-tag')).toHaveLength(2);
+    await tap(row('v2-tap'));
+    expect(textsOf('.question')).toEqual([Q_TAP]);
+  });
+
+  it('Run: one at a time, count left, Back and Next, swipe, end screen', async () => {
+    await signing();
+    site.state = answering({ chat: true });
+    await open('#/run');
+    const standing = () => allSeen('article.run-card').map((c) => c.getAttribute('data-item'));
+    const count = () => textsOf('.run-count');
+    expect(standing()).toEqual(['v2-confirm']);
+    expect(count()).toEqual(['5 left']);
+    expect(textsOf('a.run-next')).toEqual(['Next']);
+    await tap(allSeen('a.run-next')[0]);
+    expect(standing()).toEqual(['v2-tap']);
+    expect(count(), 'a card passed over is still left').toEqual(['5 left']);
+    expect(textsOf('a.run-back')).toEqual(['Back']);
+    await tap(allSeen('a.run-back')[0]);
+    expect(standing()).toEqual(['v2-confirm']);
+    await swipe(600, 300);
+    expect(standing()).toEqual(['v2-tap']);
+    await swipe(300, 600);
+    expect(standing()).toEqual(['v2-confirm']);
+
+    // An answer takes its card off the count, and Undo gives it back.
+    await tap(allSeen('a.run-next')[0]);
+    await tappable();
+    // A finger's next touch, which ends the wait for the swipe's own click; without it that wait takes this tap.
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
+    await press(answerButton('proposed'));
+    await until(() => undoIn('.answer-bar'), 'the answer held');
+    expect(answered()).toEqual([['proposed', 'No, email only.']]);
+    expect(count()).toEqual(['4 left']);
+    await press600(undoIn('.answer-bar'));
+    await until(() => count()[0] === '5 left', 'the count given back');
+
+    // The end screen's cases: what was put off, and all done.
+    const every = ['v2-confirm', 'v2-tap', 'v2-session', 'v2-check', 'v2-bare'];
+    await go('#/run/%23end');
+    site.state = answering({ chat: true, holds: every });
+    await advance(60_000);
+    expect(standing()).toEqual([]);
+    expect(textsOf('.run-end-title')).toEqual(['5 not now']);
+    expect(textsOf('.run-end a.role-primary')).toEqual(['Go to the first']);
+    site.state = answering({ chat: true, liveAnswers: every.map((item) => ({ item, at: FRESH })) });
+    await advance(60_000);
+    expect(textsOf('.run-end-title')).toEqual(['All done']);
+    await tap(allSeen('.run-end a.role-primary')[0]);
+    expect(screen()).toBe('home');
+  });
+
+  it('Card: recommended first, other options, None of these', async () => {
+    await signing();
+    const long = 'Yes, as a field of its own with a line under it that says what it is used for. '.repeat(8).trim();
+    const item = {
+      ...rewritten('v2-tap', {}),
+      offersNone: true,
+      fields: itemOf('v2-tap').fields.flatMap((f) =>
+        f.name === 'option' ? [{ ...f, text: long }, { ...f, text: 'Ask at the end' }, { ...f, text: 'None of these' }] : [f],
+      ),
+    };
+    site.state = answering({ chat: true }, { vocab: { ...exampleDisplayV2.vocab, noneOption: 'None of these' }, items: [item] });
+    await open('#/run/v2-tap');
+    await tappable();
+    const drawnAs = () => answerButtons().map((b) => [b.querySelector('.option-text')!.textContent, b.querySelector('.pill')?.textContent ?? null]);
+    const wanted = [
+      ['No, email only.', 'Recommended'],
+      [long, null],
+      ['Ask at the end', null],
+      ['None of these', null],
+    ];
+    expect(drawnAs()).toEqual(wanted);
+    expect(answerButtons().at(-1)!.classList.contains('none-control')).toBe(true);
+    expect(textsOf('.options-title')).toEqual(['Other options']);
+    // Today's answers stay under the dressed ones, and are not seen.
+    expect(allSeen('button.option').every((b) => b.closest('.plain-answers') !== null)).toBe(true);
+    await go('#/item/v2-tap');
+    await tappable();
+    expect(drawnAs()).toEqual(wanted);
+  });
+
+  it("Choosing None of these opens the decision's chat", async () => {
+    const passkey = await signing();
+    const item = {
+      ...itemOf('v2-tap'),
+      offersNone: true,
+      fields: itemOf('v2-tap').fields.flatMap((f) => (f.name === 'option' ? [f, { ...f, text: 'None of these' }] : [f])),
+    };
+    site.state = answering({ chat: true }, { vocab: { ...exampleDisplayV2.vocab, noneOption: 'None of these' }, items: [item] });
+    await open('#/run/v2-tap');
+    await tappable();
+    await press(answerButtons().find((b) => b.classList.contains('none-control')));
+    await until(() => screen() === 'chat' && undoIn('.hold-strip'), "the chat, with Undo on it");
+    expect(location.hash).toBe('#/chat/v2-tap');
+    expect(textsOf('.question')).toEqual([Q_TAP]);
+    expect(passkey.calls).toHaveLength(1);
+    expect(posted('/api/answers').map((c) => [c.body.answer.choice, c.body.answer.text])).toEqual([['option', 'None of these']]);
+  });
+
+  it('More about this: why, if otherwise, meanwhile, where it sits, what for, asked, settles, what waits on it', async () => {
+    const full = rewritten('v2-tap', {
+      why: 'Fewer fields.',
+      otherwise: 'The form keeps both.',
+      meanwhile: 'The layout goes on.',
+      context: 'The first step of the form.',
+      purpose: 'To reach the sender.',
+      asked: 'Asked by the form lead',
+    });
+    const item = { ...full, waiting: 2, fields: [...full.fields, { name: 'settles', text: 'Which fields are asked.' }] };
+    site.state = answering({}, { items: [item] });
+    const rows = [
+      ['Why', 'Fewer fields.'],
+      ['If otherwise', 'The form keeps both.'],
+      ['Meanwhile', 'The layout goes on.'],
+      ['Where this sits', 'The first step of the form.'],
+      ['What it is for', 'To reach the sender.'],
+      ['Asked', 'Asked by the form lead'],
+      ['This settles', 'Which fields are asked.'],
+      ['What waits on it', '2 waiting'],
+    ];
+    const shown = () => allSeen('.more-row').map((r) => [...r.children].map((x) => x.textContent));
+    await signing();
+    await open('#/item/v2-tap');
+    for (const hash of ['#/item/v2-tap', '#/run/v2-tap']) {
+      await go(hash);
+      const toggle = () => allSeen('.more-toggle')[0]!;
+      expect(toggle().textContent, hash).toBe('More about this');
+      if (toggle().getAttribute('aria-expanded') !== 'true') await press(toggle());
+      expect(toggle().closest('.expanded'), hash).not.toBeNull();
+      expect(shown(), hash).toEqual(rows);
+    }
+    // On the panel what waits on it stands in the card, and the rest are its reasons.
+    await go('#/');
+    const toggle = allSeen('.plain-under .more-toggle')[0]!;
+    expect(toggle.textContent).toBe('Reasons');
+    if (toggle.getAttribute('aria-expanded') !== 'true') await press(toggle);
+    expect(toggle.closest('.expanded')).not.toBeNull();
+    expect(shown()).toEqual([rows.at(-1), ...rows.slice(0, -1)]);
+  });
+
+  it('Not now, Undo of the last Not now, Bring back', async () => {
+    takes.on = true;
+    site.state = answering({ chat: true });
+    const standing = () => allSeen('article.run-card').map((c) => c.getAttribute('data-item'));
+    const holds = () => site.state.holds;
+    await open();
+    expect(standing()).toEqual(['v2-confirm']);
+    // From the panel's menu.
+    await fromMenu('.later-hold');
+    expect(holds()).toEqual(['v2-confirm']);
+    expect(standing()).toEqual(['v2-tap']);
+    // From the card's menu: the run goes on, and the one put off says so and can be brought back.
+    await go('#/run/v2-tap');
+    await fromMenu('.later-hold');
+    expect(holds()).toEqual(['v2-confirm', 'v2-tap']);
+    expect(standing()).toEqual(['v2-session']);
+    await go('#/run/v2-tap');
+    expect(textsOf('article.run-card .held-tag')).toEqual(['Not now']);
+    await fromMenu('.later-lift');
+    expect(holds()).toEqual(['v2-confirm']);
+    expect(allSeen('article.run-card .held-tag')).toEqual([]);
+
+    // With answering off the card after it keeps an Undo of the last one, and a put off card its Bring back.
+    site.state = stateOf({ holds: [] });
+    await advance(60_000);
+    await fromMenu('.later-hold');
+    expect(standing()).toEqual(['v2-session']);
+    const line = () => allSeen('.held-line')[0]!;
+    expect(line().textContent).toContain(`Not now: "${Q_TAP}".`);
+    await press600(undoIn('.held-line'));
+    expect(holds()).toEqual([]);
+    expect(standing()).toEqual(['v2-tap']);
+    await fromMenu('.later-hold');
+    await go('#/run/v2-tap');
+    await press600(allSeen('.held-line button').find((b) => b.textContent === 'Bring back'));
+    expect(holds()).toEqual([]);
+    expect(allSeen('.held-line')).toEqual([]);
+  });
+
+  it('Status lines, receipts (Sent, Picked up, Done), refused, already answered elsewhere', async () => {
+    await signing();
+    laidOut();
+    const items = [itemOf('v2-tap'), SECOND];
+    site.state = answering({}, { items });
+    takes.refuse = 'barred';
+    await open();
+    await tappable();
+    await press(answerButton('proposed'));
+    await until(() => allSeen('.answer-bar .status-line').length === 1, 'the refusal');
+
+    /** The one line, in the panel and then on the card, against today's for the item and in words. */
+    const both = async (said: string) => {
+      for (const [hash, place] of [['#/', '.plain-panel .answer-bar'], ['#/run/v2-tap', '.run .answer-bar']] as const) {
+        await go(hash);
+        const line = await todaysLine('v2-tap');
+        expect(line, hash).toBe(said);
+        expect(textsOf(`${place} .status-line`), hash).toEqual([line]);
+      }
+    };
+    await both('Not delivered: the site refused it (this item does not take answers from here) Dismiss');
+    await press600(allSeen('.status-line button').find((b) => b.textContent === 'Dismiss'));
+    await until(() => allSeen('.status-line').length === 0, 'dismissed');
+
+    const given = (state: string | null) => ({
+      ...NOT_RECORDED,
+      receipt: state === null ? null : { state, commit: state === 'landed' ? 'c0ffee1' : null, reason: null, at: FRESH },
+    });
+    for (const [state, said] of [[null, 'Sent'], ['picked-up', 'Picked up'], ['landed', 'Done c0ffee1'], ['not-recorded', 'Not delivered Dismiss']] as const) {
+      site.state = answering({ yourAnswers: [given(state)] }, { items });
+      await go('#/');
+      await advance(60_000);
+      await both(said);
+    }
+
+    // Given elsewhere: the dashboard holds it, and its receipt stands under that line.
+    await go('#/');
+    site.state = answering({ liveAnswers: [{ item: 'v2-tap', at: FRESH }], yourAnswers: [given('picked-up')] }, { items });
+    await advance(60_000);
+    for (const hash of ['#/', '#/run/v2-tap']) {
+      await go(hash);
+      const lines = textsOf('.answer-bar .status-line, .answer-bar .row-b p');
+      expect(lines[0], hash).toContain('This dashboard holds your answer to this item, given at ');
+      expect(lines, hash).toContain('Picked up');
+      expect(allSeen('.plain-answers button:not([aria-disabled])'), hash).toEqual([]);
+    }
+  });
+
+  it('New version, Replaced', async () => {
+    site.state = answering({ chat: true });
+    await open('#/group/beta');
+    expect(textsOf('[data-item="v2-session"] .new-version-tag')).toEqual(['New version']);
+    for (const hash of ['#/item/v2-session', '#/run/v2-session']) {
+      await go(hash);
+      expect(textsOf('.sheet-head .new-version-tag'), hash).toEqual(['New version']);
+    }
+    await go('#/group/beta');
+    const replaced = app().querySelector('[data-reworked="v2-old"]')!;
+    expect(textsOf('.reworked-tag', replaced)).toEqual(['Replaced']);
+    // It stands right under what replaced it, and opens as today: the earlier question's own chat.
+    expect(replaced.previousElementSibling!.getAttribute('data-item')).toBe('v2-session');
+    await tap(replaced);
+    expect(textsOf('.question')).toEqual([Q_OLD]);
+  });
+
+  it('Where to answer when it cannot be done here', async () => {
+    takes.on = true;
+    site.state = answering({ answering: null }, { items: [itemOf('v2-tap')] });
+    await open();
+    const place = exampleDisplayV2.vocab.answerPlace;
+    const cases = [
+      ['answering off', { answering: null }, 'v2-tap'],
+      ['not this phone', { me: { label: 'Other', owner: false } }, 'v2-tap'],
+      ['only at the Mac', {}, 'v2-session'],
+    ] as const;
+    for (const [name, over, id] of cases) {
+      const item = itemOf(id);
+      const question = item.fields[0]!.text;
+      await go('#/');
+      site.state = answering(over, { items: [item] });
+      await advance(60_000);
+      // The panel first says that the one before has gone, and goes on by its "Next".
+      if (words().includes('That one is no longer waiting.')) await press600(allSeen('.plain-next')[0]);
+      for (const hash of ['#/', `#/run/${id}`, `#/item/${id}`]) {
+        await go(hash);
+        expect(textsOf('.question'), `${name} ${hash}`).toEqual([question]);
+        expect(textsOf('.options .option-text'), `${name} ${hash}`).toContain(item.fields[1]!.text);
+        expect(allSeen(SIGNS), `${name} ${hash}`).toEqual([]);
+      }
+      // Today's words for the place: the panel has them, and the end of a run where nothing can be answered at all. The
+      // card and the sheet have no line of their own for it, as today's have none.
+      await go('#/');
+      expect(textsOf('.plain-panel .screen-line'), name).toEqual([`Answer in ${place}`]);
+      await go('#/run/%23end');
+      if (id === 'v2-tap') expect(textsOf('.run-end p'), name).toEqual([`1 still waits for your answer. You answer in ${place}.`]);
+      else {
+        await go(`#/confirm/${id}/proposed`);
+        expect(textsOf('.screen-line'), name).toEqual([`Answer in ${place}`]);
+        expect(allSeen(SIGNS), name).toEqual([]);
+      }
+    }
+    expect(sent.filter((c) => c.path.startsWith('/api/answer'))).toEqual([]);
+  });
+
+  it('Undo-off warning, "Face ID check off"', async () => {
+    const passkey = await signing();
+    const off = 'Undo is off: this answer is sent at once. Once sent, it cannot be undone.';
+    site.state = answering({ answering: { ...ANSWERING_ON, undoWait: 0 } }, { items: [itemOf('v2-tap')] });
+    await open('#/run/v2-tap');
+    await tappable();
+    expect(textsOf('.answer-caption')).toEqual([off]);
+    await press(answerButton('option-1'));
+    expect(textsOf('.plain-marked .plain-again')).toEqual(['Tap again to send']);
+    expect([passkey.calls.length, posted('/api/answers').length], 'the first tap signs nothing').toEqual([0, 0]);
+    await advance(500);
+    await press(answerButton('option-1'));
+    // A tap that sends locks the answers at once, before anything is signed.
+    expect(allSeen('.plain-answers button[aria-disabled], .plain-answers button.selected'), 'too soon').toEqual([]);
+    expect([passkey.calls.length, posted('/api/answers').length], 'too soon').toEqual([0, 0]);
+    await press600(answerButton('option-1'));
+    await until(() => posted('/api/answers').length > 0, 'the answer sent');
+    await settle();
+    expect([passkey.calls.length, posted('/api/answers').length]).toEqual([1, 1]);
+    expect(answered()).toEqual([['option', 'Yes, optional']]);
+
+    await go('#/');
+    site.state = answering({ answering: { ...ANSWERING_ON, mode: 'off' } }, { items: [SECOND] });
+    await advance(60_000);
+    expect(textsOf('.session-head')).toEqual([expect.stringContaining('Face ID check off')]);
+  });
+
+  it('Confirm screen, heavy card', async () => {
+    const passkey = await signing();
+    site.state = answering({ heavy: HEAVY });
+    await open('#/run/v2-confirm');
+    await tappable();
+    await press(answerButton('proposed'));
+    await until(() => screen() === 'confirm', 'the confirm screen');
+    expect(location.hash).toBe('#/confirm/v2-confirm/proposed');
+    expect(textsOf('.question')).toEqual([itemOf('v2-confirm').fields[0]!.text]);
+    expect(textsOf('button.confirm-this')).toEqual(['Confirm this answer']);
+    expect([passkey.calls.length, posted('/api/answers').length]).toEqual([0, 0]);
+
+    await go('#/');
+    await tap(allSeen('a[href="#/heavy/g1"]')[0]);
+    expect(textsOf('button')).toContain('Approve with Face ID');
+  });
 });
 
 describe('Decided', () => {

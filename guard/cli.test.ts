@@ -252,16 +252,35 @@ describe('guard restore', () => {
     expect(out).toEqual(['restored: main is back at the signed head', 'the rules in .git/info/attributes were moved aside']);
   });
 
-  test('a file that is not what was signed: one line with its name, exit 1, and no notice for the guard', async () => {
+  test('a file that is not what was signed is put right, and told on a line of its own', async () => {
     const w = world();
     copyFileSync(w.ledger, join(w.outbox, 'ledger.jsonl'));
     // The same size, and hidden from git status by a planted attributes file.
     writeFileSync(join(w.s, '.gitattributes'), 'a.txt working-tree-encoding=IBM037\n');
     writeFileSync(join(w.s, 'a.txt'), Buffer.from([0xa9, 0x85, 0x99, 0x96]));
     const out: string[] = [];
-    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(1);
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, now: onThatDay, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(0);
+    expect(out).toEqual(['restored: main is back at the signed head', `a.txt was not what was signed; it was moved into .git/guard-restored-${onThatDay()}/checkout`]);
+    expect(readdirSync(w.inbox)).toEqual([`restore-${onThatDay()}.notice`]);
+  });
+
+  test('a file that git cannot write as it was signed: one line with its name and where the old one is, exit 1, and no notice for the guard', async () => {
+    const w = world();
+    // git writes the hash of such a file into it, each time it writes it.
+    writeFileSync(join(w.s, '.gitattributes'), 'a.txt ident\n');
+    writeFileSync(join(w.s, 'a.txt'), '$Id$\n');
+    git(w.s, 'add', '.gitattributes', 'a.txt');
+    git(w.s, 'commit', '-q', '-m', 'one');
+    const c1 = git(w.s, 'rev-parse', 'HEAD');
+    git(w.s, 'reset', '-q', '--hard', w.c0);
+    appendLine(w.ledger, w.k1.privateKey, { seq: 1, prev: headOf(lines(w.ledger, pinned(w))), project: 'acme-shop', kind: 'landing', old: w.c0, new: c1, ids: [], time: 1001 });
+    copyFileSync(w.ledger, join(w.outbox, 'ledger.jsonl'));
+    const out: string[] = [];
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, now: onThatDay, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(1);
     expect(out).toHaveLength(1);
+    expect(out[0]!.split('\n')).toHaveLength(1);
     expect(out[0]).toMatch(/^refused: main is at the head, but a\.txt in the checkout is not what was signed; /);
+    expect(out[0]).toContain(`; a.txt was not what was signed; it was moved into .git/guard-restored-${onThatDay()}/checkout`);
     expect(readdirSync(w.inbox)).toEqual([]);
   });
 

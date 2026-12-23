@@ -1,12 +1,13 @@
 // Holds what stands in the checkout against the signed head, file by file. That the head is whole says nothing about
 // what git wrote: it may have taken another copy of an object, or gone by the index and left a file as it was. So the
-// files are read here, and the times and sizes in the index are not believed.
+// files are read here, and the times and sizes in the index are not believed. What is wrong is put right once.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readlinkSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readlinkSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { type Checked, type HeadFile, isAttributes, MAX_OBJECT, readFiles, shown } from './head-objects.ts';
+import { exists, LinkInTheWay, ownFolder } from './second-main.ts';
 
 /**
  * One git command with its output as bytes, by the attributes of the signed head and no others. With `objects` it finds
@@ -237,20 +238,18 @@ function stillThere(repo: string, files: HeadFile[], gone: Buffer[], real: (path
 
 const MOST_NAMED = 50;
 
-const named = (paths: Buffer[]): string =>
+export const named = (paths: Buffer[]): string =>
   [...paths.slice(0, MOST_NAMED).map(shown), ...(paths.length > MOST_NAMED ? [`and ${paths.length - MOST_NAMED} more`] : [])].join(', ');
 
-/**
- * What keeps the checkout from being what the head lists, or null: the files of `gone` that are still there and those
- * that are not what was signed, or else the first that was not checked. All are named, since git status may show none
- * of the wrong ones, and `gone` is known only to the run that moves the checkout: afterwards such a file is an
- * untracked one like any other, and those are not looked at. `objects` are the head's as they were checked.
- */
-export function checkoutFault(git: AskGit, repo: string, files: HeadFile[], gone: Buffer[], objects: Map<string, Checked>): string | null {
+/** `wrong` is not what was signed, `left` was to go and still stands. */
+type Look = { wrong: Buffer[]; left: Buffer[]; unchecked: { file: HeadFile; why: Unchecked }[] };
+
+/** Every file of the head held against what stands in the checkout. */
+function look(git: AskGit, repo: string, files: HeadFile[], gone: Buffer[], objects: Map<string, Checked>): Look {
   const attributes = attributesOf(git, files, objects);
   const real = onRealFolders(repo);
   const differing: Differing[] = [];
-  const unchecked: { file: HeadFile; why: Unchecked }[] = [];
+  const unchecked: Look['unchecked'] = [];
   const suspect: HeadFile[] = [];
   for (const file of files) {
     const { filter, crlf } = attributes.get(file) ?? { filter: false, crlf: null };
@@ -262,13 +261,16 @@ export function checkoutFault(git: AskGit, repo: string, files: HeadFile[], gone
     }
   }
   const right = differing.length === 0 ? new Set<HeadFile>() : rightWithCrlf(git, differing);
+  return { wrong: suspect.filter((f) => !right.has(f)).map((f) => f.path), left: stillThere(repo, files, gone, real), unchecked };
+}
+
+/** A look in words, or null when there is nothing to say. */
+function inWords({ wrong, left, unchecked }: Look): string | null {
   const faults: string[] = [];
-  const left = stillThere(repo, files, gone, real);
   if (left.length > 0) {
     const [are, them] = left.length === 1 ? ['is still in the checkout and was', 'it'] : ['are still in the checkout and were', 'them'];
     faults.push(`${named(left)} ${are} to go; move ${them} out of the checkout${left.length > MOST_NAMED ? ', and look for the others with git status' : ''}`);
   }
-  const wrong = suspect.filter((f) => !right.has(f)).map((f) => f.path);
   if (wrong.length > 0) {
     const [are, those, them, their] = wrong.length === 1 ? ['is', 'that file', 'it', 'its path'] : ['are', 'those files', 'them', 'their paths'];
     // By the head's attributes, or those of a file that somebody has put into the checkout would have their say again;
@@ -280,4 +282,108 @@ export function checkoutFault(git: AskGit, repo: string, files: HeadFile[], gone
   const [first, ...others] = unchecked;
   if (first === undefined) return null;
   return `${shown(first.file.path)} was not checked: ${first.why}${others.length === 0 ? '' : `; and ${others.length} more`}`;
+}
+
+/**
+ * What keeps the checkout from being what the head lists, or null: the files of `gone` that are still there and those
+ * that are not what was signed, or else the first that was not checked. All are named, since git status may show none
+ * of the wrong ones, and `gone` is known only to the run that moves the checkout: afterwards such a file is an
+ * untracked one like any other, and those are not looked at. `objects` are the head's as they were checked.
+ */
+export function checkoutFault(git: AskGit, repo: string, files: HeadFile[], gone: Buffer[], objects: Map<string, Checked>): string | null {
+  return inWords(look(git, repo, files, gone, objects));
+}
+
+/** The folders on the way to `path`, the outer ones first. */
+function foldersOf(path: Buffer): Buffer[] {
+  const found: Buffer[] = [];
+  for (let end = path.indexOf(SLASH); end >= 0; end = path.indexOf(SLASH, end + 1)) found.push(path.subarray(0, end));
+  return found;
+}
+
+/** Throws unless every folder on the way to `path` in the checkout is there and no link, as it is at this moment. */
+function onlyFolders(repo: string, path: Buffer): void {
+  for (const folder of foldersOf(path)) {
+    const st = lstatSync(under(repo, folder));
+    if (st.isSymbolicLink()) throw new LinkInTheWay(shown(folder), 'is a link');
+    if (!st.isDirectory()) throw new Error(`${shown(folder)} is not a folder`);
+  }
+}
+
+/**
+ * Moves what stands at `path` in the checkout to the same path under `aside`, and never over anything. The folder that
+ * holds `aside` is made as well. Every folder on both sides is looked at anew, since somebody may have put a link there.
+ */
+export function moveAside(repo: string, path: Buffer, aside: string): void {
+  const into = relative(repo, aside);
+  for (const folder of [Buffer.from(dirname(into)), Buffer.from(into), ...foldersOf(path).map((f) => under(into, f))]) ownFolder(under(repo, folder), shown(folder));
+  const to = under(aside, path);
+  // A rename would take the place of a file that is there, or of an empty folder.
+  if (exists(to)) throw new Error('something of that name is there');
+  onlyFolders(repo, path);
+  renameSync(under(repo, path), to);
+}
+
+const MOST_SAID = 400;
+
+/** Why git failed, in its own words and fit to be shown, or null when it said nothing. */
+function reasonOf(error: unknown): string | null {
+  const { stderr } = error as { stderr?: unknown };
+  const lines = Buffer.isBuffer(stderr) ? stderr.toString('utf8').split('\n') : [];
+  // What comes after the reason is advice; what comes before it can be a warning.
+  const line = lines.find((l) => /^(fatal|error):/.test(l)) ?? lines.findLast((l) => l.trim() !== '');
+  if (line === undefined) return null;
+  const text = shown(Buffer.from(line));
+  if (text.length <= MOST_SAID) return text;
+  // A long path stands in the middle, and what is wrong with it at the end.
+  const cut = ' ... ';
+  const rest = MOST_SAID - cut.length;
+  return text.slice(0, Math.ceil(rest / 2)) + cut + text.slice(-Math.floor(rest / 2));
+}
+
+/**
+ * Has git write each file anew that is not what was signed, once, and says what `checkoutFault` says after that. What
+ * stood there is moved under `aside`, since it may be somebody's work; `told` gets the paths of what was moved, before
+ * anything else can fail. What cannot be moved stays, and the look afterwards names it, with git's reason if it had one.
+ * A link that comes in the way while files are moved ends it there, and is a fault whatever the look finds: something may
+ * have gone behind it already, and git would write there.
+ */
+export function putRight(git: AskGit, repo: string, files: HeadFile[], gone: Buffer[], objects: Map<string, Checked>, aside: string, told: (moved: Buffer[]) => void): string | null {
+  const first = look(git, repo, files, gone, objects);
+  if (first.wrong.length === 0) return inWords(first);
+  const moved: Buffer[] = [];
+  const free: Buffer[] = [];
+  let link: string | null = null;
+  // What lies behind a link from the start is not the checkout's.
+  for (const path of first.wrong.filter(onRealFolders(repo))) {
+    try {
+      onlyFolders(repo, path);
+      if (exists(under(repo, path))) {
+        moveAside(repo, path, aside);
+        moved.push(path);
+      }
+      free.push(path);
+    } catch (e) {
+      // For any other reason only this one stays where it is.
+      if (!(e instanceof LinkInTheWay)) continue;
+      link = e.folder;
+      break;
+    }
+  }
+  if (moved.length > 0) told(moved);
+  let said: string | null = null;
+  if (free.length > 0 && link === null) {
+    try {
+      // Without -f, so that git writes over nothing that has come there since.
+      git(['checkout-index', '-u', '-z', '--stdin'], Buffer.concat(free.flatMap((path) => [path, Buffer.of(NUL)])));
+    } catch (e) {
+      said = reasonOf(e);
+    }
+  }
+  const second = look(git, repo, files, gone, objects);
+  const fault = inWords(second);
+  if (link !== null) {
+    return `${fault === null ? '' : `${fault}; `}${link} is a link: stop the sessions that work in this project, see what lies behind it, and run restore again`;
+  }
+  return second.wrong.length > 0 && said !== null ? `${fault}; git said: ${said}` : fault;
 }

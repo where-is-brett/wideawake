@@ -44,12 +44,22 @@ export function commitOfMain(git: (args: string[]) => string): string {
 // The core knows no adapter, so the flags and the environment below are its own; an adapter's git should use the same.
 const GIT_FLAGS = ['--no-replace-objects', '--no-lazy-fetch', '--no-pager', '-c', 'log.showSignature=false', '-c', 'core.fsmonitor=false'];
 
+// The one rule for the folder main is read in: a full path whose .git is a real folder, since a link or a gitfile could
+// point git anywhere. Gives that .git, or null.
+export function gitFolder(repo: string): string | null {
+  if (!isAbsolute(repo)) return null;
+  const gitDir = join(resolve(repo), '.git');
+  try {
+    return lstatSync(gitDir).isDirectory() ? gitDir : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function mainCommit(repo: string): Promise<string> {
   try {
-    // A real folder only: a link or a gitfile could point git anywhere.
-    if (!isAbsolute(repo)) throw new Error('not absolute');
-    const gitDir = join(resolve(repo), '.git');
-    if (!lstatSync(gitDir).isDirectory()) throw new Error('not a folder');
+    const gitDir = gitFolder(repo);
+    if (gitDir === null) throw new Error('no git folder');
     // Nothing is inherited, and GIT_DIR names the repository.
     const env = {
       PATH: '/usr/bin:/bin',

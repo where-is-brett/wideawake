@@ -659,14 +659,50 @@ describe('the plain home as a screen that stays', () => {
     expect(link(node, '#/plan')!.getAttribute('aria-label')).toBe(`${TITLE}. 3 of 5 pieces built. 1 waits for you. ${OPENS}`);
   });
 
-  it('draws again in the same root, in one step, and puts the focus back without scrolling', async () => {
+  /** What stands in `root` after each call that puts in or takes out its children. A call inside another counts once. */
+  const watched = (root: Element) => {
+    const stood: ChildNode[][] = [];
+    let depth = 0;
+    const wrap = (target: any, names: string[]) => {
+      for (const name of names) {
+        const real = target[name].bind(target);
+        vi.spyOn(target, name as never).mockImplementation(((...args: unknown[]) => {
+          depth++;
+          try {
+            return real(...args);
+          } finally {
+            if (--depth === 0) stood.push([...root.childNodes]);
+          }
+        }) as never);
+      }
+    };
+    wrap(root, ['replaceChildren', 'append', 'prepend', 'appendChild', 'insertBefore', 'removeChild', 'replaceChild']);
+    for (const child of root.children) wrap(child, ['remove', 'before', 'after', 'replaceWith']);
+    return stood;
+  };
+
+  it('draws again in the same root, the panel never out of the page and the rest never half drawn, and puts the focus back without scrolling', async () => {
     const { node, update } = await mount(stateOf());
     link(node, '#/group/alpha')!.focus();
-    const replace = vi.spyOn(node, 'replaceChildren');
+    const panel = node.querySelector(':scope > .plain-panel')!;
+    const before = [...node.childNodes].filter((n) => n !== panel);
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((found) => records.push(...found));
+    observer.observe(node, { childList: true });
+    const stood = watched(node);
     const focus = vi.spyOn(HTMLElement.prototype, 'focus');
     update(withPlan(planOfCount(4, 5)), ctxOf({ now: new Date('2026-12-24T02:00:00.000Z') }));
+    records.push(...observer.takeRecords());
+    observer.disconnect();
     expect(document.querySelector('#app > .plain-home')).toBe(node);
-    expect(replace).toHaveBeenCalledTimes(1);
+    expect(node.querySelector(':scope > .plain-panel')).toBe(panel);
+    expect(records.length, 'the observer saw the draw').toBeGreaterThan(0);
+    expect(records.flatMap((r) => [...r.removedNodes]).includes(panel), 'the panel was taken out').toBe(false);
+    const after = [...node.childNodes].filter((n) => n !== panel);
+    expect(after.some((n) => before.includes(n)), 'the rest is drawn anew').toBe(false);
+    expect(stood.length, 'the calls were seen').toBeGreaterThan(0);
+    const whole = (now: ChildNode[], rest: ChildNode[]) => rest.every((n) => now.includes(n));
+    expect(stood.filter((now) => !whole(now, before) && !whole(now, after)).length, 'moments half drawn').toBe(0);
     expect(link(node, '#/plan')!.textContent).toContain('4 of 5 done');
     expect(node.querySelector('h1')!.textContent).toBe('Thu 24 Dec 2026');
     expect(document.activeElement).toBe(link(node, '#/group/alpha'));

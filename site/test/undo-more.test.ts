@@ -187,15 +187,19 @@ describe('the count under the strip', () => {
   });
 });
 
+/** The rows of the new home's panel while it stands on B. */
+const panelRows = () => app().querySelector('.plain-panel article[data-item="v2-confirm"] .answer-rows')!;
+
+// `panel`: on `#/` the new home stands on B and has its Undo there, so the strip leaves B out.
 describe.each([
-  ['today\'s page', async (): Promise<Look> => null],
-  ['a look (row 11)', lookScreens],
-])('two answers and more, on %s', (_name, look) => {
+  ['today\'s page', async (): Promise<Look> => null, false],
+  ['a look (row 11)', lookScreens, true],
+] as const)('two answers and more, on %s', (_name, look, panel) => {
   it('row 2: two held: the newest one\'s Undo, and one line to Your answers', async () => {
     await start(await look());
     await answerAll([A, B]);
-    expect(shown()).toEqual([{ line: sending(B), more: ONE }]);
-    expect(undoIn(strips()[0]!)).toBeDefined();
+    expect(shown()).toEqual([{ line: panel ? null : sending(B), more: ONE }]);
+    expect(undoIn(panel ? panelRows() : strips()[0]!)).toBeDefined();
     expect(links()).toHaveLength(1);
     expect(links()[0]!.tagName).toBe('A');
     expect(links()[0]!.getAttribute('href')).toBe('#/answers');
@@ -206,10 +210,12 @@ describe.each([
   it('row 3: three held say 2 more; each wait that ends takes one off, and at none the line is gone', async () => {
     await start(await look());
     await answerAll([A, B, C], 10_000);
-    expect(shown()).toEqual([{ line: sending(C), more: TWO }]);
+    expect(shown()).toEqual([{ line: sending(C), more: panel ? ONE : TWO }]);
+    if (panel) expect(undoIn(panelRows())).toBeDefined();
     const strip = strips()[0]!;
     await advance(40_000);
-    expect(shown()).toEqual([{ line: sending(C), more: ONE }]);
+    expect(shown()).toEqual([{ line: sending(C), more: panel ? null : ONE }]);
+    if (panel) expect(undoIn(panelRows())).toBeDefined();
     await advance(10_000);
     expect(shown()).toEqual([{ line: sending(C), more: null }]);
     expect(links()).toEqual([]);
@@ -240,7 +246,8 @@ describe.each([
   it("three held: the card's own Undo is not counted, on the oldest one's card or on the newest one's", async () => {
     await start(await look());
     await answerAll([A, C, B], 5_000);
-    expect(shown()).toEqual([{ line: sending(B), more: TWO }]);
+    expect(shown()).toEqual([{ line: panel ? null : sending(B), more: TWO }]);
+    if (panel) expect(undoIn(panelRows())).toBeDefined();
     await go('#/run/v2-tap');
     expect(app().querySelector('.answer-rows .held-line button.held-undo')).not.toBeNull();
     expect(shown()).toEqual([{ line: sending(B), more: ONE }]);
@@ -248,6 +255,14 @@ describe.each([
     expect(app().querySelector('.answer-rows .held-line button.held-undo')).not.toBeNull();
     expect(shown()).toEqual([{ line: null, more: TWO }]);
   });
+});
+
+it("row 11: two held, and the new home's panel on one not answered: the newest one's Undo in the strip, and one line", async () => {
+  await start(await lookScreens());
+  await answerAll([A, C]);
+  expect(undoIn(panelRows())).toBeUndefined();
+  expect(shown()).toEqual([{ line: sending(C), more: ONE }]);
+  expect(undoIn(strips()[0]!)).toBeDefined();
 });
 
 describe('what counts', () => {

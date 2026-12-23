@@ -82,9 +82,20 @@ function ptr(type: string, el: EventTarget, x: number, y: number, id: number, ki
 }
 /** The click the browser sends after a pointerup, on the element at the release point. Returns whether it was left alone. */
 function click(el: Element) {
-  const e = new MouseEvent('click', { bubbles: true, cancelable: true });
+  const e = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
   el.dispatchEvent(e);
   return !e.defaultPrevented;
+}
+/** A click no pointer made, as some screen readers give it: it counts no presses. Returns whether it was left alone. */
+function bareClick(el: Element) {
+  const e = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 });
+  el.dispatchEvent(e);
+  return !e.defaultPrevented;
+}
+/** Enter on a button: the key, then the click the browser makes of it. Returns whether the click was left alone. */
+function enter(el: Element) {
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  return bareClick(el);
 }
 /** A new tap of his own: its press and release on the element, then its click. Returns whether the click was left alone. */
 function tap(el: Element, x = MID, y = TOP) {
@@ -919,6 +930,110 @@ describe('a swipe on a run card, with the real hold', () => {
         await advance(0);
         expect(left, 'the late click is swallowed').toBe(false);
         expect(states(), 'nothing is undone').toEqual(['atSite']);
+      });
+
+      it("(S31) Enter after an owned swipe reaches its target; the gesture's own click, coming after it, is still swallowed", async () => {
+        const c = await page('#/run/' + ITEM, { m });
+        await drag(c, SHORT(-1));
+        expect(captures, 'the swipe owned the gesture').toEqual([1]);
+        await advance(100);
+        expect(enter(optionOf('option-1')), 'the click of Enter is left alone').toBe(true);
+        await advance(0);
+        expect(optionOf('option-1').getAttribute('aria-pressed'), 'Enter selects the option').toBe('true');
+        // Past the guard the selection starts, so that only the swallower can stop the late click.
+        await advance(GUARD);
+        expect(click(confirm()!), "the gesture's own click is swallowed").toBe(false);
+        await advance(0);
+        expect(signs()).toEqual([]);
+        expect(states()).toEqual([]);
+      });
+
+      it('(S32) a click without a press, as some screen readers give it, reaches its target after a swipe that left no click', async () => {
+        const c = await page('#/run/' + ITEM, { m });
+        await drag(c, { ...LONG(-1), up: false });
+        expect(captures, 'the swipe owned the gesture').toEqual([1]);
+        ptr('pointercancel', c, MID - 150, TOP, 1, 'touch');
+        await advance(100);
+        expect(bareClick(confirm()!), 'the click is left alone').toBe(true);
+        await advance(0);
+        expect(signs(), 'it records once').toEqual(['sign:h11-proposed']);
+        expect(states()).toEqual(['atSite']);
+      });
+
+      it("(S33) two owned swipes with an Enter between them: Enter lands, each gesture's own click is swallowed, and what comes after them lands", async () => {
+        const c = await page('#/run/' + ITEM, { m });
+        const hash = location.hash;
+        const slow = (id: number): Drag => ({ from: [MID, TOP], by: [-30, 0], steps: 2, dt: 150, id });
+        await drag(c, slow(1));
+        await advance(50);
+        expect(enter(optionOf('option-1')), 'the Enter between them is left alone').toBe(true);
+        await advance(0);
+        expect(optionOf('option-1').getAttribute('aria-pressed'), 'it selects the option').toBe('true');
+        await advance(GUARD);
+        await drag(c, slow(2));
+        expect(captures, 'both swipes owned their gestures').toEqual([1, 2]);
+        stays(hash);
+        await advance(10);
+        expect(click(confirm()!), "the first swipe's click, arriving late, is swallowed").toBe(false);
+        expect(click(confirm()!), "the second swipe's click is swallowed").toBe(false);
+        await advance(0);
+        expect(signs()).toEqual([]);
+        expect(states()).toEqual([]);
+        expect(tap(confirm()!), 'a new tap is left alone').toBe(true);
+        await advance(0);
+        expect(signs(), 'it records once').toEqual(['sign:h11-option-1']);
+        expect(states()).toEqual(['atSite']);
+      });
+
+      it('(S34) two owned swipes with an Enter between them, and no click of either: a tap on the target lands at once', async () => {
+        const c = await page('#/run/' + ITEM, { m });
+        const slow = (id: number): Drag => ({ from: [MID, TOP], by: [-30, 0], steps: 2, dt: 150, id });
+        await drag(c, slow(1));
+        await advance(50);
+        expect(enter(optionOf('option-1')), 'the Enter between them is left alone').toBe(true);
+        await advance(GUARD);
+        await drag(c, slow(2));
+        expect(captures, 'both swipes owned their gestures').toEqual([1, 2]);
+        await advance(10);
+        expect(tap(confirm()!), 'the tap is left alone').toBe(true);
+        await advance(0);
+        expect(signs(), 'it records once').toEqual(['sign:h11-option-1']);
+      });
+
+      it("(S35) two Enters after an owned swipe both land, and the gesture's own click is swallowed though it counts as a second press", async () => {
+        const c = await page('#/run/' + ITEM, { m });
+        await drag(c, SHORT(-1));
+        expect(captures, 'the swipe owned the gesture').toEqual([1]);
+        await advance(100);
+        expect(enter(optionOf('option-1')), 'the first Enter is left alone').toBe(true);
+        await advance(GUARD);
+        expect(enter(optionOf('proposed')), 'the second Enter is left alone').toBe(true);
+        await advance(0);
+        expect(optionOf('proposed').getAttribute('aria-pressed'), 'it selects its option').toBe('true');
+        await advance(GUARD);
+        const late = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 });
+        confirm()!.dispatchEvent(late);
+        expect(late.defaultPrevented, "the gesture's own click is swallowed").toBe(true);
+        await advance(0);
+        expect(signs()).toEqual([]);
+        expect(states()).toEqual([]);
+      });
+
+      it('(S36) an Enter while two swipes wait for their clicks: it lands, both clicks are swallowed, and the third is left alone', async () => {
+        const c = await page('#/run/' + ITEM, { m });
+        const slow = (id: number): Drag => ({ from: [MID, TOP], by: [-30, 0], steps: 2, dt: 150, id });
+        await drag(c, slow(1));
+        await drag(c, slow(2));
+        expect(captures, 'both swipes owned their gestures').toEqual([1, 2]);
+        expect(enter(optionOf('option-1')), 'the Enter is left alone').toBe(true);
+        await advance(GUARD);
+        expect(click(confirm()!), "the first swipe's click is swallowed").toBe(false);
+        expect(click(confirm()!), "the second swipe's click is swallowed").toBe(false);
+        await advance(0);
+        expect(signs()).toEqual([]);
+        expect(click(confirm()!), 'the third click is left alone').toBe(true);
+        await advance(0);
+        expect(signs(), 'it records once').toEqual(['sign:h11-option-1']);
       });
     });
   }

@@ -1011,3 +1011,50 @@ a.role-row:active { background: var(--track); }
 .plain-choice > .role-text { padding: 11px 16px; min-height: 44px; color: var(--text); font-weight: 400; }
 /* The line for a failure stays in the page while empty, so that it is spoken; the list's gap before it is taken back. */
 .plain-said:empty { margin-top: -18px; }
+/* The answers that sign and send at one tap, in the place of today's. */
+.plain-hidden[hidden] { display: none; }
+.plain-answers { display: flex; flex-direction: column; gap: 8px; }
+.plain-answers:has(.selected) .option.recommended:not(.selected) { box-shadow: none; }
+.plain-answers button:has(> .plain-again) { position: relative; flex-wrap: wrap; }
+.plain-answers button:has(> .plain-again) > .option-text { flex: 1 1 0; min-width: 0; }
+.plain-again { flex-basis: 100%; visibility: hidden; font-size: 13px; font-weight: 600; }
+.plain-marked > .plain-again { visibility: visible; }
+.plain-marked::after { content: ""; position: absolute; inset: 4px; border: 2px dashed var(--text); border-radius: inherit; pointer-events: none; }
+.plain-marked[data-none] { border-radius: 16px; }
+.plain-answers button[aria-disabled="true"]:active { transform: none; opacity: 1; cursor: default; }
+.plain-answers-bar:has(> .answer-rows > .row-b:empty):not(:has(> :not(.answer-rows))) { display: none; }
+.plain-next { order: 1; }
+/* Where the bar of a card or a sheet goes with the page, it stays in sight while it holds an Undo or the way to one (the strip's only link, the line of the others), or its own answer can still go out. */
+@media (max-height: 500px), (min-width: 1024px) {
+  .plain-card-bar.answer-bar:has(.held-undo), .plain-card-bar.answer-bar:has(> .hold-strip > a), .plain-card-bar.answer-bar.plain-on-way { position: sticky; bottom: 0; background: var(--card); }
+}
+/* The panel: one decision on a home. Its bar stands in it, until there is an Undo to keep in sight; with large text it scrolls inside itself, and at its end the scroll goes on to the page. */
+.plain-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; max-height: calc(100dvh - 96px); overflow-y: auto; }
+.plain-panel-body { display: flex; flex-direction: column; gap: 12px; flex: none; }
+/* No layer of its own, as the card has in its pile: it would shut the bar in under whatever else the page raises. */
+.plain-panel .run-card { flex: none; z-index: auto; }
+.plain-panel .decision { display: flex; flex-direction: column; }
+.plain-panel .answer-bar { position: static; margin: 0; padding: 0; border: 0; border-radius: 0; max-height: none; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* With an answer on its way or just sent, and with the strip in it, the bar stands at the foot, wherever the page is scrolled to. The home keeps the most the bar can take free at its end. */
+.plain-panel.plain-underway .answer-bar, .plain-panel .answer-bar:has(> .hold-strip) { position: fixed; left: 0; right: 0; bottom: 0; z-index: 11; max-height: calc(min(var(--answer-bar-max), 60dvh) + max(20px, env(safe-area-inset-bottom))); overflow-y: auto; padding: 12px 20px max(20px, env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--bar-line); }
+.plain-home:has(.plain-underway), .plain-home:has(.hold-strip), .plain-themed:has(.plain-underway), .plain-themed:has(.hold-strip) { padding-bottom: calc(min(var(--answer-bar-max), 60dvh) + max(20px, env(safe-area-inset-bottom))); }
+/* The page's column, less its padding. */
+@media (min-width: 1024px) {
+  .plain-panel.plain-underway .answer-bar, .plain-panel .answer-bar:has(> .hold-strip) { max-width: 928px; margin-inline: auto; }
+}
+@media (min-width: 1800px) {
+  .plain-panel.plain-underway .answer-bar, .plain-panel .answer-bar:has(> .hold-strip) { max-width: 1088px; }
+}
+.plain-long .question { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* At most two to a line, and two only when neither breaks. */
+.plain-panel .plain-answers { flex-flow: row wrap; }
+.plain-panel .plain-answers > button { flex: 1 1 auto; width: max-content; min-width: 34%; max-width: 100%; }
+.plain-panel .plain-answers > .options-title { width: 100%; }
+.plain-panel .plain-again { width: 0; min-width: 100%; }
+.plain-panel .plain-answers:empty { display: none; }
+.plain-under { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.plain-read { display: flex; align-items: center; justify-content: center; min-height: 50px; text-decoration: none; }
+.plain-panel .section-title { margin-block: 0; }
+.plain-panel-body > section { display: flex; flex-direction: column; gap: 10px; }
+.plain-panel .plain-count { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 44px; color: var(--text); text-decoration: none; }
+.plain-under > .plain-count { align-items: center; }

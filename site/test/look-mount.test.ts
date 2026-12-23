@@ -4,8 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exampleDisplayV2 } from '../../format/example-display-v2.ts';
 import { fakeIdb } from './fake-idb.ts';
-import { MODES, fakeFetch, fakeVisitKey, itemById, signedFor } from './fake-hold.ts';
-import { ANSWERING_ON, answeringState } from './fake-answering.ts';
+import { ID, MODES, SIG, fakeFetch, fakeVisitKey, fullPreparedFor, itemById, signedFor } from './fake-hold.ts';
+import { ANSWERING_ON, answeringState, fakeDeps } from './fake-answering.ts';
 import { FRESH, LINE_5, NOW, SPOT_NAMES, madeUpDays, madeUpTheme, offersMissing, useDay, type MadeOver } from './look-theme.ts';
 import { makeActions } from '../public/app/write.js';
 import { ANNOUNCE_GAP_MS, resetAnnouncerForTests } from '../public/app/announce.js';
@@ -16,8 +16,8 @@ import { resetHeavy, heavyHomeSection } from '../public/app/view-heavy.js';
 import { macLine } from '../public/app/view-home.js';
 import { staleEl } from '../public/app/view-status.js';
 import { useIdbFactory } from '../public/app/device-key.js';
-import { answerPhase, answeredNow, holdAnswer, needsYou, resetCardLines, resetHoldState, unsettledAway, useHold } from '../public/app/answer.js';
-import { answeringChanged, resetCardState } from '../public/app/view-confirm.js';
+import { answerPhase, answeredNow, holdAnswer, lineFor, needsYou,resetCardLines, resetHoldState, unsettledAway, useHold } from '../public/app/answer.js';
+import { answeringChanged, resetCardState, restartGuard, useAnswering } from '../public/app/view-confirm.js';
 import { load as openPage } from '../public/app/router.js';
 import { slot as holdSlot } from '../public/app/slots/hold.js';
 import { dayView } from '../public/app/look/day.js';
@@ -66,6 +66,7 @@ const fewer = (state: any, over: Record<string, unknown> = {}) => ({
   display: { ...state.display, items: state.display.items.slice(1) },
   ...over,
 });
+const fewerLast = (state: any) => ({ ...state, display: { ...state.display, items: state.display.items.slice(0, -1) } });
 const noDisplay = () => ({ ...stateOf(), display: null });
 
 const settle = async () => {
@@ -125,7 +126,6 @@ const link = (root: Element, href: string) => root.querySelector<HTMLAnchorEleme
 
 /** The plain home of the same state, off the page, for its words. It takes over the refresh after a hold change. */
 const plainOf = (state: any) => mountedHome(state, ctxOf()).node;
-const needsOf = (state: any) => [...plainOf(state).querySelectorAll('section')].find((s) => s.querySelector('.plain-needs') !== null)!;
 
 /** The plain home stands in the node, with the failure's line directly under its head. */
 function failed(node: Element, name: string) {
@@ -256,14 +256,16 @@ const noticed = () => {
 };
 
 describe('the spots', () => {
-  it('have the goal bar in goal, the needs block in panel, and nothing in strip or in a quiet notices', async () => {
+  it('have the goal bar in goal, the panel in panel, and nothing in strip or in a quiet notices', async () => {
     const state = stateOf();
     const page = await open({ state });
     expect(standsThemed(page.node)).toBe(true);
     expect([...spot(page.node, 'goal').children].map((c) => c.outerHTML)).toEqual([goalBar(goalView(state), { link: true })!.outerHTML]);
-    expect([...spot(page.node, 'panel').children].map((c) => c.outerHTML)).toEqual([needsOf(state).outerHTML]);
+    const given = spot(page.node, 'panel').innerHTML;
+    expect(spot(page.node, 'panel').querySelector('article')!.getAttribute('data-item')).toBe('g0-0');
     expect(spot(page.node, 'strip').childNodes).toHaveLength(0);
     expect(spot(page.node, 'notices').textContent).toBe('');
+    expect(given).toBe(plainOf(state).querySelector('.plain-panel')!.outerHTML);
   });
 
   it('have the notices in the plain home\'s words: heavy first, then out of date, the Mac, and not delivered', async () => {
@@ -340,11 +342,11 @@ describe('the spots', () => {
   it('keep the focus on the same link, without scrolling, when what holds it is replaced', async () => {
     const state = stateOf();
     const page = await open({ state });
-    const old = link(spot(page.node, 'panel'), '#/run')!;
+    const old = link(spot(page.node, 'panel'), '#/list')!;
     old.focus();
     const focus = vi.spyOn(HTMLElement.prototype, 'focus');
     page.update(fewer(state));
-    const next = link(spot(page.node, 'panel'), '#/run')!;
+    const next = link(spot(page.node, 'panel'), '#/list')!;
     expect(next).not.toBe(old);
     expect(document.activeElement).toBe(next);
     expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
@@ -368,6 +370,39 @@ describe('the spots', () => {
     expect(standsThemed(page.node)).toBe(true);
     expect(link(spot(page.node, 'goal'), '#/plan')).not.toBeNull();
     expect(link(spot(page.node, 'panel'), '#/list')).not.toBeNull();
+  });
+});
+
+it("one notice in the place of another starts the answer buttons' guard again, as many as there are", async () => {
+  const state = stateOf();
+  const page = await open({ state: { ...state, mac: { seenAt: FRESH, wake: 'off' } } });
+  const notices = spot(page.node, 'notices');
+  expect([notices.childNodes.length, notices.firstElementChild!.matches('.mac-line')]).toEqual([1, true]);
+  moved.mockClear();
+  page.update({ ...state, receivedAt: '2026-12-20T00:00:00Z' });
+  expect([notices.childNodes.length, notices.firstElementChild!.matches('.stale')]).toEqual([1, true]);
+  expect(moved).toHaveBeenCalledTimes(1);
+});
+
+describe('a theme that leaves in the notices what is no element', () => {
+  it.each([
+    ['words', () => document.createTextNode('Quiet here')],
+    ['a comment', () => document.createComment('quiet')],
+  ])('%s: it stands on, the notice takes the place, and the guard starts again', async (_name, left) => {
+    const state = stateOf();
+    const page = await open({ state });
+    const notices = spot(page.node, 'notices');
+    notices.replaceChildren(left());
+    moved.mockClear();
+    page.update({ ...state, mac: { seenAt: FRESH, wake: 'off' } });
+    expect(standsThemed(page.node)).toBe(true);
+    expect(notices.childNodes).toHaveLength(1);
+    expect(notices.firstElementChild!.matches('.mac-line')).toBe(true);
+    expect(moved).toHaveBeenCalledTimes(1);
+    // Not put out for the rest of the load either.
+    page.show(state);
+    await settle();
+    expect(standsThemed(page.node)).toBe(true);
   });
 });
 
@@ -404,11 +439,11 @@ describe('the focus over the swap of the homes', () => {
     const wait = later();
     const theme = madeUpTheme();
     const page = await open({ load: () => wait.promise });
-    link(page.node, '#/run')!.focus();
+    link(page.node, '#/list')!.focus();
     wait.give(theme.module);
     await settle();
     expect(standsThemed(page.node)).toBe(true);
-    focused(page.node, '#/run');
+    focused(page.node, '#/list');
   });
 
   it.each([
@@ -437,7 +472,7 @@ describe('what a theme is given', () => {
     const state = asked();
     const page = await open({ state });
     const view = page.theme.made.views[0]!;
-    expect(view).toEqual(dayView(state as never, NOW));
+    expect(view).toEqual({ ...dayView(state as never, NOW), at: 'g0-0' });
     for (const value of everyValue(view)) expect(Object.isFrozen(value)).toBe(true);
     expect(Object.isFrozen(state)).toBe(false);
     expect(Object.isFrozen(state.display)).toBe(false);
@@ -506,22 +541,22 @@ describe('what a theme is given', () => {
     media.mockRestore();
   });
 
-  it('has `select` open a waiting decision, and do nothing for any other id', async () => {
+  it('has `select` stand a waiting decision in the panel, and do nothing for any other id', async () => {
     location.hash = '';
     const state = stateOf({ holds: ['g0-1'] });
     useAnsweredNow((id) => id === 'g0-2');
     const page = await open({ state });
     const tools = page.theme.made.tools[0]!;
+    const stands = () => spot(page.node, 'panel').querySelector('article')!.getAttribute('data-item');
     for (const id of ['gone', 'g0-2', '', 'toString']) {
       tools.select(id);
-      expect(location.hash, id).toBe('');
+      expect([stands(), location.hash], id).toEqual(['g0-0', '']);
     }
     tools.select('g0-3');
-    expect(location.hash).toBe('#/run/g0-3');
+    expect([stands(), location.hash]).toEqual(['g0-3', '']);
     // A decision put off is still waiting.
     tools.select('g0-1');
-    expect(location.hash).toBe('#/run/g0-1');
-    location.hash = '';
+    expect([stands(), location.hash]).toEqual(['g0-1', '']);
   });
 });
 
@@ -596,20 +631,21 @@ describe('a theme that fails as it is drawn', () => {
     page.update(structuredClone(state));
     expect(standsThemed(page.node)).toBe(true);
     moved.mockClear();
-    const newest = fewer(state);
+    // The last one: the decision on the panel stays, so nothing but the change of homes moves anything.
+    const newest = fewerLast(state);
     page.update(newest);
     failed(page.node, page.name);
     expect(plainIn(page.node)!.textContent).toContain('8 decisions');
     expect(page.mounted.node).toBe(page.node);
     expect(moved).toHaveBeenCalledTimes(1);
     expect(page.theme.made.leaves).toBe(1);
-    page.update(fewer(newest));
+    page.update(fewerLast(newest));
     expect(page.theme.made.leaves).toBe(1);
     failed(page.node, page.name);
     expect(plainIn(page.node)!.textContent).toContain('7 decisions');
     expect(page.theme.made.updates).toHaveLength(3);
     // The plain home that came back follows an answer too, and keeps its line.
-    useAnsweredNow((id) => id === 'g0-8');
+    useAnsweredNow((id) => id === 'g0-6');
     answeringChanged();
     failed(page.node, page.name);
     expect(plainIn(page.node)!.textContent).toContain('1 sending');
@@ -942,7 +978,6 @@ describe('an answer changes the home without a draw of the router\'s', () => {
   const T0 = new Date('2026-12-02T22:00:00Z');
   const AT = '2026-12-02T21:59:00Z';
   const FIRST = 'Which colour for the submit button?';
-  const SECOND = 'Should the form ask for a phone number?';
   let reads: number;
   let net: ReturnType<typeof fakeFetch>;
   const added: [EventTarget, string, any][] = [];
@@ -953,7 +988,7 @@ describe('an answer changes the home without a draw of the router\'s', () => {
   };
   const state = () => answeringState({ display: { ...exampleDisplayV2, built: { ...exampleDisplayV2.built, at: AT } }, receivedAt: AT });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     reads = 0;
     for (const target of [window, document] as EventTarget[]) {
       const real = target.addEventListener.bind(target);
@@ -974,6 +1009,11 @@ describe('an answer changes the home without a draw of the router\'s', () => {
     net = fakeFetch();
     vi.stubGlobal('fetch', net.fetcher);
     useHold({ fetcher: net.fetcher, visitKey: fakeVisitKey(MODES[0]!), answeringChanged });
+    // With answering plugged in, so that the panel's card draws its line of the answer.
+    const answering = await fakeDeps();
+    answering.deps.give = holdAnswer;
+    answering.deps.lineFor = lineFor;
+    useAnswering(answering.deps);
     location.hash = '';
     const main = document.createElement('main');
     main.id = 'app';
@@ -985,6 +1025,7 @@ describe('an answer changes the home without a draw of the router\'s', () => {
     useHold(null);
     resetCardState();
     resetCardLines();
+    useAnswering(null);
     useIdbFactory(null);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -1004,33 +1045,44 @@ describe('an answer changes the home without a draw of the router\'s', () => {
     await advance(600);
   };
   const undo = async () => {
-    const button = app().querySelector('.hold-strip button.held-undo')!;
-    expect(button, 'Undo on the strip').not.toBeNull();
+    const button = app().querySelector('.plain-panel button.held-undo')!;
+    expect(button, 'Undo in the panel').not.toBeNull();
     button.dispatchEvent(new Event('click', { bubbles: true }));
     await advance(0);
   };
   const shows = (count: number, question: string, notDelivered: boolean) => {
     const list = app().querySelector('a[href="#/list"]')!;
     expect(list.textContent).toContain(`${count} decisions`);
-    expect(app().querySelector('.plain-first')!.textContent).toContain(question);
+    expect(app().querySelector('.plain-panel h2.question')!.textContent).toBe(question);
     expect(app().textContent!.includes('1 not delivered')).toBe(notDelivered);
   };
+
+  /** What the panel says of the answer to its decision, and whether it offers Undo. */
+  const panelSays = () => [
+    [...app().querySelectorAll('.plain-panel .answer-rows p')].map((p) => p.textContent).join('|'),
+    app().querySelector('.plain-panel .answer-bar button.held-undo') !== null,
+  ];
 
   /** Given, undone, and given again and refused by the site. */
   const story = async (check: () => void) => {
     const start = reads;
     shows(5, FIRST, false);
+    expect(panelSays()).toEqual(['', false]);
     await answer(1);
-    shows(4, SECOND, false);
+    // While the answer is on its way the panel stays on its decision, where the needs block went on to the next.
+    shows(4, FIRST, false);
+    expect(panelSays()).toEqual(['Sending in 60 s · Undo. If your phone does not send it, this page says so when you come back.', true]);
     check();
     await undo();
     shows(5, FIRST, false);
+    expect(panelSays()).toEqual(['Undone. Nothing was sent.', false]);
     check();
     // The second answer this case sends is refused at once. The word is one the card keeps its Confirm for; `rev` would
     // wait for a draw of the router's.
     net.answers[1] = { status: 400, body: { error: 'bad-request' } };
     await answer(2);
     shows(5, FIRST, true);
+    expect(panelSays()).toEqual(['Not delivered: the site refused it (the site could not read it) Dismiss', false]);
     check();
     expect(reads).toBe(start);
   };
@@ -1054,11 +1106,81 @@ describe('an answer changes the home without a draw of the router\'s', () => {
       expect(standsThemed(app())).toBe(true);
       const view = theme.made.updates.at(-1)!;
       expect(spot(app(), 'panel').textContent).toContain(`${view.count.left} decisions`);
-      expect(spot(app(), 'panel').textContent).toContain(view.first.question);
+      expect(view.at).toBe('v2-confirm');
+      expect(spot(app(), 'panel').querySelector('h2.question')!.textContent).toBe(FIRST);
       expect(spot(app(), 'notices').textContent!.includes('not delivered')).toBe(view.failed !== null);
       expect(Object.isFrozen(view)).toBe(true);
     });
     expect(theme.made.homes).toBe(1);
+  });
+
+  it("the panel's own decision goes at the refresh in which the theme's draw throws: nothing is sent for the old, then the new", async () => {
+    const mode = MODES[0]!;
+    // No layout here: every part is 100 px high, so the panel takes its decision as short and draws the answers.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => ({ top: 0, height: 100 }) as DOMRect);
+    // The page's own guard, which the spy of the other cases stands in for.
+    useAboveMoved(restartGuard);
+    const signing = await fakeDeps({ current: { session: ID(900), mode: mode.mode, until: mode.until }, signs: Array(4).fill(SIG) });
+    let n = 0;
+    signing.deps.prepareAnswer = async (id: string, display: any) => fullPreparedFor(display.items.find((i: any) => i.id === id), mode, ++n);
+    signing.deps.give = holdAnswer;
+    signing.deps.lineFor = lineFor;
+    useAnswering(signing.deps);
+    const all = state();
+    let shown = { ...all, answering: { ...all.answering, mode: mode.mode, undoWait: 60 } };
+    const made: MadeOver = {};
+    const theme = madeUpTheme(made);
+    const { themedHome } = await import(/* @vite-ignore */ MOUNT_JS);
+    const name = newName();
+    const fetcher = async (url: string) => ({ ok: true, status: 200, json: async () => (url === '/api/state' ? shown : {}) });
+    const home = themedHome({ name, load: async () => theme.module });
+    const page = await (openPage as any)(fetcher, () => {}, [{}, {}, {}, holdSlot, {}, {}], { screens: { home } });
+    await advance(600);
+    const panel = () => app().querySelector('.plain-panel')!;
+    const answer = () => panel().querySelector<HTMLButtonElement>('.plain-answers button[data-key="proposed"]');
+    const next = () => [...panel().querySelectorAll('button')].find((b) => b.textContent === 'Next');
+    const press = async (b: Element | null | undefined) => {
+      expect(b, 'the control').toBeTruthy();
+      b!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await advance(0);
+    };
+    const sent = () => net.calls.filter((c) => c.url === '/api/answers').map((c) => c.body.answer);
+    const signed = () => signing.log.filter((x) => x.startsWith('sign:')).length;
+    expect(standsThemed(app())).toBe(true);
+    const old = answer()!;
+    expect(old, 'an answer to the first').not.toBeNull();
+
+    made.updateThrowsAt = 1;
+    shown = {
+      ...shown,
+      receivedAt: '2026-12-02T21:59:30Z',
+      display: { ...shown.display, items: shown.display.items.filter((i: any) => i.id !== 'v2-confirm') },
+    };
+    await page.refresh();
+    await advance(0);
+    failed(app(), name);
+    expect(panel().querySelector('.screen-line')!.textContent).toBe('That one is no longer waiting.');
+    expect(answer()).toBeNull();
+    // At once: neither the old answer nor the control that stands now does anything.
+    await press(old);
+    await press(next());
+    expect(panel().querySelector('article.run-card'), 'the guard has started again').toBeNull();
+
+    await advance(600);
+    await press(next());
+    const card = panel().querySelector('article.run-card')!;
+    expect(card.getAttribute('data-item')).toBe('v2-tap');
+    // At once, on the place of the old answer.
+    await press(answer());
+    expect(signed()).toBe(0);
+
+    await advance(600);
+    const words = answer()!.querySelector('.option-text')!.textContent;
+    await press(answer());
+    for (let i = 0; i < 700 && sent().length === 0; i++) await advance(100);
+    expect(sent().map((a) => [a.item, a.text])).toEqual([['v2-tap', words]]);
+    expect(words).toBe(itemById('v2-tap').fields.find((f) => f.name === 'proposal')!.text);
+    expect(signed()).toBe(1);
   });
 
   it('still reaches the theme after the plain home has stood in between', async () => {
@@ -1270,7 +1392,7 @@ describe('what every home must offer', () => {
     it.each([
       ['the goal', takeOut('a[href="#/plan"]'), ['1 goal']],
       ['the count and its list', takeOut('a[href="#/list"]'), ['2 count', '4 waiting']],
-      ['the first decision', takeOut('.plain-first'), ['3 first']],
+      ['the first decision', takeOut('article.run-card'), ['3 first']],
       ['an area with nothing new', takeOut('a[href="#/group/g1"]'), ['4 area g1']],
       ['the new mark of an area', takeOut('a[href="#/group/g0"] [aria-label="New"]'), ['6 area g0']],
       ['Decided', takeOut('a[href="#/decided"]'), ['4 Decided', '6 decided']],
@@ -1285,6 +1407,52 @@ describe('what every home must offer', () => {
       expect(offersMissing(root, view)).toEqual([]);
       take(root);
       expect(offersMissing(root, view)).toEqual(lines);
+    });
+
+    /** The everything home with no link to the first decision or its page and no answer button, and its panel's article. */
+    const shownOnly = () => {
+      const { view, root } = day();
+      root.querySelectorAll(`a[href="${view.first!.href}"], a[href="#/item/${view.first!.id}"], button[data-key]`).forEach((el) => el.remove());
+      const card = root.querySelector('article.run-card')!;
+      expect(card.getAttribute('data-item')).toBe(view.first!.id);
+      expect(card.textContent).toContain(view.first!.question);
+      return { view, root, card };
+    };
+    const answerIn = (card: Element) => {
+      const box = document.createElement('div');
+      const button = document.createElement('button');
+      button.setAttribute('data-key', 'proposed');
+      box.append(button);
+      card.append(box);
+      return box;
+    };
+
+    it('a panel that only shows the question is not an offer of the first decision', () => {
+      const { view, root } = shownOnly();
+      expect(offersMissing(root, view)).toEqual(['3 first']);
+    });
+
+    it.each(['hidden', 'inert'])('an answer button that is %s does not count', (how) => {
+      const { view, root, card } = shownOnly();
+      const box = answerIn(card);
+      expect(offersMissing(root, view)).toEqual([]);
+      box.setAttribute(how, '');
+      expect(offersMissing(root, view)).toEqual(['3 first']);
+    });
+
+    it('the link to its page counts in the panel, for this decision and in sight only', () => {
+      const { view, root, card } = shownOnly();
+      const link = document.createElement('a');
+      link.href = `#/item/${view.first!.id}`;
+      root.append(link);
+      expect(offersMissing(root, view)).toEqual(['3 first']);
+      card.append(link);
+      expect(offersMissing(root, view)).toEqual([]);
+      link.href = '#/item/g0-1';
+      expect(offersMissing(root, view)).toEqual(['3 first']);
+      link.href = `#/item/${view.first!.id}`;
+      link.hidden = true;
+      expect(offersMissing(root, view)).toEqual(['3 first']);
     });
 
     it('the words "Nothing waiting" on a quiet day', () => {

@@ -7,6 +7,8 @@ import { folderWasNamed, loadAdapter, type NewsFile } from './registry.ts';
 import { shownError } from './shown.ts';
 import { spoolDir, writeSpool } from './spool.ts';
 
+const twoPlaces = (n: number): number => Math.round(n * 100) / 100;
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function readJson(path: string): unknown {
@@ -25,7 +27,7 @@ function readAllowance(path: string, now: Date): Usage['allowance'] {
   const used = v['usedPercent'];
   const age = now.getTime() - Date.parse(v['at']);
   if (!(used >= 0 && used <= 100) || Number.isNaN(age) || age < 0) return null;
-  return { usedPercent: used, at: v['at'] };
+  return { usedPercent: twoPlaces(used), at: v['at'] };
 }
 
 // A missing news.json is an empty history; one that exists must be whole, or the build stops.
@@ -66,11 +68,14 @@ function beyondCourier(d: Display): string[] {
   const out = d.items.flatMap((item, i) =>
     (['order', 'waiting'] as const).filter((k) => !(Number.isInteger(item[k]) && item[k] <= 9999)).map((k) => `items[${i}].${k}: must be a whole number from 0 to 9999`),
   );
-  if ((d.usage?.allowance?.usedPercent ?? 0) >= 1000) out.push('usage.allowance.usedPercent: must be below 1000');
+  const used = d.usage?.allowance?.usedPercent ?? 0;
+  if (used >= 1000) out.push('usage.allowance.usedPercent: must be below 1000');
+  else if (twoPlaces(used) !== used) out.push('usage.allowance.usedPercent: must have at most two decimal places');
   return out;
 }
 
-// The courier's reader drops one U+FEFF from the start of a text. Each such text is named by its place, never its words.
+// Each text that begins with U+FEFF is named by its place, never its words. An answer to such an item is refused either
+// way: the courier's reader drops the character, so the item is `changed`, and `push` keeps it, so the item is `barred`.
 function invisibleStarts(v: unknown, path: string): string[] {
   if (Array.isArray(v)) return v.flatMap((x, i) => invisibleStarts(x, `${path}[${i}]`));
   if (isObject(v)) return Object.entries(v).flatMap(([k, x]) => invisibleStarts(x, path === '' ? k : `${path}.${k}`));

@@ -9,13 +9,17 @@ import { mkTmp } from './land-kit.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// The two runs themselves, and two files that hold their own SHA-256 rows; the last takes minutes.
-export const EXCLUDED = ['sha256-run.test.mjs', 'sha256-upgrade-run.test.mjs', 'sha256.test.mjs', 'upgrade-trial.test.mjs'];
+// The two runs themselves, and the files whose subject has SHA-256 rows of its own: sha256.test.mjs, and the
+// upgrade-trial files, which take minutes and have theirs in upgrade-trial-repos.test.mjs.
+export const EXCLUDED = [
+  'sha256-run.test.mjs', 'sha256-upgrade-run.test.mjs', 'sha256.test.mjs',
+  'upgrade-trial.test.mjs', 'upgrade-trial-repos.test.mjs', 'upgrade-trial-runs.test.mjs',
+];
 // The long files of the upgrade form, which would bring the other run near its limit of an hour. Every one
 // of them lands an upgrade in at least one row, so each is expected in the form log.
 const UPGRADES = [
   'upgrade-carry.test.mjs', 'upgrade-carry-again.test.mjs', 'upgrade-carry-check.test.mjs', 'upgrade-carry-trial.test.mjs',
-  'upgrade-frozen.test.mjs', 'upgrade-gate.test.mjs',
+  'upgrade-frozen.test.mjs', 'upgrade-frozen-back.test.mjs', 'upgrade-frozen-settle.test.mjs', 'upgrade-gate.test.mjs',
 ];
 
 // Only the parent sets WIDEAWAKE_KIT_CHILD, in the child's environment alone; a format exported in a

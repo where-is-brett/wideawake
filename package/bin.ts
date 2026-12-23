@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // The installed command: it works for the folder it is run in, whose adapters and deploy tool it uses.
+import { keep, KEEP_USAGE } from '../mac/keeper.ts';
 import { splitGlobal } from '../mac/machine-project.ts';
 import { adaptersRoot, projects, useProjectFolder } from '../mac/registry.ts';
 import { main } from '../mac/wideawake.ts';
 
 // The commands that need an adapter; push needs one only with --build.
-const NEEDING = new Set(['build', 'allowance', 'chat', 'lead', 'selftest', 'answers', 'heavy', 'answer-key']);
+const NEEDING = new Set(['build', 'allowance', 'chat', 'lead', 'selftest', 'answers', 'heavy', 'answer-key', 'keeper']);
 
 // The line that stops a command before it starts: no adapter in the folder, or several and none named.
 function refusal(argv: string[]): string | null {
@@ -14,6 +15,11 @@ function refusal(argv: string[]): string | null {
   if (split === 'usage') return null;
   const [cmd = '', ...rest] = split.rest;
   if (!NEEDING.has(cmd) && !(cmd === 'push' && rest.includes('--build'))) return null;
+  if (cmd === 'keeper') {
+    if ('list' in split) return KEEP_USAGE;
+    // With it, any folder would pass for the project's.
+    if (process.env['WIDEAWAKE_ADAPTERS'] !== undefined) return 'keeper: WIDEAWAKE_ADAPTERS is set; it serves the adapters of the folder it is started in';
+  }
   // Asked for first, so that a bad WIDEAWAKE_ADAPTERS is one line and any other error is still seen.
   try {
     adaptersRoot();
@@ -22,8 +28,8 @@ function refusal(argv: string[]): string | null {
   }
   const names = projects();
   if (names.length === 0) return "wideawake: no adapters/<name>/index.ts in this folder; run it in your dashboard's folder";
-  // Only build and push take --project of their own.
-  const takesProject = cmd === 'build' || cmd === 'push';
+  // Only build, push and keeper take --project of their own.
+  const takesProject = cmd === 'build' || cmd === 'push' || cmd === 'keeper';
   const named = 'list' in split || (takesProject && rest.includes('--project'));
   if (names.length === 1 || named) return null;
   const how = takesProject
@@ -41,4 +47,6 @@ if (line !== null) {
   process.stderr.write(`${line}\n`);
   process.exit(2);
 }
-process.exit(await main(argv));
+// The keeper goes on after this line, until something ends it.
+if (argv[0] === 'keeper') process.exitCode = await keep(argv.slice(1), import.meta.filename);
+else process.exit(await main(argv));

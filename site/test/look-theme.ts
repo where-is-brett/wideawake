@@ -2,6 +2,7 @@
 // site/public names this file. Made-up values only.
 import { exampleDisplayV2 } from '../../format/example-display-v2.ts';
 import { ANSWERING_ON } from './fake-answering.ts';
+import { panelOffers } from './look-offer.ts';
 import { useAnsweredNow, useNeedsYou } from '../public/app/view-run.js';
 import * as kit from '../public/app/look/theme-kit.js';
 
@@ -264,8 +265,8 @@ export function offersMissing(root: Element, view: any): string[] {
   const number = `${left} ${left === 1 ? 'decision' : 'decisions'}`;
   if (waits ? !holds(to('#/list'), number) : !whole.includes('Nothing waiting')) out.push('2 count');
 
-  // 3. The first waiting decision.
-  if (view.first !== null && !holds(to(view.first.href), view.first.question)) out.push('3 first');
+  // 3. The first waiting decision: its link, or its panel with a way to answer or open it.
+  if (view.first !== null && !holds(to(view.first.href), view.first.question) && !panelOffers(root, view.first)) out.push('3 first');
 
   // 4. A way to every waiting decision, every area, Decided and Settings.
   const each = view.waiting.length > 0 && view.waiting.every((w: any) => to(w.href).length > 0);

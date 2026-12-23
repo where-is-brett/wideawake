@@ -8,16 +8,16 @@
 // off, and without the attributes of the system, the user or `.git`. While files are written, attributes come from the
 // signed head and not from the checkout.
 import { execFileSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkoutFault, toGo } from './checkout.ts';
+import { named, putRight, toGo } from './checkout.ts';
 import { type Checked, headFiles } from './head-objects.ts';
 import { readChain } from './ledger.ts';
 import { commitOfMain, NotMain } from './main-commit.ts';
 import { readMain } from './main-reader.ts';
 import type { Pins } from './pins.ts';
 import { walkDir } from './safe-path.ts';
-import { cleanAt, cutPackedRefs, exists, filesAsIndex, headBranch, keepHead, keepStray, type Moves, moveSecondNames, NOT_ON_MAIN, writeBeside } from './second-main.ts';
+import { cleanAt, cutPackedRefs, exists, filesAsIndex, headBranch, keepHead, keepStray, type Moves, moveSecondNames, NOT_ON_MAIN, ownFolder, writeBeside } from './second-main.ts';
 import { headLine } from './watch.ts';
 
 const MAIN = 'refs/heads/main';
@@ -28,7 +28,10 @@ const PROGRAM_KEYS = new Set([
 ]);
 const USER_KEY = /^(name|email)\s*=\s*([^\\"#;]*?)\s*$/i;
 
-/** `told` is there when a second name of main, HEAD or rules in `.git/info/attributes` were moved: one line for each. */
+/**
+ * `told` is there when a second name of main, HEAD, rules in `.git/info/attributes` or files that were not what was
+ * signed were moved: one line for each, and one for all the files.
+ */
 export type RestoreResult = { ok: true; stray?: string; told?: string[] } | { ok: false; why: string };
 
 const ATTRIBUTES_MOVED = 'the rules in .git/info/attributes were moved aside';
@@ -164,10 +167,8 @@ function cleanGitDir(repoPath: string, baseline: string[], time: number, begun: 
     if (exists(join(git, d)) && lstatSync(join(git, d)).isSymbolicLink()) throw new Error(`.git/${d} is a link`);
   }
   const aside = join(git, `guard-restored-${time}`);
-  let made = false;
   const place = (): void => {
-    if (!made) mkdirSync(aside, { recursive: true, mode: 0o700 });
-    made = true;
+    ownFolder(aside, `.git/guard-restored-${time}`);
     begun();
   };
   // Packed replacements first: another git may hold the lock on them, and that refusal has to come before any change.
@@ -344,9 +345,19 @@ export function restore(p: Pins, opts: { now?: () => number } = {}): RestoreResu
       }
     }
 
-    // (d) the checkout held against the signed head, whether or not git has written, and main confirmed with the
-    // guard's own reader
-    const fault = checkoutFault((args, input, outBytes, folder) => bytesGit(repoPath, args, input, outBytes, head, folder), repoPath, found.files, gone, objects);
+    // (d) the checkout held against the signed head, whether or not git has written, with what is wrong put right once,
+    // and main confirmed with the guard's own reader. Here the config has no say in line endings, since nobody has signed
+    // it. Before, it has: git must read the files as it wrote them, or takes sound ones for changed.
+    const aside = `guard-restored-${time}/checkout`;
+    const fault = putRight(
+      (args, input, outBytes, folder) => bytesGit(repoPath, ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], input, outBytes, head, folder),
+      repoPath,
+      found.files,
+      gone,
+      objects,
+      join(gitDir, aside),
+      (moved) => moves.told.push(`${named(moved)} ${moved.length === 1 ? 'was not what was signed; it was' : 'were not what was signed; they were'} moved into .git/${aside}`),
+    );
     if (fault !== null) return fail(`main is at the head, but ${fault}`);
     const reading = readMain(p);
     if (reading.seen !== head || reading.signs.length > 0) {

@@ -3,13 +3,14 @@
 // stylesheet, so each sheet's answer is sent to its link by hand, and `engine` gives the links the ways of a browser
 // that matter here. Made-up values only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_THEME } from '../public/app/look/themes.js';
 
 // Read by a path in a variable, so that each case fails on its own while an export is missing.
 const DRESS_JS = '../public/app/look/dress.js';
 const CHOICE_JS = '../public/app/look/choice.js';
 
 const THEMES = [
-  { id: 'harbour', name: 'Harbour', bar: { light: '#DDEEF0', dark: '#0A1A1C' } },
+  { id: DEFAULT_THEME, name: 'Harbour', bar: { light: '#DDEEF0', dark: '#0A1A1C' } },
   { id: 'quay', name: 'Quay', bar: { light: '#F0E8DD', dark: '#1C140A' } },
 ];
 const BEFORE = ['#F2F2F7', '#000000'];
@@ -177,7 +178,7 @@ function watch(p: Promise<unknown>) {
 const change = (id: string, o: Record<string, unknown> = {}) => watch(look.change(id, { themes: THEMES, attach, ...o }));
 
 /** A page dressed by `dress`, its sheet answered with `load`. */
-async function wearing(start: 'harbour' | 'quay' | 'today' | 'plain') {
+async function wearing(start: typeof DEFAULT_THEME | 'quay' | 'today' | 'plain') {
   send(base, 'load');
   look.dress({ choice: start, themes: start === 'plain' ? [] : THEMES, baseLoaded: true, attach });
   loadAll();
@@ -205,14 +206,14 @@ afterEach(() => {
 });
 
 describe('worn, after dress', () => {
-  it.each(['harbour', 'quay'] as const)('is the id of the theme %s', async (id) => {
+  it.each([DEFAULT_THEME, 'quay'] as const)('is the id of the theme %s', async (id) => {
     await wearing(id);
     expect(look.worn()).toBe(id);
   });
 
   it('is the theme that dress fell back to, not the word it was given', async () => {
     look.dress({ choice: 'gone', themes: THEMES, baseLoaded: true, attach });
-    expect(look.worn()).toBe('harbour');
+    expect(look.worn()).toBe(DEFAULT_THEME);
   });
 
   it('is today once app.css has loaded', async () => {
@@ -293,12 +294,12 @@ describe('a theme worn from the start whose sheet never answers', () => {
 
   it('takes nothing off when another look is worn by then', async () => {
     started();
-    const seen = change('harbour');
-    send(linkTo(sheetOf('harbour')), 'load');
+    const seen = change(DEFAULT_THEME);
+    send(linkTo(sheetOf(DEFAULT_THEME)), 'load');
     await tick(4000);
     expect(seen.value).toBe(true);
-    expect(look.worn()).toBe('harbour');
-    expect(page()).toEqual(themed('harbour'));
+    expect(look.worn()).toBe(DEFAULT_THEME);
+    expect(page()).toEqual(themed(DEFAULT_THEME));
   });
 });
 
@@ -315,9 +316,9 @@ describe("whether dress was asked for today's look over its base", () => {
 
 describe('change that swaps', () => {
   it.each([
-    ['harbour', 'quay', themed('harbour'), themed('quay'), [sheetOf('quay')]],
+    [DEFAULT_THEME, 'quay', themed(DEFAULT_THEME), themed('quay'), [sheetOf('quay')]],
     ['quay', 'today', themed('quay'), TODAY, [APP_CSS]],
-    ['today', 'harbour', TODAY, themed('harbour'), [BASE_CSS, sheetOf('harbour')]],
+    ['today', DEFAULT_THEME, TODAY, themed(DEFAULT_THEME), [BASE_CSS, sheetOf(DEFAULT_THEME)]],
     ['plain', 'quay', PLAIN, themed('quay'), [sheetOf('quay')]],
     ['plain', 'today', PLAIN, TODAY, [APP_CSS]],
   ] as const)('from %s to %s: nothing until every sheet has loaded, then all of it, and moved once', async (from, to, was, now, hrefs) => {
@@ -349,7 +350,7 @@ describe('change that swaps', () => {
 
   it('keeps the bar colours of the start page over many changes', async () => {
     await wearing('quay');
-    for (const id of ['harbour', 'quay', 'today', 'harbour', 'today']) {
+    for (const id of [DEFAULT_THEME, 'quay', 'today', DEFAULT_THEME, 'today']) {
       const seen = change(id);
       loadAll();
       await tick();
@@ -360,7 +361,7 @@ describe('change that swaps', () => {
 
   it.each(['quay', 'today'] as const)('from %s, hears a sheet that answers as it is attached', async (from) => {
     await wearing(from);
-    const seen = change('harbour', {
+    const seen = change(DEFAULT_THEME, {
       attach: (link: HTMLLinkElement) => {
         attach(link);
         send(link, 'load');
@@ -368,7 +369,7 @@ describe('change that swaps', () => {
     });
     await tick();
     expect(seen.value).toBe(true);
-    expect(page()).toEqual(themed('harbour'));
+    expect(page()).toEqual(themed(DEFAULT_THEME));
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -377,13 +378,13 @@ describe('change that swaps', () => {
     const moved = vi.fn(() => {
       throw new Error('moved broke');
     });
-    const seen = change('harbour', { moved });
+    const seen = change(DEFAULT_THEME, { moved });
     loadAll();
     await tick();
     expect(moved).toHaveBeenCalledTimes(1);
     expect(seen.value).toBe(true);
-    expect(page()).toEqual(themed('harbour'));
-    expect(look.worn()).toBe('harbour');
+    expect(page()).toEqual(themed(DEFAULT_THEME));
+    expect(look.worn()).toBe(DEFAULT_THEME);
   });
 
   it('may be asked for another look from inside moved, and still gives true', async () => {
@@ -391,26 +392,26 @@ describe('change that swaps', () => {
     let second = { value: 'not asked' as unknown };
     const first = change('today', {
       moved: () => {
-        second = change('harbour');
+        second = change(DEFAULT_THEME);
       },
     });
     loadAll();
     await tick();
     expect(first.value).toBe(true);
     expect(second.value).toBe('open');
-    expect(page()).toEqual(joined(TODAY, BASE_CSS, sheetOf('harbour')));
+    expect(page()).toEqual(joined(TODAY, BASE_CSS, sheetOf(DEFAULT_THEME)));
     loadAll();
     await tick();
     expect(second.value).toBe(true);
-    expect(page()).toEqual(themed('harbour'));
-    expect(look.worn()).toBe('harbour');
+    expect(page()).toEqual(themed(DEFAULT_THEME));
+    expect(look.worn()).toBe(DEFAULT_THEME);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('takes the list THEMES, which has none yet, and puts the link in the head when nothing is passed', async () => {
     await wearing('plain');
     const put = vi.spyOn(document.head, 'append').mockImplementation((...nodes) => holder.append(...nodes));
-    const theme = watch(look.change('harbour'));
+    const theme = watch(look.change(DEFAULT_THEME));
     await tick();
     expect(theme.value).toBe(false);
     expect(put).not.toHaveBeenCalled();
@@ -429,7 +430,7 @@ describe('change that swaps', () => {
     vi.doMock(CHOICE_JS, () => ({ readChoice, writeChoice }));
     look = await import(/* @vite-ignore */ DRESS_JS);
     await wearing('quay');
-    for (const id of ['harbour', 'today', 'quay']) {
+    for (const id of [DEFAULT_THEME, 'today', 'quay']) {
       const seen = change(id);
       loadAll();
       await tick();
@@ -463,13 +464,13 @@ describe('what is drawn at every moment', () => {
       for (const link of waiting().reverse()) send(link, 'load');
     };
     await go('today', loadAll, true);
-    await go('harbour', loadAll, true);
+    await go(DEFAULT_THEME, loadAll, true);
     await go('today', () => send(waiting()[0]!, 'error'), false);
     await go('today', loadAll, true);
     await go('quay', () => send(waiting()[0]!, 'load'), false);
     await go('quay', () => send(waiting()[1]!, 'load'), false);
     await go('quay', backwards, true);
-    await go('harbour', loadAll, true);
+    await go(DEFAULT_THEME, loadAll, true);
     for (const { theme, drawn } of moments) {
       expect(drawn).toEqual(theme === null ? [APP_CSS] : [BASE_CSS, sheetOf(theme)]);
     }
@@ -478,9 +479,9 @@ describe('what is drawn at every moment', () => {
 
 describe('change that gives false, with nothing changed', () => {
   const CASES = [
-    ['harbour', 'quay', themed('harbour')],
+    [DEFAULT_THEME, 'quay', themed(DEFAULT_THEME)],
     ['quay', 'today', themed('quay')],
-    ['today', 'harbour', TODAY],
+    ['today', DEFAULT_THEME, TODAY],
   ] as const;
 
   it.each(CASES)('%s to %s, the sheet failing', async (from, to, was) => {
@@ -617,8 +618,8 @@ describe('asking for the look already worn', () => {
   it('still counts as the later call: the one waiting gives false and its sheet goes', async () => {
     await wearing('quay');
     const moved = vi.fn();
-    const first = change('harbour', { moved });
-    const sheet = linkTo(sheetOf('harbour'));
+    const first = change(DEFAULT_THEME, { moved });
+    const sheet = linkTo(sheetOf(DEFAULT_THEME));
     const second = change('quay', { moved });
     send(sheet, 'load');
     await tick();
@@ -635,8 +636,8 @@ describe('a later call wins over one still waiting', () => {
     await wearing('quay');
     const movedFirst = vi.fn();
     const movedSecond = vi.fn();
-    const first = change('harbour', { moved: movedFirst });
-    const slow = linkTo(sheetOf('harbour'));
+    const first = change(DEFAULT_THEME, { moved: movedFirst });
+    const slow = linkTo(sheetOf(DEFAULT_THEME));
     const second = change('today', { moved: movedSecond });
     send(linkTo(APP_CSS), 'load');
     await tick();
@@ -653,7 +654,7 @@ describe('a later call wins over one still waiting', () => {
   it('the first answering before the second: the first still changes nothing', async () => {
     await wearing('today');
     const moved = vi.fn();
-    const first = change('harbour', { moved });
+    const first = change(DEFAULT_THEME, { moved });
     const slow = waiting();
     const second = change('quay', { moved });
     for (const link of slow) send(link, 'load');
@@ -671,8 +672,8 @@ describe('a later call wins over one still waiting', () => {
 
   it('the second failing: the first is lost all the same', async () => {
     await wearing('quay');
-    const first = change('harbour');
-    const slow = linkTo(sheetOf('harbour'));
+    const first = change(DEFAULT_THEME);
+    const slow = linkTo(sheetOf(DEFAULT_THEME));
     const second = change('today');
     send(linkTo(APP_CSS), 'error');
     send(slow, 'load');
@@ -686,23 +687,23 @@ describe('a later call wins over one still waiting', () => {
   it('for the same theme twice: the first gives false and one sheet of it is worn', async () => {
     await wearing('quay');
     const moved = vi.fn();
-    const first = change('harbour', { moved });
-    const slow = linkTo(sheetOf('harbour'));
-    const second = change('harbour', { moved });
-    const fast = linkTo(sheetOf('harbour'));
+    const first = change(DEFAULT_THEME, { moved });
+    const slow = linkTo(sheetOf(DEFAULT_THEME));
+    const second = change(DEFAULT_THEME, { moved });
+    const fast = linkTo(sheetOf(DEFAULT_THEME));
     expect(fast).not.toBe(slow);
     send(fast, 'load');
     send(slow, 'error');
     await tick();
     expect(first.value).toBe(false);
     expect(second.value).toBe(true);
-    expect(page()).toEqual(themed('harbour'));
+    expect(page()).toEqual(themed(DEFAULT_THEME));
     expect(moved).toHaveBeenCalledTimes(1);
   });
 
   it('leaves no timer of the call that lost, from the moment it lost', async () => {
     await wearing('quay');
-    const first = change('harbour');
+    const first = change(DEFAULT_THEME);
     expect(vi.getTimerCount()).toBe(1);
     const second = change('today');
     expect(vi.getTimerCount()).toBe(1);
@@ -718,28 +719,28 @@ describe('the sheet of the look that was worn before', () => {
   it('does not take the new attribute or bar colours with a late error', async () => {
     await wearing('quay');
     const old = linkTo(sheetOf('quay'));
-    const seen = change('harbour');
-    send(linkTo(sheetOf('harbour')), 'load');
+    const seen = change(DEFAULT_THEME);
+    send(linkTo(sheetOf(DEFAULT_THEME)), 'load');
     await tick();
     expect(seen.value).toBe(true);
     send(old, 'error');
     await tick();
-    expect(page()).toEqual(themed('harbour'));
-    expect(look.worn()).toBe('harbour');
+    expect(page()).toEqual(themed(DEFAULT_THEME));
+    expect(look.worn()).toBe(DEFAULT_THEME);
   });
 
   it.each([
-    ['load', true, themed('harbour'), 'harbour'],
+    ['load', true, themed(DEFAULT_THEME), DEFAULT_THEME],
     ['error', false, PLAIN, null],
   ] as const)('failing while the next is waiting is taken off; the next then answers with %s', async (answer, result, now, worn) => {
     send(base, 'load');
     look.dress({ choice: 'quay', themes: THEMES, baseLoaded: true, attach });
     const old = linkTo(sheetOf('quay'));
-    const seen = change('harbour');
+    const seen = change(DEFAULT_THEME);
     send(old, 'error');
     await tick();
     expect(look.worn()).toBeNull();
-    send(linkTo(sheetOf('harbour')), answer);
+    send(linkTo(sheetOf(DEFAULT_THEME)), answer);
     await tick();
     expect(seen.value).toBe(result);
     expect(page()).toEqual(now);
@@ -748,7 +749,7 @@ describe('the sheet of the look that was worn before', () => {
 });
 
 describe('from today to a theme, where base.css comes in anew', () => {
-  const BOTH = joined(TODAY, BASE_CSS, sheetOf('harbour'));
+  const BOTH = joined(TODAY, BASE_CSS, sheetOf(DEFAULT_THEME));
 
   it.each([
     ['base.css', 0],
@@ -756,7 +757,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
   ] as const)('changes nothing drawn after %s alone, and swaps all at once after both', async (_name, first) => {
     await wearing('today');
     const calls: unknown[] = [];
-    const seen = change('harbour', { moved: () => calls.push(page()) });
+    const seen = change(DEFAULT_THEME, { moved: () => calls.push(page()) });
     const sheets = waiting();
     expect(sheets).toHaveLength(2);
     send(sheets[first]!, 'load');
@@ -768,9 +769,9 @@ describe('from today to a theme, where base.css comes in anew', () => {
     send(sheets[1 - first]!, 'load');
     await tick();
     expect(seen.value).toBe(true);
-    expect(page()).toEqual(themed('harbour'));
-    expect(calls).toEqual([themed('harbour')]);
-    expect(look.worn()).toBe('harbour');
+    expect(page()).toEqual(themed(DEFAULT_THEME));
+    expect(calls).toEqual([themed(DEFAULT_THEME)]);
+    expect(look.worn()).toBe(DEFAULT_THEME);
     expect(links()).toEqual(sheets);
     expect(sheets.map((l) => l.getAttribute('data-look'))).toEqual(['base', null]);
     expect(vi.getTimerCount()).toBe(0);
@@ -783,7 +784,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
   ] as const)('gives false when base.css %s, and the next change to a theme works', async (_name, answer) => {
     await wearing('today');
     const moved = vi.fn();
-    const seen = change('harbour', { moved });
+    const seen = change(DEFAULT_THEME, { moved });
     const [freshBase, sheet] = waiting();
     send(sheet!, 'load');
     await tick();
@@ -794,18 +795,18 @@ describe('from today to a theme, where base.css comes in anew', () => {
     expect(look.worn()).toBe('today');
     expect(moved).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
-    const next = change('harbour', { moved });
+    const next = change(DEFAULT_THEME, { moved });
     loadAll();
     await tick();
     expect(next.value).toBe(true);
-    expect(page()).toEqual(themed('harbour'));
+    expect(page()).toEqual(themed(DEFAULT_THEME));
     expect(moved).toHaveBeenCalledTimes(1);
   });
 
   it('gives false when base.css is not there 4001 ms after the call, and the next change to a theme works', async () => {
     await wearing('today');
     const moved = vi.fn();
-    const seen = change('harbour', { moved });
+    const seen = change(DEFAULT_THEME, { moved });
     const [freshBase, sheet] = waiting();
     await tick(3000);
     send(sheet!, 'load');
@@ -829,7 +830,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
   it('gives false when a later call for today wins while it waits', async () => {
     await wearing('today');
     const moved = vi.fn();
-    const first = change('harbour', { moved });
+    const first = change(DEFAULT_THEME, { moved });
     const [freshBase, sheet] = waiting();
     send(sheet!, 'load');
     await tick();
@@ -848,7 +849,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
 
   it('wears the second theme when it is asked for before the first is there', async () => {
     await wearing('today');
-    const first = change('harbour');
+    const first = change(DEFAULT_THEME);
     const lost = waiting();
     send(lost[0]!, 'load');
     const second = change('quay');
@@ -863,7 +864,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
 
   it('works each time: today, a theme, today, a theme', async () => {
     await wearing('today');
-    for (const id of ['harbour', 'today', 'quay', 'today', 'harbour']) {
+    for (const id of [DEFAULT_THEME, 'today', 'quay', 'today', DEFAULT_THEME]) {
       const seen = change(id);
       loadAll();
       await tick();
@@ -876,7 +877,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
   it('takes the first link out again when the second cannot be attached', async () => {
     await wearing('today');
     let times = 0;
-    const seen = change('harbour', {
+    const seen = change(DEFAULT_THEME, {
       attach: (link: HTMLLinkElement) => {
         times += 1;
         if (times === 2) throw new Error('attach broke');
@@ -894,7 +895,7 @@ describe('from today to a theme, where base.css comes in anew', () => {
     await wearing('today');
     base.removeAttribute('href');
     const attached = vi.fn(attach);
-    const seen = change('harbour', { attach: attached });
+    const seen = change(DEFAULT_THEME, { attach: attached });
     await tick();
     expect(seen.value).toBe(false);
     expect(attached).not.toHaveBeenCalled();
@@ -917,7 +918,7 @@ describe('while base.css never loaded', () => {
     expect(page()).toEqual(TODAY);
   });
 
-  it.each(['harbour', 'quay'])('gives false for the theme %s and attaches nothing', async (id) => {
+  it.each([DEFAULT_THEME, 'quay'])('gives false for the theme %s and attaches nothing', async (id) => {
     await withoutBase('load');
     const attached = vi.fn(attach);
     const moved = vi.fn();

@@ -31,6 +31,8 @@ const USAGE = `usage:
   wideawake heavy [--repo <path>] [--now <iso>]
   wideawake answer-key
 `;
+// keeper is the installed command's alone: this repository has `node mac/keeper.ts --list <path>`.
+const usageText = (): string => (folderWasNamed() ? `${USAGE}  wideawake keeper [--project <name>]\n` : USAGE);
 
 // A flag's value: undefined when the flag is absent, null when it has no value (missing or another flag).
 function flag(args: string[], name: string): string | undefined | null {
@@ -68,7 +70,7 @@ async function command(argv: string[]): Promise<number> {
   const split = (mp === undefined ? { rest: argv } : mp.splitGlobal(argv)) as Split;
   if (split === 'usage') {
     process.stderr.write('wideawake: --list and --project go together before the command\n');
-    process.stderr.write(USAGE);
+    process.stderr.write(usageText());
     return 2;
   }
   const refuse = (line: string): number => {
@@ -105,7 +107,7 @@ async function command(argv: string[]): Promise<number> {
   };
   if (cmd === 'allowance') {
     if (rest.length !== 1 || !/^\d+(\.\d+)?$/.test(rest[0]!)) {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     }
     try {
@@ -119,7 +121,7 @@ async function command(argv: string[]): Promise<number> {
   }
   if (cmd === 'chat' || cmd === 'lead') {
     const usage = (): number => {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     };
     const sub = cmd === 'chat' ? rest[0] : undefined;
@@ -185,7 +187,7 @@ async function command(argv: string[]): Promise<number> {
     const known = new Set(['--prefix', '--expect']);
     const stray = rest.slice(1).some((a, i, all) => (a.startsWith('--') ? !known.has(a) : !known.has(all[i - 1] ?? '')));
     if (!['plant', 'check', 'remove'].includes(action ?? '') || prefix === null || expectArg === null || stray || (expectArg !== undefined && action !== 'check')) {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     }
     try {
@@ -220,7 +222,7 @@ async function command(argv: string[]): Promise<number> {
     const repoArg = flag(rest, '--repo');
     const nowArg = flag(rest, '--now');
     if (project === null || repoArg === null || nowArg === null) {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     }
     const name = project ?? listed?.id ?? projects()[0]!;
@@ -262,11 +264,11 @@ async function command(argv: string[]): Promise<number> {
     const values = new Set(['--project', '--file', '--sha256', '--database', '--config']);
     const stray = rest.some((a, i) => (a.startsWith('--') ? !known.has(a) : !values.has(rest[i - 1] ?? '')));
     if (!database || !config || file === null || project === null || sha === null || modes !== 1 || stray) {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     }
     if ((project !== undefined && !build) || (file !== undefined) !== (sha !== undefined)) {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     }
     const now = new Date();
@@ -314,7 +316,7 @@ async function command(argv: string[]): Promise<number> {
     const known = new Set(['--repo', '--now']);
     const stray = rest.some((a, i) => (a.startsWith('--') ? !known.has(a) : !known.has(rest[i - 1] ?? '')));
     if (repoArg === null || nowArg === null || stray) {
-      process.stderr.write(USAGE);
+      process.stderr.write(usageText());
       return 2;
     }
     const now = nowArg === undefined ? new Date() : new Date(nowArg);
@@ -370,7 +372,7 @@ async function command(argv: string[]): Promise<number> {
       return 1;
     }
   }
-  process.stderr.write(USAGE);
+  process.stderr.write(usageText());
   return 2;
 }
 

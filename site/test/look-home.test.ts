@@ -3,10 +3,10 @@
 import { readFileSync } from 'node:fs';
 import { exampleDisplayV2 } from '../../format/example-display-v2.ts';
 import { rulesOf } from './css-rules.ts';
-import { ANSWERING_ON } from './fake-answering.ts';
+import { ANSWERING_ON, fakeDeps } from './fake-answering.ts';
 import { h } from '../public/app/h.js';
 import { makeActions } from '../public/app/write.js';
-import { answeringChanged } from '../public/app/view-confirm.js';
+import { answeringChanged, useAnswering } from '../public/app/view-confirm.js';
 import { setHomeRefresh, useAnswerPhase, useAnsweredNow, useNeedsYou } from '../public/app/view-run.js';
 import { macLine, renderHome } from '../public/app/view-home.js';
 import { staleEl } from '../public/app/view-status.js';
@@ -140,10 +140,9 @@ describe('the example day', () => {
     expect(goal.textContent).toContain('3 of 5 done');
     expect(root.textContent).toContain('Needs you');
     expect(link(root, '#/list')!.textContent).toContain('5 decisions');
-    const first = link(root, '#/run/v2-confirm')!;
+    const first = root.querySelector('.plain-panel article[data-item="v2-confirm"]')!;
     expect(first.textContent).toContain('Alpha');
     expect(first.textContent).toContain(Q1);
-    expect(words(link(root, '#/run'))).toBe('Start');
     expect(root.textContent).toContain('Areas');
     expect(link(root, '#/group/alpha')!.textContent).toContain('Alpha');
     expect(link(root, '#/group/alpha')!.textContent).toContain('2 decisions');
@@ -161,7 +160,7 @@ describe('the example day', () => {
     expect(link(root, '#/tokens')!.textContent).toContain('Unavailable');
     expect(link(root, '#/settings')!.textContent).toContain('Settings');
     expect(hrefs(root)).toEqual([
-      '#/plan', '#/list', '#/run/v2-confirm', '#/run',
+      '#/plan', '#/item/v2-confirm', '#/list',
       '#/group/alpha', '#/group/beta', '#/group/%23loose', '#/group/gamma',
       '#/decided', '#/tokens', '#/settings',
     ]);
@@ -197,7 +196,7 @@ describe('made-up days', () => {
     expect(link(root, '#/list')!.textContent).toContain('22 decisions');
     expect(link(root, '#/group/g0')!.textContent).toContain('11 decisions');
     expect(link(root, '#/group/g1')!.textContent).toContain('11 decisions');
-    expect(link(root, '#/run/g0-0')!.textContent).toContain('Question g0-0');
+    expect(root.querySelector('.plain-panel article[data-item="g0-0"]')!.textContent).toContain('Question g0-0');
   });
 
   it('with 9 areas of none, one and many', async () => {
@@ -234,7 +233,7 @@ describe('made-up days', () => {
     expect(link(root, '#/group/alpha')!.textContent).toContain('1 not now');
     expect(link(root, '#/group/alpha')!.textContent).toContain('1 sending');
     expect(link(root, '#/run/v2-confirm')).toBeNull();
-    expect(words(link(root, '#/run'))).toBe('Start');
+    expect(root.querySelector('.plain-panel article')!.getAttribute('data-item')).toBe('v2-session');
   });
 
   it('counts an answer being checked, and adds those away to sending on the whole, not on an area', async () => {
@@ -366,7 +365,7 @@ describe('made-up days', () => {
       plan: { now: { id: 'p-1', title: '<b>Goal</b>', done: 1, total: 2 }, next: [], later: [] },
     });
     const root = await draw(state);
-    expect(link(root, '#/run/a')!.textContent).toContain('<b>Bold</b> move?');
+    expect(root.querySelector('.plain-panel article[data-item="a"]')!.textContent).toContain('<b>Bold</b> move?');
     expect(link(root, '#/group/alpha')!.textContent).toContain('<b>Alpha</b>');
     expect(link(root, '#/plan')!.textContent).toContain('<b>Goal</b>');
     expect(root.querySelector('b')).toBeNull();
@@ -386,8 +385,12 @@ describe('made-up days', () => {
     for (const need of ['#/list', '#/run', '#/plan', '#/group/alpha', '#/group/gamma', '#/decided', '#/tokens', '#/settings', '#/heavy/g%201', '#/run/v2-tap', '#/answers']) {
       expect([...today], need).toContain(need);
     }
-    const plain = hrefs(await draw(state, { entries: entries() }));
-    for (const href of today) expect(plain, href).toContain(href);
+    const root = await draw(state, { entries: entries() });
+    const plain = hrefs(root);
+    // Start is gone: the first waiting decision stands in the panel.
+    for (const href of today) if (href !== '#/run') expect(plain, href).toContain(href);
+    const standing = root.querySelector('.plain-panel article')!.getAttribute('data-item');
+    expect('#/run/' + standing).toBe((await dayOf(state)).first.href);
   });
 
   it('without a display says "Nothing here yet." and keeps the Settings row', async () => {
@@ -444,14 +447,14 @@ describe('the plain home follows a hold change in place', () => {
     useAnsweredNow((id) => id === 'v2-confirm');
     answeringChanged();
     expect(root.innerHTML).toBe(before);
-    expect(before).toContain('Start');
+    expect(before).toContain('data-item="v2-confirm"');
   });
 
   it('puts the focus back on the same one of two links that lead to one place', async () => {
-    useNeedsYou(() => [{ item: 'v2-confirm', at: 1 }]);
-    const root = await draw(answering());
-    const both = () => [...root.querySelectorAll('a[href="#/run/v2-confirm"]')] as HTMLElement[];
-    expect(both().map((a) => a.textContent!.includes('not delivered'))).toEqual([false, true]);
+    const entry = h('a', { class: 'card entry', href: '#/settings' }, 'A made entry');
+    const root = await draw(answering(), { entries: [entry] });
+    const both = () => [...root.querySelectorAll('a[href="#/settings"]')] as HTMLElement[];
+    expect(both().map((a) => a.textContent!.includes('Settings'))).toEqual([false, true]);
     both()[1]!.focus();
     answeringChanged();
     expect(document.activeElement).toBe(both()[1]);
@@ -463,14 +466,13 @@ describe('the plain home follows a hold change in place', () => {
 
 describe('what stands on the plain home', () => {
   it.each([
-    ['of two sentences', 'Which colour? The rest is detail.', 'Which colour?', 'The rest'],
-    ['of two lines', 'Which colour\nand the rest below', 'Which colour', 'below'],
-  ])('shortens a question %s as headLine does', async (_name, question, short, rest) => {
+    ['of two sentences', 'Which colour? The rest is detail.', 'Which colour?'],
+    ['of two lines', 'Which colour\nand the rest below', 'Which colour'],
+  ])('shows a question %s whole, though the day holds it shortened as headLine does', async (_name, question, short) => {
     const state = stateOf({}, { groups: [group('alpha', 'Alpha')], items: [item('a', 'alpha', question)] });
     expect((await dayOf(state)).first.question).toBe(short);
-    const first = link(await draw(state), '#/run/a')!;
-    expect(first.textContent).toBe('Alpha' + short);
-    expect(first.textContent).not.toContain(rest);
+    const card = (await draw(state)).querySelector('article.run-card[data-item="a"]')!;
+    expect(card.querySelector('.question')!.textContent).toBe(question);
   });
 
   const heavy = {
@@ -479,27 +481,30 @@ describe('what stands on the plain home', () => {
     pausedSince: null,
   };
 
-  it('puts the notices in order, stale, Mac, heavy, then the goal and Start, and not delivered under them, before the areas', async () => {
+  it('puts the notices in order, stale, Mac, heavy, then the goal and the panel, and not delivered under them, before the areas', async () => {
     useNeedsYou(() => [{ item: 'v2-tap', at: 1 }]);
     const root = await draw(answering({ receivedAt: '2026-12-20T00:00:00Z', mac: { seenAt: FRESH, wake: 'on' }, heavy }));
-    const order = ['.status.stale', '.mac-line', 'a[href="#/heavy/g1"]', 'a[href="#/plan"]', '.plain-start', '.plain-attention', 'a[href="#/group/alpha"]'];
+    const order = ['.status.stale', '.mac-line', 'a[href="#/heavy/g1"]', 'a[href="#/plan"]', '.plain-panel', '.plain-attention', 'a[href="#/group/alpha"]'];
     const found = order.map((s) => root.querySelector(s));
     expect(found.every((el) => el !== null)).toBe(true);
     for (let i = 1; i < found.length; i++) {
       expect(found[i - 1]!.compareDocumentPosition(found[i]!) & Node.DOCUMENT_POSITION_FOLLOWING, `${order[i - 1]} before ${order[i]}`).toBeTruthy();
     }
-    // Directly after the section that holds Start.
-    expect(root.querySelector('.plain-attention')!.previousElementSibling).toBe(root.querySelector('.plain-start')!.closest('section'));
+    // Directly after the panel.
+    expect(root.querySelector('.plain-attention')!.previousElementSibling).toBe(root.querySelector('.plain-panel'));
   });
 
-  // The link comes and goes: above Start it would push Start away under a finger.
-  describe('not delivered never moves Start', () => {
+  // The link comes and goes: above the panel it would push the answers away under a finger.
+  describe('not delivered never moves the panel', () => {
+    // With answering plugged in, so that the panel has its answers to measure down to.
+    beforeEach(async () => useAnswering((await fakeDeps()).deps));
+    afterEach(() => useAnswering(null));
     const state = () => answering();
     const failing = () => useNeedsYou(() => [{ item: 'v2-tap', at: 1 }]);
-    /** The kinds of the nodes from the top of the home to Start, Start included. */
+    /** The kinds of the nodes from the top of the home to the panel's first answer or "Read and answer", included. */
     const downToStart = (root: Element) => {
       const all = [...root.querySelectorAll('*')];
-      const start = all.indexOf(root.querySelector('.plain-start')!);
+      const start = all.indexOf(root.querySelector('.plain-panel .plain-answers > button, .plain-panel .plain-read')!);
       expect(start).toBeGreaterThan(0);
       return all.slice(0, start + 1).map((el) => `${el.localName}.${el.className}`);
     };
@@ -552,7 +557,7 @@ describe('what stands on the plain home', () => {
     const state = stateOf();
     expect((await dayOf(state)).count).toEqual({ left: 4, held: 0, sending: 0, checking: 0 });
     const root = await draw(state);
-    expect(link(root, '#/list')!.textContent).toBe('4 decisions');
+    expect(link(root, '#/list')!.textContent).toBe('All 4 decisions');
     expect(root.textContent).not.toContain('sending');
     expect(root.textContent).not.toContain('being checked');
   });

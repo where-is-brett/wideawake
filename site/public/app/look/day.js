@@ -40,6 +40,7 @@ import { heavyGroups } from '../heavy.js';
  *   heavy: number,
  *   stale: boolean,
  *   mac: boolean,
+ *   at: string | null,
  * }} DayView
  */
 
@@ -228,5 +229,7 @@ export function dayView(state, now) {
     heavy: heavyCards(state),
     stale: staleLine(state, now) !== null,
     mac: macLine(state, now)?.marked === true,
+    // The decision a home's panel stands on; only a home with one knows it.
+    at: null,
   });
 }

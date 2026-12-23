@@ -127,12 +127,12 @@ describe('the package of this repository', () => {
     expect(walk(path.join(pkg, 'guard'))).toEqual(['client.d.mts', 'client.mjs']);
   });
 
-  it('has no test file, no .ts source, no adapter, and none of ledger, keeper, rebuild, guard-install', () => {
+  it('has no test file, no .ts source, no adapter, and none of ledger, guard-install', () => {
     const barred = files.filter((f) =>
       /\.test\./.test(f)
       || (/\.[mc]?ts$/.test(f) && !/\.d\.[mc]?ts$/.test(f))
       || /^(adapters|examples|scripts|core|node_modules)\//.test(f)
-      || /^mac\/(ledger|keeper|rebuild)/.test(f)
+      || /^mac\/ledger/.test(f)
       || f === 'mac/install/guard-install'
       || f === 'package/tsconfig.json'
       || f === 'package/README.md');

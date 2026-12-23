@@ -26,7 +26,7 @@ flowchart LR
 | Display format | The one shape the site shows: groups, items with their fields, decided items, usage. Versions 1 and 2; format 2 takes the optional `heavy`, `reworked` and `plan`, a group's `place`, and on a decided item `by`, `question` and `why` | `format/display.ts` |
 | Contract | Data rules shared by the page, the site and the Mac side, as one plain JavaScript file with no imports, so one text runs under WebCrypto and Node | `format/contract.js` |
 | Build | Reads a project's `main` read-only and writes its display | `mac/build.ts`, through an adapter chosen in `mac/registry.ts` |
-| Keeper | Rebuilds each listed project's display when its `main` moves; not ready to use yet | `mac/keeper.ts`, `mac/rebuild.ts`, `mac/main-commit.ts`, `mac/list-file.ts` |
+| Keeper | Rebuilds a project's display when its `main` moves and every hour, and does not send it; `wideawake keeper` in a dashboard's folder | `mac/keeper.ts`, `mac/rebuild.ts`, `mac/main-commit.ts`, `mac/list-file.ts` |
 | Courier | Carries the display out and answers and chat in, one child per project | `mac/courier/courier` |
 | Wake | Tells a project's lead that something waits, with one fixed sentence and nothing of the answer or chat in it | `mac/courier/wake` |
 | Site | Routes, the per-project store, the page | `site/src/`, `site/public/` |

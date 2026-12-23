@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { builtCommit, mainCommit } from './main-commit.ts';
+import { builtCommit, gitFolder, mainCommit } from './main-commit.ts';
 
 const REFUSAL = /^main cannot be read$/;
 const MiB = 1024 * 1024;
@@ -180,5 +180,40 @@ describe('builtCommit', () => {
     ['a line end', display(`${COMMIT.slice(0, 7)}\n`)],
   ])('is null for a damaged file: %s', (_name, text) => {
     expect(builtCommit(file(text))).toBeNull();
+  });
+});
+
+// One rule for the folder main can be read in, for mainCommit and for a caller that must say so before it asks.
+describe('gitFolder', () => {
+  it('gives the .git of a full path whose .git is a real folder, and mainCommit reads there', async () => {
+    const repo = makeRepo();
+    expect(gitFolder(repo)).toBe(join(repo, '.git'));
+    expect(gitFolder(`${repo}/`)).toBe(join(repo, '.git'));
+    expect(await mainCommit(repo)).toBe(git(repo, 'rev-parse', 'refs/heads/main'));
+  });
+
+  it.each([
+    ['a folder inside a repository', (): string => {
+      const sub = join(makeRepo(), 'sub');
+      mkdirSync(sub);
+      return sub;
+    }],
+    ['a relative path', (): string => relative(process.cwd(), makeRepo())],
+    ['.', (): string => '.'],
+    ['a .git that is a file', (): string => {
+      const repo = fresh();
+      git(repo, 'init', '-q', '-b', 'main', '--separate-git-dir', join(fresh(), 'kept.git'));
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'first');
+      return repo;
+    }],
+    ['a .git that is a link', (): string => {
+      const repo = fresh();
+      symlinkSync(join(makeRepo(), '.git'), join(repo, '.git'));
+      return repo;
+    }],
+  ])('is null for %s, which mainCommit refuses as before', async (_what, made) => {
+    const repo = made();
+    expect(gitFolder(repo)).toBeNull();
+    await expect(mainCommit(repo)).rejects.toThrow(REFUSAL);
   });
 });

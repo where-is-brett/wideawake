@@ -57,7 +57,7 @@ test('the spawn helper reports success for a throwaway test file that passes', (
 
 // ---- the two guards against the child running itself ----
 
-test('the file list names the kit test files and leaves out the two SHA-256 runs, sha256.test.mjs and upgrade-trial.test.mjs', () => {
+test('the file list names the kit test files and leaves out the two SHA-256 runs, sha256.test.mjs and the upgrade-trial files', () => {
   const names = kitTestFiles().map((f) => path.basename(f));
   assert.ok(names.length > 0);
   for (const out of EXCLUDED) assert.ok(!names.includes(out), `${out} is in the list`);
@@ -67,7 +67,10 @@ test('the file list names the kit test files and leaves out the two SHA-256 runs
 });
 
 test('every other test file that names a kit is in exactly one of the two lists', () => {
-  const out = ['sha256-run.test.mjs', 'sha256-upgrade-run.test.mjs', 'sha256.test.mjs', 'upgrade-trial.test.mjs'];
+  const out = [
+    'sha256-run.test.mjs', 'sha256-upgrade-run.test.mjs', 'sha256.test.mjs',
+    'upgrade-trial.test.mjs', 'upgrade-trial-repos.test.mjs', 'upgrade-trial-runs.test.mjs',
+  ];
   const naming = fs.readdirSync(here).filter((n) => {
     if (!n.endsWith('.test.mjs')) return false;
     const text = fs.readFileSync(path.join(here, n), 'utf8');

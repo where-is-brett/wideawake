@@ -2,7 +2,7 @@
 // A touch swipe on a run card: a horizontal swipe moves to the card the chevrons go to, exactly as the arrow keys do
 // (it sets the hash to the href of `a.run-next` or `a.run-back`, only when that chevron is a link), with the card
 // motion as Confirm's advance has it. It never records, undoes, puts aside or presses anything: the click an owned
-// gesture leaves behind is swallowed, once, however late it comes, and the next press ends that.
+// gesture leaves behind is swallowed, once, however late it comes, and the next pointer press ends that.
 import { CARD_EASE, CARD_MS, move } from './motion.js';
 
 /** Presses this close to either screen edge are the browser's own (history back), in px. */
@@ -23,7 +23,8 @@ const SWIPE = Symbol('swipe');
 
 /**
  * The swallower of one owned gesture: it swallows exactly one click (the gesture's own, however late it comes), then
- * takes itself away. Its state lives in its own listeners, so nothing outlives them.
+ * takes itself away. A click no pointer made passes and leaves it waiting. Its state lives in its own listeners, so
+ * nothing outlives them.
  *
  * It ends unswallowed at the next press, by this rule: a `pointerdown` that a swiped card tracks (a touch on the card,
  * away from the edges, while the card follows no other pointer) defers: if that press becomes owned, the waiting
@@ -39,6 +40,8 @@ function armSwallower() {
   };
   /** @param {Event} e */
   const onClick = (e) => {
+    // A click no pointer made (Enter, Space, some screen readers) counts no presses: not the gesture's own, it passes.
+    if (/** @type {MouseEvent} */ (e).detail === 0) return;
     const mark = /** @type {any} */ (e);
     if (mark[TAKEN] === true) return;
     mark[TAKEN] = true;

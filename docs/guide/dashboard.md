@@ -244,7 +244,7 @@ It prints nothing when the adapter fits the package.
 npx --no-install wideawake build
 ```
 
-It prints `display.json sha256` and 64 characters. The list is now in `~/wideawake/shop/spool/display.json`. Nothing has left your Mac, and no page can be seen yet. Two more files there are the tool's own: `news.json`, and `project-folder.json`, which says which folder's project this is.
+It prints `display.json sha256` and 64 characters. The list is now in `~/wideawake/shop/spool/display.json`. Nothing has left your Mac, and no page can be seen yet. Two more files there are the tool's own: `news.json`, and `project-folder.json`, which says which folder's project this is. [The keeper](#keep-the-list-built) adds a third, `keeper.lock`, by which a second keeper is refused.
 
 **Compare `PROJECT` in `deploy/wrangler.toml` with the other two names now.** The command checks that the folder and the `id` are the same, but not `PROJECT`: with another name there all goes well until the page on your phone stays empty.
 
@@ -411,7 +411,7 @@ A day is written `2026-12-20`, a time as `now.toISOString()` gives it. One text 
 - **The data folder** is `~/wideawake/shop/spool`. `SPOOL` in the adapter names another one.
 - `npx --no-install tsc` and `npx --no-install wideawake build` tell you what does not fit, before anything is sent.
 - The whole list may be 1 MiB at most.
-- An item's `order` and `waiting` are whole numbers from 0 to 9999, and `usedPercent` in `usage.allowance` is below 1000. The script that sends from the Mac takes no more than that, so the build refuses it.
+- An item's `order` and `waiting` are whole numbers from 0 to 9999, and `usedPercent` in `usage.allowance` is below 1000 with at most two decimal places. The script that sends from the Mac takes no more than that, so the build refuses it.
 
 An adapter must export `timeZone` and `build`. Everything else can be left out:
 
@@ -435,6 +435,84 @@ What your code may import:
 | `wideawake/guard-client` | The client of [the guard](../design/threat-model.md) |
 | `wideawake/testing` | Made-up keys and answers, for your tests |
 
+## Keep the list built
+
+**The keeper builds the list and does not send it.** `wideawake push --build` of step 10 makes a list of its own, so if you send by hand with it you do not need the keeper. The keeper's list lies in `~/wideawake/shop/spool/display.json`, for the Mac's jobs that send it, which have [no steps here yet](#not-written-yet). Until then `npx --no-install wideawake push --file <that file> --sha256 <its hash> --database wideawake-shop --config deploy/wrangler.toml` sends it, as step 10 says; `shasum -a 256 <that file>` gives the hash. **[account]**
+
+`wideawake keeper` builds the list when it starts, when `main` has moved, and an hour after the last good build, so that what changes without a commit is in it too. After the Mac wakes, a list that is older than an hour is built again within seconds. Start it in your dashboard's folder:
+
+```bash
+npx --no-install wideawake keeper
+```
+
+It runs until you press Ctrl-C. It writes a line when it starts; one for the first build of a new list, for a build after `main` has moved and for the first good build after a failure; and one when a build fails, with the reason. Any other good build by the clock writes nothing. A failed build is tried again after 1, 5 and then every 15 minutes. `npx --no-install wideawake build`, run by hand, often says more.
+
+It refuses to start, in one line, in a git worktree, with `WIDEAWAKE_ADAPTERS` set, without `defaultRepo` in the adapter, when `defaultRepo` is not the full path of the top folder of a git repository (a worktree, or a folder inside a repository, is not one), when the adapter cannot be loaded, and while another keeper has the data folder. With two adapters in one folder it needs `--project <name>`. It ends by itself when another version of the package is installed, when the Node it runs on is removed, or when your dashboard's folder is gone.
+
+- **After a change of `defaultRepo` or `SPOOL`**, start the keeper again: it reads both once.
+- **Before you move your dashboard's folder**, stop the keeper. Afterwards start it in the new place; a job needs the new folder in its file first. If it then says that the data folder belongs to another project, that line also says which file to remove.
+- **A build under the keeper gets only** `HOME`, `USER` and `PATH=/usr/bin:/bin`, and `WIDEAWAKE_SPOOL` if you set it. A program from Homebrew needs its full path in your adapter.
+
+### As a job of your Mac
+
+This job file starts the keeper when you log in, and starts it again whenever it ends. It has been checked for its form; **it has not been run as a job yet.** macOS may keep a job out of Desktop, Documents and Downloads, so keep the dashboard's folder elsewhere.
+
+**`~/Library/LaunchAgents/example.shop.keeper.plist`**, with your own folders in the place of `/Users/owner`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>example.shop.keeper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/owner/dashboard/node_modules/wideawake/package/bin.js</string>
+    <string>keeper</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/owner/dashboard</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>/Users/owner/wideawake/shop/keeper.log</string>
+  <key>StandardErrorPath</key><string>/Users/owner/wideawake/shop/keeper.log</string>
+</dict>
+</plist>
+```
+
+- **Node** is named by a path that stays the same over an upgrade: `/opt/homebrew/bin/node` for Homebrew on an Apple chip. `command -v node` tells you yours. A path with a version number in it stops working at the next upgrade.
+- **The folder of the log** must be there: the first `wideawake build` of step 4 made it. Nothing cuts the log: it only grows.
+- **With two adapters**, add `<string>--project</string>` and `<string>shop</string>` after `keeper`.
+
+Start it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/example.shop.keeper.plist
+```
+
+See whether it runs, and what it last did:
+
+```bash
+launchctl print gui/$(id -u)/example.shop.keeper
+```
+
+```bash
+tail ~/wideawake/shop/keeper.log
+```
+
+Stop it for good: unload it, and remove the file, or it starts again at your next login.
+
+```bash
+launchctl bootout gui/$(id -u)/example.shop.keeper
+```
+
+```bash
+rm ~/Library/LaunchAgents/example.shop.keeper.plist
+```
+
+`keeper: another keeper has this data folder` in the log, again and again, means that a second one runs, for instance one you started by hand: the job tries each minute and is refused. Stop the one by hand with Ctrl-C, and the job's next try starts. If it is a second job for the same project, unload one of the two as above.
+
 ## The commands
 
 `npx --no-install wideawake` with no more words prints them all. The ones you may need now:
@@ -443,6 +521,7 @@ What your code may import:
 |---|---|
 | `wideawake build` | Makes the list, and sends nothing |
 | `wideawake push` | Sends the list to your site **[account]** |
+| `wideawake keeper` | [Keeps the list built](#keep-the-list-built), and sends nothing |
 | `wideawake allowance` | Notes how much of your weekly allowance is used, from 0 to 100. It shows once your adapter fills in `usage` |
 | `wideawake answers` | Reads the answers given on the page, once you can give them there. It runs `adapters/<name>/answers/wideawake-answers.ts`, which you write |
 

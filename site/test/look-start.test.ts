@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readChoice, writeChoice } from '../public/app/look/choice.js';
+import { DEFAULT_THEME } from '../public/app/look/themes.js';
 
 // Read by a path in a variable, so that each case fails on its own while a module is missing.
 const DRESS_JS = '../public/app/look/dress.js';
@@ -20,7 +21,7 @@ const FETCH_JS = '../public/app/page-fetch.js';
 const HELD_JS = '../public/app/view-held.js';
 
 const THEMES = [
-  { id: 'harbour', name: 'Harbour', bar: { light: '#DDEEF0', dark: '#0A1A1C' } },
+  { id: DEFAULT_THEME, name: 'Harbour', bar: { light: '#DDEEF0', dark: '#0A1A1C' } },
   { id: 'quay', name: 'Quay', bar: { light: '#F0E8DD', dark: '#1C140A' } },
 ];
 const WORDS = ['harbour', 'quay', 'today'];
@@ -399,11 +400,11 @@ describe('dress', () => {
 
   describe('a theme', () => {
     it.each([
-      ['harbour', 'harbour'],
+      [DEFAULT_THEME, DEFAULT_THEME],
       ['quay', 'quay'],
-      ['gone', 'harbour'],
-      ['../quay', 'harbour'],
-      [null, 'harbour'],
+      ['gone', DEFAULT_THEME],
+      ['../quay', DEFAULT_THEME],
+      [null, DEFAULT_THEME],
     ])('the choice %j dresses the page in %s, before its sheet has answered', async (choice, id) => {
       const theme = THEMES.find((t) => t.id === id)!;
       const d = await dressing({ choice, themes: THEMES, baseLoaded: true, attach });
@@ -562,6 +563,8 @@ describe('start.js', () => {
       plan: (await import(/* @vite-ignore */ PLAN_JS)).planScreen,
       // Made anew at each start, so it has no name to be compared with.
       settings: expect.any(Function),
+      run: expect.any(Function),
+      item: expect.any(Function),
     },
   });
 

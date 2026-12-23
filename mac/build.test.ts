@@ -167,6 +167,7 @@ test.each([
   ['order', (d: Display) => { d.items[0]!.order = 9999; }],
   ['waiting', (d: Display) => { d.items[0]!.waiting = 9999; }],
   ['usedPercent', (d: Display) => { d.usage!.allowance!.usedPercent = 999.9; }],
+  ['usedPercent with two places', (d: Display) => { d.usage!.allowance!.usedPercent = 999.99; }],
 ])('%s at its highest is written, and the courier takes it', async (_name, change) => {
   const d = made(change);
   expect(await buildOf(d)).toEqual({ sha256: expect.any(String) as string, path: join(spool, 'display.json') });
@@ -178,6 +179,7 @@ test.each([
   ['waiting one beyond', (d: Display) => { d.items[1]!.waiting = 10_000; }, `items[1].waiting: ${WHOLE}`, 'items[1].waiting'],
   ['a broken waiting', (d: Display) => { d.items[0]!.waiting = 2.5; }, `items[0].waiting: ${WHOLE}`, 'items[0].waiting'],
   ['usedPercent one beyond', (d: Display) => { d.usage!.allowance!.usedPercent = 1000; }, 'usage.allowance.usedPercent: must be below 1000', 'usage.allowance.usedPercent'],
+  ['usedPercent with a third place', (d: Display) => { d.usage!.allowance!.usedPercent = 41.2025550143; }, 'usage.allowance.usedPercent: must have at most two decimal places', 'usage.allowance.usedPercent'],
 ])('%s: nothing is written, the place is named, and the courier refuses it too', async (_name, change, says, place) => {
   writeFileSync(join(spool, 'display.json'), 'before');
   const d = made(change);

@@ -1,4 +1,4 @@
-import { LOOK_MS, RETRY_MS, rebuilder, type RebuildDeps, type RebuildProject } from './rebuild.ts';
+import { LOOK_MS, RETRY_MS, rebuilder, steadyClock, type RebuildDeps, type RebuildProject } from './rebuild.ts';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -12,7 +12,7 @@ const no = (reason: string): Result => ({ ok: false, reason });
 const project = (id: string): RebuildProject => ({ id, repo: `/made-up/${id}`, displayFile: `/made-up/${id}.json` });
 
 // A made-up Mac: where each main is, what each display was built from, and a clock that moves only by hand.
-function world(ids: string[] = ['alpha']) {
+function world(ids: string[] = ['alpha'], options?: { every?: number }, now?: () => number) {
   const w = {
     time: 0,
     main: new Map<string, string>(ids.map((id) => [id, A])),
@@ -26,7 +26,7 @@ function world(ids: string[] = ['alpha']) {
     },
   };
   const deps: RebuildDeps = {
-    now: () => w.time,
+    now: now ?? (() => w.time),
     mainCommit: async (repo) => {
       const commit = w.main.get(repo.slice('/made-up/'.length));
       if (commit === undefined) throw new Error('main cannot be read');
@@ -39,7 +39,7 @@ function world(ids: string[] = ['alpha']) {
     },
     log: (line) => void w.lines.push(line),
   };
-  const r = rebuilder(ids.map(project), deps);
+  const r = rebuilder(ids.map(project), deps, options);
   // One look, at a time on the made-up clock.
   const lookAt = async (time: number): Promise<number> => {
     w.time = time;
@@ -280,4 +280,191 @@ it('main moves while the build runs, and the build is good', async () => {
   expect(await seen.lookAt(0)).toBe(1);
   expect(seen.w.lines).toEqual([`built alpha ${'a'.repeat(7)}`]);
   expect(await seen.lookAt(LOOK_MS)).toBe(2);
+});
+
+const HOUR = 60 * MINUTE;
+const hourly = (ids?: string[]) => world(ids, { every: HOUR });
+
+describe('a build by time', () => {
+  it('builds once at the start though the display is from main, again at 60 minutes and not at 59, and says nothing', async () => {
+    const { w, lookAt } = hourly();
+    w.shown.set('alpha', A);
+    expect(await lookAt(0)).toBe(1);
+    expect(await lookAt(LOOK_MS)).toBe(1);
+    expect(await lookAt(59 * MINUTE)).toBe(1);
+    expect(await lookAt(HOUR)).toBe(2);
+    expect(await lookAt(HOUR + 59 * MINUTE)).toBe(2);
+    expect(await lookAt(2 * HOUR)).toBe(3);
+    expect(w.lines).toEqual([]);
+  });
+
+  it('a landing in between starts the hour again', async () => {
+    const { w, lookAt } = hourly();
+    w.shown.set('alpha', A);
+    expect(await lookAt(0)).toBe(1);
+    w.main.set('alpha', B);
+    expect(await lookAt(30 * MINUTE)).toBe(2);
+    expect(await lookAt(89 * MINUTE)).toBe(2);
+    expect(await lookAt(90 * MINUTE)).toBe(3);
+    expect(w.lines).toEqual([`built alpha ${'b'.repeat(12)}`]);
+  });
+
+  it('one that fails is tried again after 1, 5, 15, 15 minutes, its reason logged once, and the good one says it is built', async () => {
+    const { w, lookAt } = hourly();
+    const good = w.onBuild;
+    w.shown.set('alpha', A);
+    await lookAt(0);
+    w.onBuild = async () => no('made-up fault');
+    expect(await lookAt(HOUR)).toBe(2);
+    let time = HOUR;
+    let builds = 2;
+    for (const wait of [1, 5, 15, 15]) {
+      expect(await lookAt(time + LOOK_MS)).toBe(builds);
+      expect(await lookAt(time + wait * MINUTE - 1)).toBe(builds);
+      time += wait * MINUTE;
+      builds += 1;
+      expect(await lookAt(time)).toBe(builds);
+    }
+    expect(w.lines).toEqual(['not built alpha: made-up fault']);
+    w.onBuild = good;
+    time += 15 * MINUTE;
+    expect(await lookAt(time)).toBe(builds + 1);
+    // The hour runs from the good one.
+    expect(await lookAt(time + HOUR - 1)).toBe(builds + 1);
+    expect(await lookAt(time + HOUR)).toBe(builds + 2);
+    const told = ['not built alpha: made-up fault', `built alpha ${'a'.repeat(12)}`];
+    expect(w.lines).toEqual(told);
+    // After a good state the same failure is news.
+    w.onBuild = async () => no('made-up fault');
+    await lookAt(time + 2 * HOUR);
+    expect(w.lines).toEqual([...told, 'not built alpha: made-up fault']);
+  });
+
+  it.each([
+    [
+      'a display put right by hand',
+      async ({ w, lookAt }: ReturnType<typeof world>): Promise<void> => {
+        w.onBuild = async () => no('made-up fault');
+        await lookAt(0);
+        w.shown.set('alpha', A);
+        await lookAt(LOOK_MS);
+      },
+    ],
+    [
+      'a main that could not be read',
+      async ({ w, lookAt }: ReturnType<typeof world>): Promise<void> => {
+        w.shown.set('alpha', A);
+        await lookAt(0);
+        w.main.delete('alpha');
+        await lookAt(LOOK_MS);
+        w.main.set('alpha', A);
+      },
+    ],
+  ])('the first good build by time after %s writes the one built line', async (_what, failure) => {
+    const seen = hourly();
+    const good = seen.w.onBuild;
+    await failure(seen);
+    expect(seen.w.lines).toHaveLength(1);
+    seen.w.onBuild = good;
+    await seen.lookAt(2 * HOUR);
+    await seen.lookAt(3 * HOUR);
+    expect(seen.w.lines).toEqual([expect.stringMatching(/^not built alpha: /), `built alpha ${'a'.repeat(12)}`]);
+  });
+
+  it('one that says ok and leaves another commit is told and waits', async () => {
+    const { w, lookAt } = hourly();
+    w.shown.set('alpha', A);
+    w.onBuild = async (id) => {
+      w.shown.set(id, C);
+      return ok;
+    };
+    expect(await lookAt(0)).toBe(1);
+    expect(w.lines).toEqual(['not built alpha: built, but not from main']);
+    expect(await lookAt(MINUTE - 1)).toBe(1);
+    expect(await lookAt(MINUTE)).toBe(2);
+  });
+
+  it('a failed one does not hold back a landing', async () => {
+    const { w, lookAt } = hourly();
+    const good = w.onBuild;
+    w.shown.set('alpha', A);
+    w.onBuild = async () => no('made-up fault');
+    expect(await lookAt(0)).toBe(1);
+    w.onBuild = good;
+    w.main.set('alpha', B);
+    expect(await lookAt(LOOK_MS)).toBe(2);
+    expect(w.lines).toEqual(['not built alpha: made-up fault', `built alpha ${'b'.repeat(12)}`]);
+  });
+
+  it('a display put right by hand after a failed landing starts the hour, and is not built over at once', async () => {
+    const { w, lookAt } = hourly();
+    w.onBuild = async () => no('made-up fault');
+    expect(await lookAt(0)).toBe(1);
+    w.shown.set('alpha', A);
+    expect(await lookAt(LOOK_MS)).toBe(1);
+    expect(await lookAt(LOOK_MS + HOUR - 1)).toBe(1);
+    expect(await lookAt(LOOK_MS + HOUR)).toBe(2);
+  });
+
+  it('two projects do not wait for each other\'s hour', async () => {
+    const { w, lookAt } = hourly(['alpha', 'beta']);
+    w.shown.set('alpha', A);
+    w.shown.set('beta', A);
+    expect(await lookAt(0)).toBe(2);
+    w.main.set('beta', B);
+    expect(await lookAt(30 * MINUTE)).toBe(3);
+    expect(await lookAt(HOUR)).toBe(4);
+    expect(await lookAt(90 * MINUTE)).toBe(5);
+    expect(w.built).toEqual(['alpha', 'beta', 'beta', 'alpha', 'beta']);
+  });
+});
+
+describe('a clock that sleep does not stop', () => {
+  // Two clocks moved by hand: one that may stand still, one that may be set back.
+  function clocks() {
+    const c = { mono: 5_000, wall: 1_000_000_000 };
+    const now = steadyClock(() => c.mono, () => c.wall);
+    const pass = (mono: number, wall = mono): number => {
+      const before = now();
+      c.mono += mono;
+      c.wall += wall;
+      return now() - before;
+    };
+    return { c, now, pass };
+  }
+
+  it('goes on by the larger of the two steps, never by their sum, and never back', () => {
+    const { now, pass } = clocks();
+    expect(pass(LOOK_MS)).toBe(LOOK_MS);
+    expect(pass(0, 3 * HOUR)).toBe(3 * HOUR);
+    expect(pass(LOOK_MS, -HOUR)).toBe(LOOK_MS);
+    expect(pass(0, -HOUR)).toBe(0);
+    expect(pass(LOOK_MS)).toBe(LOOK_MS);
+    const at = now();
+    expect(now()).toBe(at);
+  });
+
+  it('the first look after three hours of sleep builds, though the one clock stood still', async () => {
+    const c = { mono: 0, wall: 0 };
+    const { w, lookAt } = world(['alpha'], { every: HOUR }, steadyClock(() => c.mono, () => c.wall));
+    w.shown.set('alpha', A);
+    expect(await lookAt(0)).toBe(1);
+    c.wall += 3 * HOUR;
+    expect(await lookAt(0)).toBe(2);
+    c.mono += LOOK_MS;
+    c.wall += LOOK_MS;
+    expect(await lookAt(0)).toBe(2);
+  });
+
+  it('a wall clock set back an hour stretches no wait', async () => {
+    const c = { mono: 0, wall: 10 * HOUR };
+    const { w, lookAt } = world(['alpha'], { every: HOUR }, steadyClock(() => c.mono, () => c.wall));
+    w.shown.set('alpha', A);
+    w.onBuild = async () => no('made-up fault');
+    expect(await lookAt(0)).toBe(1);
+    c.wall -= HOUR;
+    c.mono += MINUTE;
+    expect(await lookAt(0)).toBe(2);
+    expect(w.lines).toEqual(['not built alpha: made-up fault']);
+  });
 });

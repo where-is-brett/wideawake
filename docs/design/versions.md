@@ -84,7 +84,7 @@ The published 0.1.0 has its own `land upgrade`, which moves the version lines an
 
 A landing always runs the version pinned on `main`. So a piece that started under one version and lands after the project moved is judged by the new rules.
 
-Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashes agree"; "install lands only what init writes"), `upgrade.test.mjs` ("across a major, never"; "a minor waits for pieces in flight"), `upgrade-carry.test.mjs` ("the same version settles"), `upgrade-trial.test.mjs`.
+Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashes agree"; "install lands only what init writes"), `upgrade.test.mjs` ("across a major, never"; "a minor waits for pieces in flight"), `upgrade-carry.test.mjs` ("the same version settles"), `upgrade-trial.test.mjs`, `upgrade-trial-runs.test.mjs`, `upgrade-trial-repos.test.mjs`.
 
 ## Two forms of install
 
