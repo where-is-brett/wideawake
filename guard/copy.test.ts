@@ -473,11 +473,14 @@ describe('pushSigned takes main by its exact name', () => {
     w.add(1);
     await pushSigned(w.ctx, token);
     expect(remoteRef(w, 'refs/heads/main')).toBe(first);
-    git(g, 'update-ref', 'refs/heads/side', side);
+    // Before 2.54 git reads the commit it is given from the object itself, and only those behind it from this file.
+    const tip = made(g, w.main, side, 'tip');
+    git(g, 'update-ref', 'refs/heads/side', tip);
     git(g, 'commit-graph', 'write', '--reachable');
-    git(g, 'update-ref', 'refs/heads/main', side);
+    git(g, 'update-ref', 'refs/heads/main', tip);
     giveParent(join(g, 'objects', 'info', 'commit-graph'), side, first);
-    expect(git(g, 'merge-base', first, side)).toBe(first);
+    // The bend holds for a plain git.
+    expect(git(g, 'merge-base', first, tip)).toBe(first);
     w.add(1);
     expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
     expect(remoteRef(w, 'refs/heads/main')).toBe(first);

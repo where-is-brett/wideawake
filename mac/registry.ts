@@ -123,8 +123,19 @@ export const adapterFile = (project: string, rel: string): string => join(adapte
 // Only a part that is undefined counts as left out; any other value is passed on as it is.
 const or = <T>(part: T | undefined, fallback: T): T => (part === undefined ? fallback : part);
 
+// Loads a file of an adapter's folder. When such a file throws something that is no error, newer versions of Node 26
+// write lines of their own to standard error, even though the throw is caught here; they do not when one of the modules
+// loaded together awaits something. So the installed command loads the file through a small module that does. Every
+// export but `default` comes through, and no part of an adapter is a default export.
+export function importOf(project: string, rel: string): Promise<unknown> {
+  const file = pathToFileURL(adapterFile(project, rel)).href;
+  if (!folderWasNamed()) return import(/* @vite-ignore */ file);
+  const through = `export * from ${JSON.stringify(file)}; await 0;`;
+  return import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(through)}`);
+}
+
 async function importAdapter(project: string): Promise<AdapterModule> {
-  const mod = (await import(/* @vite-ignore */ pathToFileURL(adapterFile(project, 'index.ts')).href)) as Partial<AdapterModule>;
+  const mod = (await importOf(project, 'index.ts')) as Partial<AdapterModule>;
   if (typeof mod.build !== 'function') throw new Error(`adapter ${project} has no build`);
   if (typeof mod.timeZone !== 'string') throw new Error(`adapter ${project} has no time zone`);
   // Every other export is kept. No default approves anything.

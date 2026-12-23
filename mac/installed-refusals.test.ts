@@ -321,6 +321,12 @@ describe('an adapter that stops while it is loaded', () => {
     expect(run(odd, temp('home'), BUILD)).toEqual(line(odd, 'unknown', ''));
   });
 
+  it('a value that is no error in the answers file adds no line of Node to the one line', () => {
+    const [dir, home] = [project(), temp('home')];
+    writeFileSync(join(dir, 'adapters', 'alpha', 'answers', 'wideawake-answers.ts'), 'throw null;\n');
+    expect(run(dir, home, ['answers'])).toEqual({ code: 2, out: '', err: 'no answers command for this project\n' });
+  });
+
   it("this repository's own command stops as before", () => {
     const dir = broken("throw new RangeError('made up');\n");
     const r = run(dir, temp('home'), BUILD, { WIDEAWAKE_ADAPTERS: join(dir, 'adapters') }, OWN);

@@ -8,8 +8,8 @@ import { runZsh } from './harness.ts';
 // come second and find its target already ended and reaped by the shell, so its kill fails with
 // "no such process". That message must go nowhere: on a closed standard error zsh marks standard error
 // failed and, after the last command, prints "write error" and exits 1; on an open one it is stray text.
-// Here each late order is made certain by wrapping one command of the script (`wait` or `zselect`) so
-// that the script goes on only after the shell has reaped the other side's target.
+// Here each late order is made certain by wrapping commands of the script (`wait`, or `kill` and
+// `zselect`) so that the script goes on only after the shell has reaped the other side's target.
 
 const script = join(import.meta.dirname, 'wake');
 const TABLE_LINE = 'readonly ENV=/usr/bin/env ID=/usr/bin/id LIMIT=120';
@@ -34,6 +34,7 @@ const GONE = (marker: string) => [
   '  while builtin kill -0 $1 2>/dev/null && (( ++n <= 1000 )); do builtin zselect -t 1; done',
   `  builtin kill -0 $1 2>/dev/null || print -r -- reaped >> '${marker}'`,
   '}',
+  `stopped_by() { print -r -- $1 >> '${marker}-by' }`,
 ];
 // Once the program is reaped, the script goes on only after the watchdog has ended and been reaped too.
 const LATE_STOP_OF_WATCHDOG = [
@@ -45,14 +46,20 @@ const LATE_STOP_OF_WATCHDOG = [
   '  return $r',
   '}',
 ];
-// When the read loop's wait for output runs out, it goes on only after the watchdog has killed the program and it is reaped.
+// The read loop's wait for output runs out at once, so the end of the output, which the watchdog's kill brings, can
+// never come before it. The loop's kill of the program is then held until the watchdog has killed it and it is reaped.
+// The watchdog runs in a subshell: its own kill is not held, and is noted when it finds the program still there.
 const LATE_DEADLINE_KILL = [
   'zselect() {',
-  '  setopt local_options no_err_return no_unset',
+  '  if (( ${argv[(I)-r]} > 0 )); then return 1; fi',
   '  builtin zselect "$@"',
-  '  local r=$?',
-  '  if (( r != 0 && ${argv[(I)-r]} > 0 )) && [[ -n ${pid-} ]]; then gone $pid; fi',
-  '  return $r',
+  '}',
+  'kill() {',
+  '  setopt local_options no_err_return no_unset',
+  '  if [[ -n ${pid-} && "$*" == "-KILL $pid" ]]; then',
+  '    if (( ZSH_SUBSHELL == 0 )); then gone $pid; elif builtin kill -0 $pid 2>/dev/null; then stopped_by watchdog; fi',
+  '  fi',
+  '  builtin kill "$@"',
   '}',
 ];
 
@@ -86,6 +93,7 @@ function world(program: keyof typeof PROGRAM, wrappers: string[]) {
   return {
     run() { return runZsh(driver, [], { path: '/usr/bin:/bin', home, cwd: root }); },
     reaped() { return existsSync(marker) ? readFileSync(marker, 'utf8') : ''; },
+    stoppedBy() { return existsSync(`${marker}-by`) ? readFileSync(`${marker}-by`, 'utf8') : ''; },
     log() { return readFileSync(join(base, 'log', 'wake.log'), 'utf8'); },
   };
 }
@@ -112,6 +120,7 @@ describe('the two kills of the program at the limit, in either order', () => {
   it('the read loop reaches the deadline after the watchdog has killed the program and it is reaped: nothing on standard error', () => {
     const w = world('sleep', LATE_DEADLINE_KILL);
     const r = w.run();
+    expect(w.stoppedBy()).toBe('watchdog\n');
     expect(w.reaped()).toBe('reaped\n');
     expect(r).toMatchObject({ code: 0, out: '', err: '' });
     expect(w.log()).toMatch(/ lead=ok sent=unknown waited=\d+ run=timeout seconds=\d+\n$/);

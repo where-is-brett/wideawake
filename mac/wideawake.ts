@@ -12,8 +12,7 @@ import type { Options } from './selftest.ts';
 import { barred, Refused } from './shown.ts';
 import { spoolDir } from './spool.ts';
 import type { Source } from './push.ts';
-import { pathToFileURL } from 'node:url';
-import { adapterFile, folderWasNamed, loadAdapter, projects } from './registry.ts';
+import { folderWasNamed, importOf, loadAdapter, projects } from './registry.ts';
 import type { AnswersCommand } from './registry.ts';
 
 const USAGE = `usage:
@@ -288,7 +287,7 @@ async function command(argv: string[]): Promise<number> {
     if (folderWasNamed()) await loadAdapter(name);
     let mod: { answersCommand?: unknown } | undefined;
     try {
-      mod = await import(pathToFileURL(adapterFile(name, join('answers', 'wideawake-answers.ts'))).href);
+      mod = (await importOf(name, join('answers', 'wideawake-answers.ts'))) as { answersCommand?: unknown };
     } catch {
       return noCommand();
     }
