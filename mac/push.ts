@@ -8,7 +8,7 @@ import { sha256Hex } from '../format/hash.ts';
 import type { Finding } from '../format/screen.ts';
 import { prepareDisplayWrite } from '../format/store-sql.ts';
 import type { PreparedWrite } from '../format/store-sql.ts';
-import { buildDisplay } from './build.ts';
+import { buildDisplay, buildNotes, type BuildNotes } from './build.ts';
 import { folderWasNamed, loadAdapter, projectFolder } from './registry.ts';
 
 export type Source =
@@ -21,7 +21,7 @@ export interface Runner {
   (args: string[], env: Record<string, string>): { status: number; stdout: string; stderr: string };
 }
 
-export type Plan = { statements: string[]; sha256: string; items: number; notes?: string[] };
+export type Plan = { statements: string[]; sha256: string; items: number } & BuildNotes;
 // exit 1: refused or differs; exit 2: a bad argument or a source that cannot be read.
 export type PlanError = { error: string; exit: 1 | 2; status?: number; findings?: Finding[]; reason?: string; shown?: string };
 
@@ -81,7 +81,7 @@ export async function planPush(src: Source): Promise<Plan | PlanError> {
   });
   if ('findings' in built) return { error: 'refused: display holds an email address or phone number', exit: 1, status: built.status, findings: built.findings };
   if ('error' in built) return { ...built, exit: 1 };
-  return { statements: built.prepared.statements, sha256: built.prepared.sha256, items: built.prepared.display.items.length, ...(built.notes === undefined ? {} : { notes: built.notes }) };
+  return { statements: built.prepared.statements, sha256: built.prepared.sha256, items: built.prepared.display.items.length, ...buildNotes(built) };
 }
 
 const lastLine = (text: string): string => text.split('\n').map((l) => l.trim()).filter((l) => l !== '').pop() ?? '';
@@ -97,7 +97,8 @@ export const wranglerRunner: Runner = (args, env) => {
 
 const PASS_THROUGH = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
 
-export async function runPush(src: Source, opts: { database: string; config: string; run: Runner } & PushIO): Promise<number> {
+// noted: given what the adapter says beside its list, once the list is pushed; a push that fails gives none.
+export async function runPush(src: Source, opts: { database: string; config: string; run: Runner; noted?: (said: string[] | undefined, more?: true) => void } & PushIO): Promise<number> {
   const out = opts.out ?? ((s: string) => void process.stdout.write(s));
   const err = opts.err ?? ((s: string) => void process.stderr.write(s));
   const plan = await planPush(src);
@@ -136,5 +137,6 @@ export async function runPush(src: Source, opts: { database: string; config: str
     rmSync(file, { force: true });
   }
   out(`pushed ${plan.items} items, sha256 ${plan.sha256}\n`);
+  opts.noted?.(plan.said, plan.saidMore);
   return 0;
 }

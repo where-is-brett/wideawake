@@ -1,3 +1,4 @@
+import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { resolveProject as ResolveProject, splitGlobal as SplitGlobal } from './machine-project.ts';
@@ -12,8 +13,8 @@ import type { Options } from './selftest.ts';
 import { barred, Refused } from './shown.ts';
 import { spoolDir } from './spool.ts';
 import type { Source } from './push.ts';
-import { folderWasNamed, importOf, loadAdapter, projects } from './registry.ts';
-import type { AnswersCommand } from './registry.ts';
+import { adapterFile, folderWasNamed, importOf, loadAdapter, projectFolder, projects } from './registry.ts';
+import type { AnswersCommand, AnswersPart } from './registry.ts';
 
 const USAGE = `usage:
   wideawake [--list <path> --project <id>] <command> …   (both options first, or neither; not with selftest)
@@ -45,6 +46,35 @@ function flag(args: string[], name: string): string | undefined | null {
 function fail(message: string): number {
   process.stderr.write(`${message}\n`);
   return 1;
+}
+
+const MAX_NOTES = 20;
+
+// What an adapter says beside its list, after the sha256 line. Only the installed command prints it: this repository's
+// own is run by a job that keeps its last line in a log. With `more`, how many lines there are in all is not known.
+function printNotes(notes: string[] | undefined, more?: true): void {
+  if (!folderWasNamed() || notes === undefined) return;
+  for (const line of notes.slice(0, MAX_NOTES)) process.stderr.write(`${line}\n`);
+  const shown = Math.min(notes.length, MAX_NOTES);
+  if (more) process.stderr.write(`${shown} of more than ${notes.length} shown\n`);
+  else if (notes.length > MAX_NOTES) process.stderr.write(`${shown} of ${notes.length} shown\n`);
+}
+
+// Whether anything is at a path, a folder or a link to nothing too. Only "no such entry" says that nothing is.
+function isThere(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+// An adapter's part `answers`: an object with entryAt, each of whose functions is a function where it is there at all.
+function isPart(part: unknown): part is AnswersPart {
+  if (typeof part !== 'object' || part === null) return false;
+  const p = part as Record<string, unknown>;
+  return typeof p['entryAt'] === 'function' && ['wordsFor', 'recorded', 'restsOn', 'ready'].every((k) => p[k] === undefined || typeof p[k] === 'function');
 }
 
 // What a command works on: the adapter's registry name, its spool, its repository and its host (null without a list).
@@ -242,6 +272,7 @@ async function command(argv: string[]): Promise<number> {
     if ('sha256' in out) {
       process.stdout.write(`display.json sha256 ${out.sha256}\n`);
       for (const note of out.notes ?? []) process.stderr.write(`${note}\n`);
+      printNotes(out.said, out.saidMore);
       return 0;
     }
     if ('findings' in out) {
@@ -276,7 +307,7 @@ async function command(argv: string[]): Promise<number> {
     if (example) src = { kind: 'example', now };
     else if (file !== undefined) src = { kind: 'file', path: file, sha256: sha!, now, ...(listed === undefined ? {} : { project: listed.id }) };
     else src = { kind: 'build', project: project ?? listed?.id ?? projects()[0]!, now, ...(listed === undefined ? {} : { repo: listed.repo }) };
-    return runPush(src, { database, config, run: wranglerRunner });
+    return runPush(src, { database, config, run: wranglerRunner, noted: printNotes });
   }
   if (cmd === 'answers') {
     // The adapter's command is reached by the registry's own name, checked before any import.
@@ -286,16 +317,53 @@ async function command(argv: string[]): Promise<number> {
       return 2;
     };
     if (name === undefined || !/^[a-z0-9-]+$/.test(name) || !projects().includes(name)) return noCommand();
-    // The answers file may import the adapter, whose own error must not be taken for a missing answers command.
-    if (folderWasNamed()) await loadAdapter(name);
-    let mod: { answersCommand?: unknown } | undefined;
-    try {
-      mod = (await importOf(name, join('answers', 'wideawake-answers.ts'))) as { answersCommand?: unknown };
-    } catch {
-      return noCommand();
+    const own = join('answers', 'wideawake-answers.ts');
+    let run: AnswersCommand;
+    // Anything at the own file's path goes this way, so a broken one never falls through to the adapter's part.
+    if (isThere(adapterFile(name, own))) {
+      // The answers file may import the adapter, whose own error must not be taken for a missing answers command.
+      if (folderWasNamed()) await loadAdapter(name);
+      let mod: { answersCommand?: unknown } | undefined;
+      try {
+        mod = (await importOf(name, own)) as { answersCommand?: unknown };
+      } catch {
+        return noCommand();
+      }
+      if (typeof mod?.answersCommand !== 'function') return noCommand();
+      run = mod.answersCommand as AnswersCommand;
+    } else {
+      let adapter: Awaited<NonNullable<ReturnType<typeof loadAdapter>>> | undefined;
+      try {
+        adapter = await loadAdapter(name);
+      } catch (e) {
+        if (e instanceof Refused) throw e;
+        return noCommand();
+      }
+      if (adapter === undefined) return noCommand();
+      let part: unknown;
+      // Reading a part may run the adapter's own code, whose error is never printed.
+      try {
+        part = adapter.answers;
+        if (!isPart(part)) return noCommand();
+      } catch {
+        return noCommand();
+      }
+      const { timeZone, defaultRepo } = adapter;
+      const sound = part;
+      // Called below, where a fault of this program's own is a failure and not a missing command.
+      run = async (args, io) => {
+        // Loaded only here, so that a copy of mac/ without them still runs an own file.
+        const { partCommand } = await import('./answers-part.ts');
+        const { settingsHost } = await import('./answers.ts');
+        const command = partCommand(sound, {
+          project: name,
+          timeZone,
+          ...(defaultRepo === undefined ? {} : { defaultRepo }),
+          host: () => settingsHost(readFileSync(join(projectFolder(), 'deploy', 'mac', 'settings'), 'utf8')),
+        });
+        return command(args, io);
+      };
     }
-    if (typeof mod?.answersCommand !== 'function') return noCommand();
-    const run = mod.answersCommand as AnswersCommand;
     try {
       const c = await ctx();
       return await run(rest, {

@@ -46,7 +46,7 @@ flowchart TB
 
 **The guard** (`guard/`). Optional. A daemon that handles landing requests in its own repository, checks each against an append-only signed ledger, signs and appends a line or writes a signed refusal, and pushes a signed copy of `main` and the ledger to a forge with its own app credentials. It is meant to make a `main` that moved without a landing visible. It records landings; it does not authenticate them: a request carries nothing that shows it came through `scripts/land`, so anything running as you can have a commit of its own recorded, and a `main` moved that way raises no alarm. **Not yet:** `scripts/land` does not send it landing requests, so today it would treat a core landing like any other move of `main`.
 
-**Adapters** (`adapters/`). An adapter reads one project's records and turns them into the neutral display format. Nothing else in the repository knows any project. Today there is one: `adapters/records/` reads any project that keeps the core's records, through the core's own readers, and knows none by name; only the local preview, `scripts/preview <folder>`, uses it, and the Mac side does not yet. `examples/adapters/tea-stand/` is a made-up example of an adapter for one project.
+**Adapters** (`adapters/`). An adapter reads one project's records and turns them into the neutral display format. Nothing else in the repository knows any project. Today there is one: `adapters/records/` reads any project that keeps the core's records, through the core's own readers, and knows none by name; the local preview, `scripts/preview <folder>`, uses it, and the Mac side of it is built, not walked on a real Mac and not offered yet. `examples/adapters/tea-stand/` is a made-up example of an adapter for one project.
 
 ## What each part trusts
 
@@ -77,5 +77,5 @@ These are by design in this version, not holes:
 |---|---|
 | The core's seven landing forms, `check`, `status`, `fetch`, `init`; the [`system` form](system-install.md) of the core, installed at the admin login, for developers only | A fixed, root-owned installer for the `system` form; a landing that moves a project onto it |
 | The home base checker | A `wideawake` command |
-| The dashboard, for one project or several on one site, not offered for your own projects yet; a records adapter for any project, used by the local read-only preview | Answering from the dashboard on your own project; a hosted dashboard for others |
+| The dashboard, for one project or several on one site, not offered for your own projects yet; a records adapter for any project, used by the local read-only preview; answering from the phone on your own project, not walked on a real Mac and not offered yet | A hosted dashboard for others |
 | The guard, not yet called by `scripts/land` | Linux or Windows |

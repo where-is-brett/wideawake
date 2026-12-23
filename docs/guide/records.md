@@ -10,7 +10,7 @@ All the examples are one made-up project, a tea stand whose principal is Sam. It
 - **Front matter** is the block between the two `---` lines at the very top, one `key: value` a line. Every key shown is needed, even when its value is empty; only a brief's `milestone` may be left out. No other key is allowed.
 - **Title.** Next comes one `# ` title.
 - **Headings.** The `## ` headings are fixed: all of them, each once, in the order shown, even with nothing under them.
-- **Your name.** Where an example says `Sam`, write the name in `wideawake.yaml` (`principal:`), spelled the same.
+- **Your name.** Where an example says `Sam`, write the name that `wideawake.yaml` gives as `name:` under `principal:`, spelled the same.
 - **A date** is `2026-12-17`. **A name** (of a stream, piece, brief or milestone) is lowercase words and digits joined by single hyphens, and is also the file's name.
 - **A quoted answer** is `Sam, "<the exact words>", <date>`. It stands only where this page says it may.
 - **A source** ends a line, in brackets: a design doc in the specs folder, `(specs/<file>.md)`; the principal's words, `(Sam, "<words>", <date>)`; the lead's decision, with no words, `(lead, <date>)`; or a line kept from older records, `(was history/<file>#<id>)`.
@@ -327,6 +327,8 @@ The heading is `### T<n>: <question>`, numbered T1, T2 and so on with no gap. Ea
 | `- Answer:` | Empty until answered. Then the quoted answer; or `lead, <date>`, for a question the lead answers; or `void, <date>`, for one no longer needed |
 
 A question for the principal takes `void` only in the landing that records their new answer to an earlier question of the same brief, and never `lead`.
+
+Some of these questions can be answered with a tap on a phone, once that is set up: [which ones](answering.md#10-what-the-phone-does-not-take).
 
 | You see | Do |
 |---|---|

@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isPromise } from 'node:util/types';
 import type { Display, HeavyEntry, Usage } from '../format/display.ts';
 import type { Finding } from '../format/screen.ts';
 import { prepareDisplayWrite, type PreparedWrite } from '../format/store-sql.ts';
 import { folderWasNamed, loadAdapter, type NewsFile } from './registry.ts';
-import { shownError } from './shown.ts';
+import { MAX_SHOWN, shownError, visibleLine } from './shown.ts';
 import { spoolDir, writeSpool } from './spool.ts';
 
 const twoPlaces = (n: number): number => Math.round(n * 100) / 100;
@@ -62,6 +63,36 @@ function newsText(news: unknown): string | null {
   }
 }
 
+// How many entries of an adapter's notes are looked at.
+const NOTES_LOOKED_AT = 1_000;
+
+// A promise is no note. Its rejection is taken, so that it ends nothing.
+function taken(v: unknown): unknown {
+  // By the built-in then: the promise's own catch may be anything.
+  if (isPromise(v)) Promise.prototype.then.call(v, undefined, () => {});
+  return v;
+}
+
+// What an adapter says beside its list is not trusted. It is read once, at once, and copied by a loop of our own: none
+// of its methods is called and it is not walked past a fixed length. Only its texts are kept, each cut and made visible
+// on one line; anything else counts as no note. `more`: the list was longer than what was looked at.
+function notesOf(built: { notes?: unknown }): { lines: string[]; more: boolean } {
+  const lines: string[] = [];
+  try {
+    const notes = taken(built.notes);
+    if (!Array.isArray(notes)) return { lines, more: false };
+    const length = notes.length;
+    for (let i = 0; i < Math.min(length, NOTES_LOOKED_AT); i += 1) {
+      const line = taken(notes[i]);
+      if (typeof line !== 'string') continue;
+      lines.push(visibleLine(line.length > MAX_SHOWN ? `${line.slice(0, MAX_SHOWN)} …` : line));
+    }
+    return { lines, more: length > NOTES_LOOKED_AT };
+  } catch {
+    return { lines: [], more: false };
+  }
+}
+
 // The courier (number_fits in mac/courier/courier) takes less than the site at these three numbers. Said here, so that
 // it is not first learnt from the courier's log. `push --file` and `push --example` do not go through the build.
 function beyondCourier(d: Display): string[] {
@@ -84,9 +115,18 @@ function invisibleStarts(v: unknown, path: string): string[] {
   return [`${path} begins with an invisible character (U+FEFF).${answer}`];
 }
 
+// Lines for the person who builds. They change nothing. notes: the build's own, which never hold a word of the list.
+// said: the adapter's, which may, so they are for the Mac's own screen only, never for a log. saidMore: not all of the
+// adapter's were looked at.
+export type BuildNotes = { notes?: string[]; said?: string[]; saidMore?: true };
+export const buildNotes = (from: BuildNotes): BuildNotes => ({
+  ...(from.notes === undefined ? {} : { notes: from.notes }),
+  ...(from.said === undefined ? {} : { said: from.said }),
+  ...(from.saidMore === undefined ? {} : { saidMore: from.saidMore }),
+});
+
 export type Built =
-  // notes: lines for the person who builds. They change nothing.
-  | { prepared: Extract<PreparedWrite, { ok: true }>; news: unknown; dir: string; notes?: string[] }
+  | ({ prepared: Extract<PreparedWrite, { ok: true }>; news: unknown; dir: string } & BuildNotes)
   | { findings: Finding[]; status: number }
   // reason: why the list was refused. shown: lines for the Mac's own screen only, never for a log or for what is pushed.
   | { error: string; status?: number; reason?: string; shown?: string };
@@ -109,10 +149,13 @@ export async function buildDisplay(opts: { project: string; repo: string; now: D
   const allowance = readAllowance(join(dir, 'allowance.json'), opts.now);
   let built: ReturnType<typeof adapter.build>;
   let entries: HeavyEntry[];
+  let said: ReturnType<typeof notesOf>;
   try {
     const heavy = await adapter.heavy({ repo: opts.repo, now: opts.now });
     entries = heavy.entries;
     built = adapter.build({ repo: opts.repo, now: opts.now, news: news as never, allowance, projectsDir: opts.projectsDir, leftOut: heavy.leaveOut });
+    // Before any await, so that the adapter's own code cannot change or reject them in between.
+    said = notesOf(built);
   } catch (e) {
     if (folderWasNamed()) return onScreen(e);
     return { error: `could not read the project's records: ${(e as Error).name}` };
@@ -132,7 +175,8 @@ export async function buildDisplay(opts: { project: string; repo: string; now: D
   }
   // A build that gives no news keeps what was read.
   const notes = invisibleStarts(prepared.display, '');
-  return { prepared, news: built.news === undefined ? news : built.news, dir, ...(notes.length === 0 ? {} : { notes }) };
+  const theirs = said.lines.length === 0 ? {} : { said: said.lines, ...(said.more ? { saidMore: true as const } : {}) };
+  return { prepared, news: built.news === undefined ? news : built.news, dir, ...(notes.length === 0 ? {} : { notes }), ...theirs };
 }
 
 export async function runBuild(opts: {
@@ -140,7 +184,7 @@ export async function runBuild(opts: {
   repo: string;
   now: Date;
   projectsDir: string;
-}): Promise<{ sha256: string; path: string; notes?: string[] } | { findings: Finding[] } | { error: string; shown?: string }> {
+}): Promise<({ sha256: string; path: string } & BuildNotes) | { findings: Finding[] } | { error: string; shown?: string }> {
   const built = await buildDisplay(opts);
   if ('findings' in built) return { findings: built.findings };
   if ('error' in built) return { error: built.error, ...(built.shown === undefined ? {} : { shown: built.shown }) };
@@ -150,5 +194,5 @@ export async function runBuild(opts: {
   // News first: if it fails, display.json still agrees with the news it was built from.
   writeSpool(join(built.dir, 'news.json'), news);
   writeSpool(path, built.prepared.json);
-  return { sha256: built.prepared.sha256, path, ...(built.notes === undefined ? {} : { notes: built.notes }) };
+  return { sha256: built.prepared.sha256, path, ...buildNotes(built) };
 }

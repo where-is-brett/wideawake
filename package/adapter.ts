@@ -20,4 +20,4 @@ export type { CertificateRecords } from '../mac/certificates.ts';
 export { commitOfMain } from '../mac/main-commit.ts';
 
 export { checkHeavyActions } from '../mac/registry.ts';
-export type { Adapter, AnswersCommand, AnswersIO, BuildInput, BuildOutput, HeavyAction, NewsFile } from '../mac/registry.ts';
+export type { Adapter, AnswerEntry, AnswersCommand, AnswersIO, AnswersPart, AnswerWords, BuildInput, BuildOutput, HeavyAction, NewsFile } from '../mac/registry.ts';

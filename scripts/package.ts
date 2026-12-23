@@ -10,11 +10,15 @@ const USAGE = 'usage: node scripts/package.ts <commit> <out folder>';
 
 const COPIED = [
   'mac/courier/courier', 'mac/courier/wake', 'mac/courier/empty-mcp.json',
-  'mac/install/wideawake-install', 'mac/install/first-run.txt', 'mac/keychain-prompt',
+  'mac/install/wideawake-install', 'mac/install/answer-keys-install', 'mac/install/first-run.txt', 'mac/keychain-prompt',
   'deploy/h2-machine.sh', 'LICENSE', 'NOTICE', 'CHANGELOG.md',
   // Over what the compiler wrote for them: it changes their bytes.
   'format/contract.js', 'format/certificate.js', 'heavy/proof.mjs', 'guard/client.mjs',
 ];
+
+// What the records adapter runs of the core's library, copied as it is. A test follows the imports and holds that this,
+// the extras and the schema are what is reached, and no more.
+const CORE = ['kinds', 'project', 'protected', 'records', 'refusal', 'report', 'settings', 'tree', 'words', 'yaml'];
 
 // A refusal is one line.
 const refusal = (why: string) => new Error(`package: ${why}`);
@@ -102,13 +106,38 @@ function filesUnder(root: string, folder: string): string[] {
     e.isDirectory() ? filesUnder(root, `${folder}/${e.name}`) : [`${folder}/${e.name}`]);
 }
 
+// The entries of a folder that the packer lists instead of naming its files.
+function listed(root: string, folder: string): fs.Dirent[] {
+  try {
+    return fs.readdirSync(path.join(root, folder), { withFileTypes: true });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    throw refusal(`the tree has no folder: ${folder}`);
+  }
+}
+
+// Every file of the core that goes into the package. The extras and the schema are listed: the name of one extra's folder
+// is a word that no file here may hold, and the schema's file name is one that a new name changes.
+function coreFiles(root: string): string[] {
+  const extras = listed(root, 'core/extras').filter((e) => e.isDirectory() || e.isSymbolicLink());
+  if (extras.length === 0) throw refusal('the tree has no folder in: core/extras');
+  const schema = listed(root, 'core/schema').filter((e) => e.name.endsWith('.json'));
+  if (schema.length === 0) throw refusal('the tree has no file: core/schema/*.json');
+  return [
+    ...CORE.map((n) => `core/scripts/lib/${n}.mjs`),
+    ...extras.map((e) => `core/extras/${e.name}/index.mjs`),
+    ...schema.map((e) => `core/schema/${e.name}`),
+  ];
+}
+
 // Looked at step by step, since a link anywhere on the way would be followed without a word.
 function plainFile(root: string, file: string): fs.Stats {
   const steps = file.split('/');
   let at = root;
   for (const [i, step] of steps.entries()) {
     at = path.join(at, step);
-    const stat = fs.lstatSync(at);
+    const stat = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (stat === undefined) throw refusal(`the tree has no file: ${file}`);
     if (i === steps.length - 1 && stat.isFile()) return stat;
     if (i === steps.length - 1 || !stat.isDirectory()) break;
   }
@@ -136,6 +165,7 @@ function stage(root: string, version: string, dir: string, tmp: string): void {
   // npm marks a bin executable by its path with the first folder cut off, so it misses one in a folder named package/.
   fs.chmodSync(path.join(dir, 'package/bin.js'), 0o755);
   for (const f of COPIED) copy(f);
+  for (const f of coreFiles(root)) copy(f);
   for (const f of filesUnder(root, 'site/public')) if (!f.includes('.test.')) copy(f);
   for (const f of fs.readdirSync(path.join(root, 'site'))) if (/^schema.*\.sql$/.test(f)) copy(`site/${f}`);
   copy('package/README.md', 'README.md');
@@ -147,6 +177,7 @@ function stage(root: string, version: string, dir: string, tmp: string): void {
     exports: {
       './adapter': './package/adapter.js', './certificate': './format/certificate.js', './contract': './format/contract.js', './proof': './heavy/proof.mjs',
       './guard-client': './guard/client.mjs', './testing': './package/testing.js',
+      './records': './package/records.js', './answers': './package/answers.js',
     },
   }, null, 2)}\n`);
 }

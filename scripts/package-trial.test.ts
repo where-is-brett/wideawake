@@ -229,6 +229,87 @@ describe('a project that is wrong is stopped at the step, with its output, and n
   }, LONG);
 });
 
+// The two other made-up projects. Each ends at its answers command, with the one line `ends`, which it also has to say.
+const NO_KEYS = 'no answer keys on this Mac: /Library/Wideawake/harbor-lamps/answer-keys.json';
+
+async function other(name: 'onRecords' | 'ownCommand') {
+  const project = (await load())[name];
+  expect(project, `package-trial.ts exports ${name}`).toBeDefined();
+  return project;
+}
+
+// As `tried`, for a project given whole.
+async function triedWhole(project: Awaited<ReturnType<typeof other>>, file = tgz) {
+  const { trial } = await load();
+  const tmp = scratch('tmp-other');
+  let message = '';
+  withEnv({ TMPDIR: tmp }, () => {
+    try {
+      trial(project, file);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+  });
+  return { message, left: left(tmp) };
+}
+
+async function otherStopsAt(project: Awaited<ReturnType<typeof other>>, step: string, says: string, file = tgz) {
+  const r = await triedWhole(project, file);
+  expect(r.message.split(/[\s:]/)[0], r.message).toBe(step);
+  expect(r.message).toContain(says);
+  expect(r.left).toEqual([]);
+}
+
+const fromPackage = (files: Record<string, string>) => [...Object.values(files).join('\n').matchAll(/\bfrom 'wideawake\/([^']+)'/g)].map((m) => m[1]!);
+
+describe('a made-up project on the core\'s records', () => {
+  it('has the records entry for its whole adapter, the core\'s records, and no answers file', async () => {
+    const project = await other('onRecords');
+    expect(project.name).toBe('harbor-lamps');
+    expect(fromPackage(project.files)).toEqual(['records']);
+    expect(Object.keys(project.files).filter((f) => f.startsWith('adapters/'))).toEqual(['adapters/harbor-lamps/index.ts']);
+    expect(project.files['wideawake.yaml']).toContain('project: harbor-lamps');
+    expect(project.files['deploy/mac/settings']).toContain('host=');
+    expect(Object.values(project.files).join('\n')).not.toContain(ROOT);
+    expect(project.ends).toBe(NO_KEYS);
+  });
+
+  it('installs, builds its page from the package, and its answers command ends with no keys', async () => {
+    expect(await triedWhole(await other('onRecords'))).toEqual({ message: '', left: [] });
+  }, LONG);
+
+  it('an answers command that says another thing: answers', async () => {
+    const project = await other('onRecords');
+    const { 'deploy/mac/settings': _, ...files } = project.files;
+    await otherStopsAt({ ...project, files }, 'answers', 'no host setting');
+  }, LONG);
+
+  it.each(['core/scripts/lib/words.mjs', 'core/schema/wideawake.schema.json'])('without %s: build', async (f) => {
+    await otherStopsAt(await other('onRecords'), 'build', path.basename(f), broken(remove(f)));
+  }, LONG);
+});
+
+describe('a made-up project with an answers file of its own', () => {
+  it('takes each name of wideawake/answers from it', async () => {
+    const project = await other('ownCommand');
+    const file = project.files[`adapters/${project.name}/answers/wideawake-answers.ts`]!;
+    const taken = (type: string) =>
+      new RegExp(`^import ${type}\\{([^}]*)\\} from 'wideawake/answers';$`, 'm').exec(file)?.[1]!.split(',').map((n) => n.trim()).filter(Boolean).sort();
+    expect(taken('')).toEqual('FINALITY GIT_GLOBALS answersFor blobAt commandFor fileAt git gitEnv isFinal mainOf messageSets settingsHost writeOutcomes'.split(' ').sort());
+    expect(taken('type ')).toEqual(['AnswersCase', 'Facts', 'Io', 'ReceiptIn']);
+    // Its case is written so that the type check holds it: nothing is cast, and nothing is left open.
+    expect(file).not.toMatch(/ as |\bany\b/);
+  });
+
+  it('installs, type checks against the declarations, and runs its own command', async () => {
+    expect(await triedWhole(await other('ownCommand'))).toEqual({ message: '', left: [] });
+  }, LONG);
+
+  it('a declaration missing: types', async () => {
+    await otherStopsAt(await other('ownCommand'), 'types', 'answers', broken(remove('mac/answers.d.ts')));
+  }, LONG);
+});
+
 describe('a package that is broken does not pass', () => {
   it('not marked private: install', async () => {
     await stopsAt('install', 'private', asItIs, broken(manifest((json) => delete json.private)));

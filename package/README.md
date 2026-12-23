@@ -5,8 +5,15 @@ This package is the dashboard, to run in a project of your own with an adapter o
 
 No release has the package yet. Once one does, install it only from its release file, at that file's own address, never by name from the npm registry: that name is not ours.
 
-A project may import `wideawake/adapter`, `wideawake/certificate`, `wideawake/contract`, `wideawake/proof`, `wideawake/guard-client` and `wideawake/testing`.
+A project may import `wideawake/adapter`, `wideawake/certificate`, `wideawake/contract`, `wideawake/proof`, `wideawake/guard-client`, `wideawake/testing`, `wideawake/records` and `wideawake/answers`.
 The command is `wideawake`. It works for the folder it is run in.
+
+`wideawake/records` is the adapter of a project that keeps its records in the core's form: `import { recordsAdapter } from 'wideawake/records';`
+The form is explained in `docs/guide/records.md` in the repository.
+
+`wideawake/answers` is for a project with an answers command of its own: `import { commandFor } from 'wideawake/answers';`
+Most projects need only the adapter's part `answers`, not `wideawake/answers`.
+`wideawake/answers` may change with any second-number version.
 
 These files keep their places in the package: `site/index.js`, `site/public/`, `site/schema*.sql`, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier` and `mac/courier/wake`.
 Their places are promised, not what is in them. No other file is promised.

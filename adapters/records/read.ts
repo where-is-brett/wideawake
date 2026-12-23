@@ -7,8 +7,9 @@ import { NotMain, commitOfMain } from '../../mac/main-commit.ts';
 import { cleanNote } from './clean.ts';
 import { clearEnvFor, cleanEnv, gitTry, refTree, useEnvFor } from './core.ts';
 import { mapRecords } from './map.ts';
+import type { OwnNote } from './map.ts';
 
-type Result = { display: Display; notes: string[] } | { refusal: string };
+type Result = { display: Display; notes: string[]; own: OwnNote[] } | { refusal: string };
 
 function isFolder(path: string): boolean {
   try {

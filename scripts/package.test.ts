@@ -52,13 +52,24 @@ function withTmp<T>(tmp: string, f: () => T): T {
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
+// The modules of the records adapter, compiled with their declarations, and what they run of the core.
+const RECORDS = ['clean', 'core', 'map', 'plan', 'project', 'read', 'reasons'].flatMap((n) => [`adapters/records/${n}.d.ts`, `adapters/records/${n}.js`]);
+const CORE = [
+  ...['kinds', 'project', 'protected', 'records', 'refusal', 'report', 'settings', 'tree', 'words', 'yaml'].map((n) => `core/scripts/lib/${n}.mjs`),
+  // The folders are listed, not named, as the packer does it: one is named with a word this file may not hold.
+  ...fs.readdirSync(path.resolve(import.meta.dirname, '../core/extras'), { withFileTypes: true })
+    .filter((e) => e.isDirectory()).map((e) => e.name).sort().map((n) => `core/extras/${n}/index.mjs`),
+  'core/schema/wideawake.schema.json',
+];
+
 // The files that go in as they are, each under its own name.
 const COPIED = [
+  ...CORE,
   'format/contract.js', 'format/certificate.js', 'heavy/proof.mjs', 'guard/client.mjs',
   ...walk(path.join(ROOT, 'site/public')).filter((f) => !f.includes('.test.')).map((f) => `site/public/${f}`),
   ...fs.readdirSync(path.join(ROOT, 'site')).filter((f) => /^schema.*\.sql$/.test(f)).map((f) => `site/${f}`),
   'mac/courier/courier', 'mac/courier/wake', 'mac/courier/empty-mcp.json',
-  'mac/install/wideawake-install', 'mac/install/first-run.txt', 'mac/keychain-prompt',
+  'mac/install/wideawake-install', 'mac/install/answer-keys-install', 'mac/install/first-run.txt', 'mac/keychain-prompt',
   'deploy/h2-machine.sh', 'LICENSE', 'NOTICE', 'CHANGELOG.md',
 ];
 
@@ -119,7 +130,7 @@ describe('the package of this repository', () => {
 
   it('holds these top folders and files and no other', () => {
     expect(fs.readdirSync(pkg).sort()).toEqual(
-      ['CHANGELOG.md', 'LICENSE', 'NOTICE', 'README.md', 'deploy', 'format', 'guard', 'heavy', 'mac', 'machine', 'package', 'package.json', 'site'],
+      ['CHANGELOG.md', 'LICENSE', 'NOTICE', 'README.md', 'adapters', 'core', 'deploy', 'format', 'guard', 'heavy', 'mac', 'machine', 'package', 'package.json', 'site'],
     );
   });
 
@@ -131,7 +142,7 @@ describe('the package of this repository', () => {
     const barred = files.filter((f) =>
       /\.test\./.test(f)
       || (/\.[mc]?ts$/.test(f) && !/\.d\.[mc]?ts$/.test(f))
-      || /^(adapters|examples|scripts|core|node_modules)\//.test(f)
+      || (/^(adapters|examples|scripts|core|node_modules)\//.test(f) && !RECORDS.includes(f) && !CORE.includes(f))
       || /^mac\/ledger/.test(f)
       || f === 'mac/install/guard-install'
       || f === 'package/tsconfig.json'
@@ -143,10 +154,10 @@ describe('the package of this repository', () => {
     expect(fs.readFileSync(path.join(pkg, f)).equals(fs.readFileSync(path.join(ROOT, f)))).toBe(true);
   });
 
-  it('README.md is package/README.md, names the six entries and points to the guide', () => {
+  it('README.md is package/README.md, names the eight entries and points to the guide', () => {
     const readme = read('README.md');
     expect(readme).toBe(fs.readFileSync(path.join(ROOT, 'package/README.md'), 'utf8'));
-    for (const name of ['adapter', 'certificate', 'contract', 'proof', 'guard-client', 'testing']) expect(readme).toContain(`wideawake/${name}`);
+    for (const name of ['adapter', 'certificate', 'contract', 'proof', 'guard-client', 'testing', 'records', 'answers']) expect(readme).toContain(`wideawake/${name}`);
     expect(readme).toContain('docs/guide/dashboard.md');
     expect(readme).toContain('release file');
     expect(readme).toContain('npm registry');
@@ -173,12 +184,11 @@ describe('the package of this repository', () => {
       if (mode & 0o111) executable.push(f);
       expect(mode, f).toBe(mode & 0o111 ? 0o755 : 0o644);
     }
-    expect(executable).toEqual(['deploy/h2-machine.sh', 'mac/courier/wake', 'mac/keychain-prompt', 'package/bin.js']);
+    expect(executable).toEqual(['deploy/h2-machine.sh', 'mac/courier/wake', 'mac/install/answer-keys-install', 'mac/keychain-prompt', 'package/bin.js']);
   });
 
   // The imports of a script: statements at the start of a line, and import() outside comment lines.
-  function imports(f: string): string[] {
-    const text = read(f);
+  function imports(f: string, text = read(f)): string[] {
     const code = text.split('\n').filter((l) => !/^\s*(\*|\/\/|\/\*)/.test(l)).join('\n');
     return [
       ...code.matchAll(/^[ \t]*(?:import|export)\b[^;'"`]*?\bfrom\s*['"]([^'"\n]+)['"]/gm),
@@ -231,8 +241,97 @@ describe('the package of this repository', () => {
       exports: {
         './adapter': './package/adapter.js', './certificate': './format/certificate.js', './contract': './format/contract.js', './proof': './heavy/proof.mjs',
         './guard-client': './guard/client.mjs', './testing': './package/testing.js',
+        './records': './package/records.js', './answers': './package/answers.js',
       },
     });
+  });
+
+  it('adapters/ and core/ hold the records adapter and what it runs of the core, and no file more', () => {
+    expect(files.filter((f) => f.startsWith('adapters/'))).toEqual([...RECORDS].sort());
+    expect(files.filter((f) => f.startsWith('core/'))).toEqual([...CORE].sort());
+  });
+
+  // What a script loads by a path of its own, as far as this sees: its static imports, each import() of a literal, and
+  // each new URL from its own place, of a literal or of a template in one form, a helper called with fixed words.
+  // Any other such template is given back as "not followed", which fails the row; so is, in a file of core/ or of
+  // adapters/records/, every other import.meta, every createRequire and every import() of something else than a literal
+  // or a call of that helper. The row starts from every script of the package outside core/.
+  function targets(f: string, text = read(f)): string[] {
+    const code = text.split('\n').filter((l) => !/^\s*(\*|\/\/|\/\*)/.test(l)).join('\n');
+    const out = imports(f, text).filter((s) => s.startsWith('.'));
+    const urls = code.match(/new URL\([^;]*?import\.meta\.url\s*\)/g) ?? [];
+    const helpers: string[] = [];
+    for (const url of urls) {
+      const literal = /^new URL\(\s*(['"])([^'"\n]+)\1\s*,\s*import\.meta\.url\s*\)$/.exec(url);
+      if (literal) {
+        out.push(literal[2]!);
+        continue;
+      }
+      const template = /^new URL\(`([^`$]*)\$\{(\w+)\}([^`$]*)`,\s*import\.meta\.url\)$/.exec(url);
+      const helper = template && new RegExp(`const (\\w+) = \\(${template[2]}\\) => new URL\\(`).exec(code)?.[1];
+      const uses = helper ? [...code.matchAll(new RegExp(`(?<![\\w.])${helper}\\(`, 'g'))].length : 0;
+      const words = helper ? [...code.matchAll(new RegExp(`(?<![\\w.])${helper}\\('([\\w-]+)'\\)`, 'g'))].map((m) => m[1]!) : [];
+      if (!template || words.length === 0 || words.length !== uses) out.push(`not followed: ${url}`);
+      else {
+        helpers.push(helper!);
+        out.push(...words.map((w) => `${template[1]}${w}${template[3]}`));
+      }
+    }
+    if (/^(core|adapters\/records)\//.test(f)) {
+      let rest = urls.reduce((text, url) => text.replace(url, ''), code);
+      // The compiler puts its own helper around a specifier that is no literal.
+      for (const h of helpers) {
+        const call = `${h}\\('[\\w-]+'\\)`;
+        rest = rest.replace(new RegExp(`(?<![\\w.'"])import\\(\\s*(?:__rewriteRelativeImportExtension\\(${call}\\)|${call})\\s*\\)`, 'g'), '');
+      }
+      const left = rest.match(/import\.meta[.\w]*|createRequire|(?<![\w.'"])import\((?!\s*(['"])[^'"\n]*\1\s*[),])[^;\n]*/g) ?? [];
+      out.push(...left.map((l) => `not followed: ${l}`));
+    }
+    return out;
+  }
+
+  // Made-up lines, for the forms that no file of the package has today.
+  it.each([
+    ['const load = createRequire(import.meta.url);', ['not followed: createRequire', 'not followed: import.meta.url']],
+    ["const at = path.join(import.meta.dirname, 'x');", ['not followed: import.meta.dirname']],
+    ['const made = await import(name);', ['not followed: import(name)']],
+    ["const made = await import('./x.mjs');", ['./x.mjs']],
+  ])('of a core file, the form of loading in %s is given back', (text, given) => {
+    expect(targets('core/scripts/lib/made.mjs', text)).toEqual(given);
+  });
+
+  it('from its own files, every import and new URL ends at a file that is there, and each core file is reached', () => {
+    const reached = new Set(scripts().filter((f) => !f.startsWith('core/')));
+    const missing: string[] = [];
+    // A Set gives what is added to it while it is walked.
+    for (const f of reached) {
+      if (!/\.m?js$/.test(f)) continue;
+      for (const s of targets(f)) {
+        const to = path.posix.join(path.posix.dirname(f), s);
+        if (s.startsWith('not followed: ') || !files.includes(to)) missing.push(`${f}: ${s}`);
+        else reached.add(to);
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(CORE.filter((f) => !reached.has(f))).toEqual([]);
+    expect(files.filter((f) => f.startsWith('core/') && !reached.has(f))).toEqual([]);
+  });
+
+  it('every name package.json offers is a file that is there, with its types', () => {
+    const offered = JSON.parse(read('package.json')).exports as Record<string, string>;
+    expect(Object.keys(offered)).toEqual(expect.arrayContaining(['./records', './answers']));
+    // package.json writes each with a leading "./", which the list of files has not.
+    for (const file of Object.values(offered).map((f) => path.posix.normalize(f))) {
+      expect(files, file).toContain(file);
+      expect(files, file).toContain(file.replace(/\.js$/, '.d.ts').replace(/\.mjs$/, '.d.mts'));
+    }
+  });
+
+  it('README.md says that wideawake/answers may change, and calls no answer a proof', () => {
+    const readme = read('README.md');
+    expect(readme).toMatch(/`wideawake\/answers`[^\n]*may change with any second-number version/);
+    // Outside the names in backticks, the word is nowhere.
+    expect(readme.replace(/`[^`\n]*`/g, '')).not.toMatch(/\bproofs?\b|\bprove[ns]?\b/i);
   });
 
   it('its name and its command follow a new name: the packer writes no word that a rename keeps', () => {
@@ -266,14 +365,14 @@ function smallRepo(): string {
   put('.gitignore', 'node_modules\n');
   put('package.json', '{ "type": "module" }\n');
   put('VERSION', '9.9.1\n');
-  for (const f of ['package/adapter.ts', 'package/testing.ts', 'mac/wideawake.ts', 'format/contract.js', 'format/certificate.js', 'heavy/proof.mjs', 'guard/client.mjs']) {
+  for (const f of ['package/adapter.ts', 'package/testing.ts', 'package/records.ts', 'package/answers.ts', 'mac/wideawake.ts', 'mac/answer-keys.ts', 'format/contract.js', 'format/certificate.js', 'heavy/proof.mjs', 'guard/client.mjs']) {
     put(f, "export const made = 'first';\n");
   }
   put('package/bin.ts', "#!/usr/bin/env node\nexport const made = 'first';\n");
   put('site/src/index.ts', 'export default {};\n');
   for (const f of ['package/README.md', 'site/public/index.html', 'site/public/app/made.test.js', 'site/schema.sql',
-    'mac/courier/courier', 'mac/courier/empty-mcp.json', 'mac/install/wideawake-install', 'mac/install/first-run.txt',
-    'LICENSE', 'NOTICE', 'CHANGELOG.md']) put(f, 'first\n');
+    'mac/courier/courier', 'mac/courier/empty-mcp.json', 'mac/install/wideawake-install', 'mac/install/answer-keys-install', 'mac/install/first-run.txt',
+    'LICENSE', 'NOTICE', 'CHANGELOG.md', ...CORE]) put(f, 'first\n');
   for (const f of ['mac/courier/wake', 'mac/keychain-prompt', 'deploy/h2-machine.sh']) put(f, 'first\n', 0o755);
   for (const f of ['tsconfig.json', 'package/tsconfig.json']) {
     if (fs.existsSync(path.join(ROOT, f))) put(f, fs.readFileSync(path.join(ROOT, f), 'utf8'));
@@ -512,6 +611,38 @@ describe('the command', () => {
     git(own, 'commit', '-q', '-m', 'linked');
     const named = at === 'mac/install' ? 'mac/install/wideawake-install' : at;
     expect(failed(own)).toBe(`package: not a plain file: ${named}`);
+  }, LONG);
+
+  const gone = (own: string, f: string) => fs.rmSync(path.join(own, f), { recursive: true });
+  it.each<[string, (own: string) => void, string]>([
+    ['a core file that is not there', (own) => gone(own, 'core/scripts/lib/tree.mjs'), 'the tree has no file: core/scripts/lib/tree.mjs'],
+    ['a folder where a core file is', (own) => {
+      gone(own, 'core/scripts/lib/tree.mjs');
+      fs.mkdirSync(path.join(own, 'core/scripts/lib/tree.mjs'));
+    }, 'not a plain file: core/scripts/lib/tree.mjs'],
+    ['a link where a core file is', (own) => {
+      gone(own, 'core/scripts/lib/tree.mjs');
+      fs.symlinkSync('yaml.mjs', path.join(own, 'core/scripts/lib/tree.mjs'));
+    }, 'not a plain file: core/scripts/lib/tree.mjs'],
+    ['an extra\'s folder without index.mjs', (own) => gone(own, 'core/extras/consult/index.mjs'), 'the tree has no file: core/extras/consult/index.mjs'],
+    ['a link where an extra\'s folder is', (own) => {
+      gone(own, 'core/extras/consult');
+      fs.symlinkSync('go_live', path.join(own, 'core/extras/consult'));
+    }, 'not a plain file: core/extras/consult/index.mjs'],
+    ['no folder of extras', (own) => gone(own, 'core/extras'), 'the tree has no folder: core/extras'],
+    ['no folder among the extras', (own) => {
+      gone(own, 'core/extras');
+      fs.mkdirSync(path.join(own, 'core/extras'));
+      fs.writeFileSync(path.join(own, 'core/extras/made'), 'first\n');
+    }, 'the tree has no folder in: core/extras'],
+    ['no schema', (own) => gone(own, 'core/schema/wideawake.schema.json'), 'the tree has no file: core/schema/*.json'],
+  ])('packFrom refuses %s', async (_, change, line) => {
+    const { packFrom } = await import('./package.ts');
+    const own = smallRepo();
+    change(own);
+    const out = scratch('out');
+    expect(() => packFrom(own, out)).toThrowError(new Error(`package: ${line}`));
+    expect(fs.readdirSync(out)).toEqual([]);
   }, LONG);
 
   it('refuses a folder where a file is copied', async () => {

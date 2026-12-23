@@ -12,8 +12,11 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { ANSWER_ID_RE, COMMIT40_RE, RECEIPT_REASONS, RECEIPT_STATES, siteDay } from '../format/contract.js';
 import { commitOfMain } from './main-commit.ts';
 import { nodeSha256, nodeVerifyDer, nodeVerifyRaw } from './node-crypto.ts';
-import type { AnswersCommand, AnswersIO } from './registry.ts';
+import type { AnswersCommand, AnswersIO, AnswerWords } from './registry.ts';
+import { visibleLine } from './shown.ts';
 import { syncDir, writeAtomic } from './spool.ts';
+
+export type { AnswerWords } from './registry.ts';
 
 // ---- what a case gives ----
 
@@ -21,7 +24,6 @@ import { syncDir, writeAtomic } from './spool.ts';
 export interface SpoolAnswer { id: string; session: string; item: string; builtFrom: string; day: string }
 export interface SpoolSession { id: string }
 
-export interface AnswerWords { answer: string; before: string[] } // the record's words, and lines above the signed ones
 export interface AnswerRules {
   spoolAnswerOk(a: unknown): a is SpoolAnswer;
   spoolSessionOk(s: unknown): s is SpoolSession;
@@ -42,7 +44,19 @@ export interface AnswersCase {
   entryAt(repo: string, commit: string, item: string): unknown; // null: does not wait there
   entryValid(entry: unknown, item: string): boolean;
   refOf(item: string): string | null;
-  wordsFor(repo: string, main: string, answer: SpoolAnswer): AnswerWords | null; // null: 'barred'
+  // null: the words were read and do not fit, 'barred' and final. 'unread': they cannot be read for now; printed as
+  // 'barred', not final.
+  wordsFor(repo: string, main: string, answer: SpoolAnswer): AnswerWords | 'unread' | null;
+  // Whether there are keys, asked before anything is read; a line stops the run, code 1. `landed` asks it only for a
+  // case with `again`: without it `landed` reads no keys and does not ask.
+  ready?(input: { repo: string }): Promise<string | null>;
+  placeOf?(entry: unknown): string; // differs between the entry as built and as it stands: 'changed'
+  // With it, `landed` checks each answer again against what stood just before the commit, and a run names an answer it
+  // finds on main that no such check took out of the picked file.
+  again?: {
+    recorded?(repo: string, commit: string, answer: SpoolAnswer, entry: unknown): boolean; // the record at the commit holds this question and these words
+    restsOn?(repo: string, parent: string, commit: string, items: string[]): string[];
+  };
 }
 export type RunInput = { repo: string; spool: string; now: Date; nowGiven: boolean; hostname: string; refuse?: string };
 export type LandedInput = { repo: string; spool: string; commit: string; ids: string[] };
@@ -304,13 +318,15 @@ function firstParentLine(repo: string, main: string): { line: Set<string>; child
 export function messageSets(repo: string, main: string, of: { prefix: string; rules: Pick<AnswerRules, 'parseMark'> }) {
   const usedIds = new Set<string>();
   const sessionsOnMain = new Map<string, string>();
+  const prefix = of.prefix.toLowerCase();
   for (const message of git(repo, ['log', '--encoding=UTF-8', '--no-notes', '--no-ext-diff', '--no-textconv', '--format=%B%x00', main]).split('\0')) {
     for (const l of message.split('\n')) {
       // The wide set, for an id that was used before: any id-shaped word on any line that starts with the case's prefix, in any case.
-      if (l.toLowerCase().startsWith(of.prefix)) for (const w of l.split(/[^0-9A-Za-z]+/)) if (ANSWER_ID_RE.test(w)) usedIds.add(w);
+      if (l.toLowerCase().startsWith(prefix)) for (const w of l.split(/[^0-9A-Za-z]+/)) if (ANSWER_ID_RE.test(w)) usedIds.add(w);
       const t = of.rules.parseMark(l);
       if (t === null) continue;
-      if (t.name !== 'answer') {
+      if (t.name === 'answer') usedIds.add(t.answer.id);
+      else {
         const had = sessionsOnMain.get(t.session.id);
         sessionsOnMain.set(t.session.id, had === undefined || had === l ? l : '');
       }
@@ -338,17 +354,17 @@ function countedLines(repo: string, main: string, rules: AnswerRules): { answers
 
 // The answer marks of each commit on main's first-parent line, newest first, parsed by the same parser as countedLines.
 // A failed git call throws. An answer typed in the lead's session has no signed mark, so the parser does not see it.
-function answerLinesByCommit(repo: string, main: string, rules: AnswerRules): { sha: string; answers: { id: string; item: string }[] }[] {
-  const out: { sha: string; answers: { id: string; item: string }[] }[] = [];
+function answerLinesByCommit(repo: string, main: string, rules: AnswerRules): { sha: string; answers: { id: string; item: string; line: string }[] }[] {
+  const out: { sha: string; answers: { id: string; item: string; line: string }[] }[] = [];
   for (const record of git(repo, ['log', '--first-parent', '--encoding=UTF-8', '--no-notes', '--no-ext-diff', '--no-textconv', '--format=%H%n%B%x00', main]).split('\0')) {
     const lines = record.replace(/^\n/, '').split('\n');
     const sha = lines.shift() ?? '';
     if (sha === '') continue;
     if (!SHA40.test(sha)) throw new Error('log');
-    const answers: { id: string; item: string }[] = [];
+    const answers: { id: string; item: string; line: string }[] = [];
     for (const l of lines) {
       const t = rules.parseMark(l);
-      if (t !== null && t.name === 'answer') answers.push({ id: t.answer.id, item: t.answer.item });
+      if (t !== null && t.name === 'answer') answers.push({ id: t.answer.id, item: t.answer.item, line: l });
     }
     out.push({ sha, answers });
   }
@@ -366,7 +382,7 @@ function loadPicked(spool: string, rules: AnswerRules): Picked {
   const v = dataOf(parseJson(text), ['answers', 'sessions']);
   if (v === null || !isPlain(v['answers']) || !isPlain(v['sessions'])) throw new Refusal();
   for (const [k, a] of Object.entries(v['answers'])) {
-    if (!rules.spoolAnswerOk(a) || a.id !== k) throw new Refusal();
+    if (!rules.spoolAnswerOk(a) || a.id !== k || !idShaped(a.id)) throw new Refusal();
     picked.answers.set(k, a);
   }
   for (const [k, s] of Object.entries(v['sessions'])) {
@@ -502,17 +518,93 @@ function sendRefusals(spool: string, due: Map<string, string>, refused: Map<stri
   unlinkSync(join(spool, REFUSING));
 }
 
+// ---- the checks of one answer, for a run and for a landing ----
+
+// The day of a commit in the case's zone.
+function dayOf(repo: string, sha: string, zone: string): string {
+  const t = git(repo, ['show', '-s', '--no-ext-diff', '--no-textconv', '--encoding=UTF-8', '--format=%ct', sha]).trim();
+  if (!/^\d{1,12}$/.test(t)) throw new Error('time');
+  return siteDay(Number(t) * 1000, zone);
+}
+
+// The state of main an answer is held against: `main`, its first-parent line, what its messages hold, and the day of
+// the landing.
+type Against = ReturnType<typeof firstParentLine> &
+  ReturnType<typeof messageSets> & {
+    repo: string;
+    main: string;
+    hostname: string;
+    keys: unknown[];
+    commitLines: ReturnType<typeof answerLinesByCommit>;
+    landing: string;
+  };
+
+// `failed` is null when the answer passes; else the reason, and whether it is that an answer already stands on main.
+// `entry` is the entry at `main`, as it was read for the check.
+type Checked = { entry: unknown; failed: { reason: string; stands: boolean } | null };
+async function checked(of: AnswersCase, at: Against, a: SpoolAnswer, session: SpoolSession): Promise<Checked> {
+  const { repo } = at;
+  const onMain = at.line.has(a.builtFrom);
+  const next = at.childOf.get(a.builtFrom);
+  const entryNow = of.entryAt(repo, at.main, a.item);
+  const entryBuilt = onMain ? of.entryAt(repo, a.builtFrom, a.item) : null;
+  const r = await of.rules.checkAnswer(
+    {
+      answer: a,
+      session,
+      project: of.project,
+      hostname: at.hostname,
+      keys: at.keys,
+      entryNow,
+      entryAt: entryBuilt,
+      onMain,
+      days: { built: onMain ? dayOf(repo, a.builtFrom, of.zone) : at.landing, next: onMain && next !== undefined ? dayOf(repo, next, of.zone) : null, landing: at.landing },
+      usedIds: at.usedIds,
+      sessionsOnMain: at.sessionsOnMain,
+    },
+    CRYPTO,
+    of.zone,
+  );
+  const fails = (reason: string, stands = false): Checked => ({ entry: entryNow, failed: { reason, stands } });
+  if (!r.ok) return fails(r.reason);
+  if (of.placeOf !== undefined && entryNow != null && entryBuilt != null && of.placeOf(entryNow) !== of.placeOf(entryBuilt)) return fails('changed');
+  // An answer to an item whose answer already stands on main. Reached only when builtFrom is on main's first-parent
+  // line; an answer whose builtFrom is off that line is refused not-on-main (may-change) as before and never gets here.
+  // The first answer stands: a counted answer line for this item, another id, in a commit after builtFrom. Final.
+  const from = at.commitLines.findIndex((c) => c.sha === a.builtFrom);
+  if (from >= 0 && at.commitLines.slice(0, from).some((c) => c.answers.some((x) => x.item === a.item && x.id !== a.id))) return fails('answered', true);
+  return { entry: entryNow, failed: null };
+}
+
+const isReceiptReason = (reason: string): boolean => (RECEIPT_REASONS as readonly string[]).includes(reason);
+const idShaped = (id: unknown): boolean => typeof id === 'string' && ANSWER_ID_RE.test(id);
+
+// The line that stops a run before anything, when the case says there are no keys.
+async function notReady(of: AnswersCase, repo: string): Promise<Result | null> {
+  if (of.ready === undefined) return null;
+  const line = await of.ready({ repo });
+  return line === null ? null : { lines: [line], code: 1 };
+}
+
 // ---- wideawake answers ----
 
 async function run(of: AnswersCase, o: RunInput): Promise<Result> {
+  const stopped = await notReady(of, o.repo);
+  if (stopped !== null) return stopped;
   const lines: string[] = [];
   if (!Number.isFinite(o.now.getTime())) return { lines: ['refused --now'], code: 2 };
   if (o.refuse !== undefined && o.nowGiven) return { lines: ['refused: refuse does not run with --now, a chosen time must not refuse for real'], code: 2 };
   const landing = siteDay(o.now.getTime(), of.zone);
   if (o.nowGiven) lines.push(`landing day ${landing} from --now`);
 
-  // 1: the run's own lock. A lock left behind by a crash is removed by hand.
-  const lock = join(o.spool, 'answers.lock');
+  // 1: the run's own lock.
+  return underLock(o.spool, lines, () => locked(of, o, landing, lines, o.refuse ?? null));
+}
+
+// One at a time, for everything that writes the picked file. A lock left behind by a crash is removed by hand. `go` gives
+// the code; its lines are in `lines`.
+async function underLock(spool: string, lines: string[], go: () => Promise<number>): Promise<Result> {
+  const lock = join(spool, 'answers.lock');
   try {
     mkdirSync(lock);
   } catch (e) {
@@ -522,7 +614,7 @@ async function run(of: AnswersCase, o: RunInput): Promise<Result> {
   }
   try {
     try {
-      return { lines, code: await locked(of, o, landing, lines, o.refuse ?? null) };
+      return { lines, code: await go() };
     } catch (e) {
       if (!(e instanceof SyncFailure)) throw e;
       lines.push('could not make the writes durable');
@@ -610,7 +702,7 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
       else lines.push(`skipped sessions[${j}]`);
     });
     body.answers.forEach((a, i) => {
-      if (!rules.spoolAnswerOk(a)) lines.push(`skipped answers[${i}]`);
+      if (!rules.spoolAnswerOk(a) || !idShaped(a.id)) lines.push(`skipped answers[${i}]`);
       else if (!bodySessions.some((x) => x.session.id === a.session) && !picked.sessions.has(a.session)) lines.push(`skipped answers[${i}] session`);
       else bodyAnswers.push(a);
     });
@@ -688,6 +780,13 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
     if (line !== null && counted.answers.has(line)) {
       answers.delete(rid);
       dirty = true;
+      // A landing that was checked and accepted has taken its answer out already, so this one was skipped or refused.
+      // The commit is the first on the line that carries the mark.
+      if (of.again === undefined) continue;
+      // The record is as the run found it. After a stop, whether its refusal went out is not known here.
+      const reason = refused.get(rid);
+      const told = reason === undefined ? '' : `: main holds it, and the phone may show it as not recorded (${reason})`;
+      lines.push(`not confirmed ${rid} ${commitLines.findLast((c) => c.answers.some((x) => x.line === line))!.sha}${told}`);
     }
   }
   // A session leaves only when no remaining answer names it and its own exact line is on the first-parent line.
@@ -701,20 +800,9 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
   }
 
   // 7: the checks, in the picked file's order.
-  const dayOf = (sha: string): string => {
-    const t = git(o.repo, ['show', '-s', '--no-ext-diff', '--no-textconv', '--encoding=UTF-8', '--format=%ct', sha]).trim();
-    if (!/^\d{1,12}$/.test(t)) throw new Error('time');
-    return siteDay(Number(t) * 1000, of.zone);
-  };
+  const at: Against = { ...fp, ...sets, repo: o.repo, main, hostname: o.hostname, keys, commitLines, landing };
   const results: { id: string; pass: { answer: SpoolAnswer; session: SpoolSession; ref: string; words: AnswerWords } | null; reason: string; final: boolean }[] = [];
   const passedItems = new Set<string>();
-  // An answer to an item whose answer already stands on main. Reached only when builtFrom is on main's first-parent line;
-  // an answer whose builtFrom is off that line is refused not-on-main (may-change) as before and never gets here.
-  const laterAnswerOnMain = (a: SpoolAnswer): boolean => {
-    const at = commitLines.findIndex((c) => c.sha === a.builtFrom);
-    if (at < 0) return false;
-    return commitLines.slice(0, at).some((c) => c.answers.some((x) => x.item === a.item && x.id !== a.id));
-  };
   for (const a of answers.values()) {
     // An id in the refused record is dead. It is not checked, never passes and never takes its item; it prints with its recorded reason.
     const dead = refused.get(a.id);
@@ -725,49 +813,37 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
     const session = sessions.get(a.session);
     let reason: string | null = null;
     let forceFinal = false;
+    let notFinal = false;
     let pass: { answer: SpoolAnswer; session: SpoolSession; ref: string; words: AnswerWords } | null = null;
     if (session === undefined) reason = 'session';
     else {
-      const onMain = fp.line.has(a.builtFrom);
-      const next = fp.childOf.get(a.builtFrom);
-      const r = await rules.checkAnswer(
-        {
-          answer: a,
-          session,
-          project,
-          hostname: o.hostname,
-          keys,
-          entryNow: of.entryAt(o.repo, main, a.item),
-          entryAt: onMain ? of.entryAt(o.repo, a.builtFrom, a.item) : null,
-          onMain,
-          days: { built: onMain ? dayOf(a.builtFrom) : landing, next: onMain && next !== undefined ? dayOf(next) : null, landing },
-          usedIds: sets.usedIds,
-          sessionsOnMain: sets.sessionsOnMain,
-        },
-        CRYPTO,
-        of.zone,
-      );
-      if (!r.ok) reason = r.reason;
-      else if (laterAnswerOnMain(a)) {
-        // The first answer stands: a counted answer line for this item, another id, in a commit after builtFrom. Final.
-        reason = 'answered';
-        forceFinal = true;
+      const { failed } = await checked(of, at, a, session);
+      if (failed !== null) {
+        reason = failed.reason;
+        forceFinal = failed.stands;
       } else if (passedItems.has(a.item)) reason = 'answered';
       else {
         const ref = of.refOf(a.item);
         const words = ref === null ? null : of.wordsFor(o.repo, main, a);
         if (ref === null) reason = 'not-waiting';
         else if (words === null) reason = 'barred';
-        else {
+        else if (words === 'unread') {
+          reason = 'barred';
+          notFinal = true;
+        } else {
           passedItems.add(a.item);
           pass = { answer: a, session, ref, words };
         }
       }
     }
-    if (pass === null && !(RECEIPT_REASONS as readonly string[]).includes(reason ?? '')) reason = 'signature';
+    // A reason that is no receipt reason says nothing that holds for good.
+    if (pass === null && !isReceiptReason(reason ?? '')) {
+      reason = 'signature';
+      notFinal = true;
+    }
     let final = false;
     if (pass === null && forceFinal) final = !o.nowGiven;
-    else if (pass === null) {
+    else if (pass === null && !notFinal) {
       const sensitive = reason === 'signature' || reason === 'session';
       final = !o.nowGiven && isFinal(reason ?? '', {
         day: a.day,
@@ -783,11 +859,12 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
   }
   // Main is the truth. An id that is the parsed answer id of a counted answer line on main's first-parent line has
   // landed: nothing not-recorded is ever sent for it, and it leaves the marker and the record. A run with --now touches neither.
+  // With `again` the record stays unless it says too-old: main holds the id, but a second asking must not find the refusal gone.
   const landedId = (rid: string): boolean => counted.answerIds.has(rid);
   let recordDirty = false;
   if (!o.nowGiven) {
-    for (const rid of [...refused.keys()]) {
-      if (landedId(rid)) {
+    for (const [rid, reason] of [...refused]) {
+      if (landedId(rid) && (of.again === undefined || reason === 'too-old')) {
         refused.delete(rid);
         recordDirty = true;
       }
@@ -835,7 +912,11 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
   // 8: the lines. A failing answer's text is never printed.
   const passes = results.flatMap((r) => (r.pass === null ? [] : [{ answer: r.pass.answer, session: r.pass.session }]));
   const block = passes.length === 0 ? [] : rules.landingMarks(passes);
-  if (block === null) {
+  // The words are one line each, and no line above the marks may be read as a mark, or begin with the prefix, since its
+  // ids would count as used, or end in a space or a tab, which git takes off a message.
+  const broken = (l: string): boolean => /[\n\r]/.test(l);
+  const marked = (l: string): boolean => l.toLowerCase().startsWith(of.prefix.toLowerCase()) || rules.parseMark(l) !== null;
+  if (block === null || results.some((r) => r.pass !== null && (broken(r.pass.words.answer) || r.pass.words.before.some((l) => broken(l) || marked(l) || /[ \t]$/.test(l))))) {
     lines.push('refused the landing lines');
     return 1;
   }
@@ -872,9 +953,26 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
 
 // ---- wideawake answers landed ----
 
+const landedShapes = (o: LandedInput): boolean => COMMIT40_RE.test(o.commit) && o.ids.length > 0 && o.ids.every((x) => ANSWER_ID_RE.test(x));
+const messageOf = (repo: string, commit: string): string => git(repo, ['log', '-1', '--encoding=UTF-8', '--no-notes', '--no-ext-diff', '--no-textconv', '--format=%B', commit]);
+
+// The landed receipts, the one thing `landed` writes.
+function sendLanded(o: LandedInput, ids: string[], lines: string[], code: number): Result {
+  if (ids.length > 0) {
+    if (!outboxOk(o.spool)) {
+      lines.push('refused outbox');
+      return { lines, code: 1 };
+    }
+    const outbox = join(o.spool, 'outbox');
+    mkdirSync(outbox, { recursive: true });
+    if (writeOutcomes(outbox, ids.map((rid) => ({ id: rid, state: 'landed', commit: o.commit, reason: null })), Date.now) === null) throw new Error('outcomes');
+  }
+  return { lines, code };
+}
+
 function landed(of: AnswersCase, o: LandedInput): Result {
   const lines: string[] = [];
-  if (!COMMIT40_RE.test(o.commit) || o.ids.length === 0 || !o.ids.every((x) => ANSWER_ID_RE.test(x))) return { lines, code: 2 };
+  if (!landedShapes(o)) return { lines, code: 2 };
   let message: string;
   try {
     const main = mainOf(o.repo);
@@ -882,7 +980,7 @@ function landed(of: AnswersCase, o: LandedInput): Result {
       lines.push(`refused ${o.commit}`);
       return { lines, code: 1 };
     }
-    message = git(o.repo, ['log', '-1', '--encoding=UTF-8', '--no-notes', '--no-ext-diff', '--no-textconv', '--format=%B', o.commit]);
+    message = messageOf(o.repo, o.commit);
   } catch (e) {
     lines.push(unreadable(e));
     return { lines, code: 1 };
@@ -892,31 +990,172 @@ function landed(of: AnswersCase, o: LandedInput): Result {
     const t = of.rules.parseMark(l);
     if (t !== null && t.name === 'answer') carried.add(t.answer.id);
   }
-  const receipts: ReceiptIn[] = [];
+  const found: string[] = [];
   let code = 0;
   for (const rid of new Set(o.ids)) {
-    if (carried.has(rid)) receipts.push({ id: rid, state: 'landed', commit: o.commit, reason: null });
+    if (carried.has(rid)) found.push(rid);
     else {
       lines.push(`refused ${rid}`);
       code = 1;
     }
   }
-  if (receipts.length > 0) {
-    if (!outboxOk(o.spool)) {
-      lines.push('refused outbox');
-      return { lines, code: 1 };
-    }
-    const outbox = join(o.spool, 'outbox');
-    mkdirSync(outbox, { recursive: true });
-    if (writeOutcomes(outbox, receipts, Date.now) === null) throw new Error('outcomes');
+  return sendLanded(o, found, lines, code);
+}
+
+// `landed` for a case with `again`: the answers and sessions are read from the commit's own message and checked against
+// its first parent, as on the commit's own day.
+async function landedAgain(of: AnswersCase, o: LandedInput & { hostname: string }): Promise<Result> {
+  const stopped = await notReady(of, o.repo);
+  if (stopped !== null) return stopped;
+  const lines: string[] = [];
+  if (!landedShapes(o)) return { lines, code: 2 };
+  return underLock(o.spool, lines, () => lockedLanding(of, o, lines));
+}
+
+async function lockedLanding(of: AnswersCase, o: LandedInput & { hostname: string }, lines: string[]): Promise<number> {
+  let picked: Picked;
+  try {
+    picked = loadPicked(o.spool, of.rules);
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    lines.push('refused answers-picked.json');
+    return 1;
   }
-  return { lines, code };
+  let refused: Map<string, string>;
+  try {
+    refused = loadRefused(o.spool);
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    lines.push(`refused ${REFUSED}`);
+    return 1;
+  }
+  const ids = [...new Set(o.ids)];
+  let message: string;
+  let at: Against;
+  try {
+    const main = mainOf(o.repo);
+    if (!lineOf(o.repo, main).has(o.commit)) {
+      lines.push(`refused ${o.commit}`);
+      return 1;
+    }
+    const parent = git(o.repo, ['rev-list', '--parents', '-n', '1', o.commit]).trim().split(' ')[1];
+    // With nothing before it there is no main to hold an answer against.
+    if (parent === undefined) {
+      lines.push(...ids.map((rid) => `refused ${rid} not-on-main`));
+      return 1;
+    }
+    message = messageOf(o.repo, o.commit);
+    at = {
+      ...firstParentLine(o.repo, parent),
+      ...messageSets(o.repo, parent, of),
+      repo: o.repo,
+      main: parent,
+      hostname: o.hostname,
+      keys: of.keys(o.repo, parent),
+      commitLines: answerLinesByCommit(o.repo, parent, of.rules),
+      landing: dayOf(o.repo, o.commit, of.zone),
+    };
+  } catch (e) {
+    lines.push(unreadable(e));
+    return 1;
+  }
+  const messageLines = new Set(message.split('\n'));
+  const answers: SpoolAnswer[] = [];
+  // Null: the message holds two different lines for one session id, so neither is taken.
+  const sessions = new Map<string, { line: string; session: SpoolSession } | null>();
+  for (const l of message.split('\n')) {
+    const t = of.rules.parseMark(l);
+    if (t === null) continue;
+    if (t.name === 'answer') answers.push(t.answer);
+    else {
+      const had = sessions.get(t.session.id);
+      sessions.set(t.session.id, had === undefined || had?.line === l ? { line: l, session: t.session } : null);
+    }
+  }
+  // The session of the message, else the one line the history before it holds for that id.
+  const sessionOf = (id: string): SpoolSession | null => {
+    const own = sessions.get(id);
+    if (own !== undefined) return own === null ? null : own.session;
+    const t = of.rules.parseMark(at.sessionsOnMain.get(id) ?? '');
+    return t === null || t.name === 'answer' ? null : t.session;
+  };
+  // What a run asks of an answer, asked again of one mark, and then what the commit itself records. The first that fails
+  // gives the words after the id; null when none does.
+  const refusalOf = async (a: SpoolAnswer): Promise<string | null> => {
+    const session = sessionOf(a.session);
+    if (session === null) return 'session';
+    const { entry, failed } = await checked(of, at, a, session);
+    if (failed !== null) return isReceiptReason(failed.reason) ? failed.reason : 'signature';
+    if (of.refOf(a.item) === null) return 'not-waiting';
+    const words = of.wordsFor(o.repo, at.main, a);
+    if (words === null || words === 'unread') return 'barred';
+    if (!words.before.every((l) => messageLines.has(l))) return 'words missing';
+    if (of.again?.recorded !== undefined && of.again.recorded(o.repo, o.commit, a, entry) !== true) return 'not as signed';
+    return null;
+  };
+  const passed: string[] = [];
+  let code = 0;
+  const whyNot = async (rid: string, carried: SpoolAnswer[]): Promise<string | null> => {
+    // An id a run has refused stays refused, with the reason recorded then; the record is only read here.
+    const dead = carried.length > 0 ? refused.get(rid) : undefined;
+    if (dead !== undefined) return dead;
+    // Two answers to one item: none of them is taken, since who writes the message picks their order.
+    if (carried.some((a) => answers.some((x) => x.item === a.item && x.id !== rid))) return 'answered';
+    for (const a of carried) {
+      const reason = await refusalOf(a);
+      if (reason !== null) return reason;
+    }
+    return null;
+  };
+  // The ids named come first. Every other mark of the commit is checked too: one nobody named still counts its item among
+  // those restsOn leaves out, so a change there would pass unseen. It gets no receipt, since nobody asked for it.
+  // One is passed over only when all its marks are for items that named ids have marks for too: the named id's line, a
+  // refusal then, already says that clash.
+  const namedItems = new Set(answers.filter((a) => ids.includes(a.id)).map((a) => a.item));
+  const others = new Set(answers.filter((a) => !ids.includes(a.id) && !namedItems.has(a.item)).map((a) => a.id));
+  for (const rid of [...ids, ...others]) {
+    const carried = answers.filter((a) => a.id === rid);
+    const reason = await whyNot(rid, carried);
+    if (carried.length > 0 && reason === null) {
+      if (ids.includes(rid)) passed.push(rid);
+    } else {
+      lines.push(reason === null ? `refused ${rid}` : `refused ${rid} ${reason}`);
+      code = 1;
+    }
+  }
+  const rests = of.again?.restsOn?.(o.repo, at.main, o.commit, [...new Set(answers.map((a) => a.item))]) ?? [];
+  for (const line of rests) lines.push(`refused ${o.commit} also rests on these words: ${visibleLine(line)}`);
+  if (rests.length > 0) return 1;
+  // A new outbox folder's own entry in the spool is made durable before a receipt goes into it.
+  if (passed.length > 0 && outboxOk(o.spool)) ensureOutbox(o.spool);
+  const sent = sendLanded(o, passed, lines, code);
+  // An accepted answer leaves the picked file only once its receipt is out, and only when the message carries the picked
+  // one's own mark: with other words under the same id it stays. Its session stays for a run's own cleanup.
+  if (passed.length === 0 || !outboxOk(o.spool)) return sent.code;
+  // The receipts are on disk before the picked file is touched.
+  durable(join(o.spool, 'outbox'));
+  const own = passed.filter((rid) => {
+    const a = picked.answers.get(rid);
+    const ref = a === undefined ? null : of.refOf(a.item);
+    const line = a === undefined || ref === null ? null : of.rules.answerMark(a, ref);
+    return line !== null && messageLines.has(line);
+  });
+  if (own.length > 0) {
+    for (const rid of own) picked.answers.delete(rid);
+    writePicked(o.spool, picked);
+    durable(o.spool);
+  }
+  return sent.code;
 }
 
 const lineOf = (repo: string, main: string): Set<string> => firstParentLine(repo, main).line;
 
-export function answersFor(of: AnswersCase): { run(o: RunInput): Promise<Result>; landed(o: LandedInput): Result } {
-  return { run: (o) => run(of, o), landed: (o) => landed(of, o) };
+export function answersFor(of: AnswersCase): {
+  run(o: RunInput): Promise<Result>;
+  landed(o: LandedInput): Result;
+  landedAgain(o: LandedInput & { hostname: string }): Promise<Result>; // what commandFor calls for a case with `again`
+} {
+  return { run: (o) => run(of, o), landed: (o) => landed(of, o), landedAgain: (o) => landedAgain(of, o) };
 }
 
 // ---- the command ----
@@ -931,6 +1170,19 @@ export function commandFor(caseOf: (io: AnswersIO) => AnswersCase, home: { repo?
       for (const l of r.lines) io.out(`${l}\n`);
       return r.code;
     };
+    // The named project's host, else this Mac's setting; null when there is none.
+    const hostOf = (): string | null => {
+      if (io.project !== undefined) return io.project.host;
+      try {
+        return home.host();
+      } catch {
+        return null;
+      }
+    };
+    const noHost = (): number => {
+      io.err('no host setting\n');
+      return 1;
+    };
     try {
       if (args[0] === 'landed') {
         const [, commit, ...ids] = args;
@@ -940,7 +1192,11 @@ export function commandFor(caseOf: (io: AnswersIO) => AnswersCase, home: { repo?
           io.err('wideawake: which repository? Set defaultRepo in the adapter\n');
           return 2;
         }
-        return show(answersFor(caseOf(io)).landed({ repo, spool: io.spool, commit, ids }));
+        const of = caseOf(io);
+        if (of.again === undefined) return show(answersFor(of).landed({ repo, spool: io.spool, commit, ids }));
+        const hostname = hostOf();
+        if (hostname === null) return noHost();
+        return show(await answersFor(of).landedAgain({ repo: resolve(repo), spool: io.spool, commit, ids, hostname }));
       }
       let refuse: string | undefined;
       let rest = args;
@@ -966,19 +1222,8 @@ export function commandFor(caseOf: (io: AnswersIO) => AnswersCase, home: { repo?
         io.err('wideawake: which repository? Give --repo, or defaultRepo in the adapter\n');
         return 2;
       }
-      let hostname: string | null = null;
-      if (io.project !== undefined) hostname = io.project.host;
-      else {
-        try {
-          hostname = home.host();
-        } catch {
-          hostname = null;
-        }
-      }
-      if (hostname === null) {
-        io.err('no host setting\n');
-        return 1;
-      }
+      const hostname = hostOf();
+      if (hostname === null) return noHost();
       return show(
         await answersFor(caseOf(io)).run({
           repo: resolve(where),

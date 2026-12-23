@@ -35,6 +35,8 @@ To replace it:
 
 ## Your passkey and the answer key
 
+**If you set the phone up by [answering from your phone](answering.md), your list of keys is not in the repository.** It is a file on your Mac that only the administrator can write: follow [step 12 of that page](answering.md#12-replace-a-key-or-a-lost-phone-account-admin), not the steps below. They are for a project whose key list is a file on its `main`.
+
 **Revoke at once:** switch answers off at the site at a deploy. The site then stores no answer and no heavy approval, under any key. To end the key on the Mac's side as well, in a landing with your words give its entry in the project's key file an end day (`until`) of today. If the key was first used today, that makes the whole key file count as no key, which in a revoke does no harm: every answer is refused until a new entry lands. Heavy approvals follow the same key file.
 
 The end day does not stop everything on the Mac's side. A timed session that began before the end day under the old key can still have its answers counted there for up to twelve hours. An answer from a session switched to stay on does not count today, because answers given with the check off are not counted. If the phone is lost, keep answers off at the site until the site holds the new key: that stops both.

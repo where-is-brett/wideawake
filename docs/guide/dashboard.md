@@ -4,7 +4,7 @@ For Wideawake 0.2.0, the first version with a package. **0.2.0 is not released y
 
 You start with an empty folder. At the end your phone shows a private page with the questions that wait on you.
 
-**The page you get here is read-only.** It shows what you last sent it, and you answer where you do today. Answering from the phone exists, but has [no steps here yet](#not-written-yet).
+**The page you get here is read-only.** It shows what you last sent it, and you answer where you do today. To answer on the phone, go on afterwards with [answering from your phone](answering.md).
 
 A step marked **[account]** acts on your Cloudflare account. Do those yourself; do not give them to an agent session.
 
@@ -25,7 +25,7 @@ The guide uses a made-up shop. Replace these wherever you see them:
 | `dash.shop.example` | The name of your page, under your domain |
 | `example-team` | Your team name at Cloudflare, from step 5 |
 
-The project's name must be the same in three places: the folder `adapters/shop/`, `id` in `adapters/shop/index.ts`, and `PROJECT` in `deploy/wrangler.toml`. The folder `~/wideawake/shop/` is then made for you. **No two dashboards on one Mac may have the same name**: the second one is refused, so that they cannot mix their records.
+The project's name must be the same in three places: the folder `adapters/shop/`, `id` in `adapters/shop/index.ts`, and `PROJECT` in `deploy/wrangler.toml`. The folder `~/wideawake/shop/` is then made for you. **No two dashboards on one Mac may have the same name**: the second one is refused, so that they cannot mix their records. And [answering from the phone](answering.md) serves one project for each Mac.
 
 `wideawake-shop` is what Cloudflare calls your site and its store. You may keep it. If you change it, change it in `name` and `database_name` in `deploy/wrangler.toml`, and in the commands of steps 7 and 10. `Shop`, `the shop` and `the manager` in the adapter are only words: write what you like.
 
@@ -246,6 +246,8 @@ npx --no-install wideawake build
 
 It prints `display.json sha256` and 64 characters. The list is now in `~/wideawake/shop/spool/display.json`. Nothing has left your Mac, and no page can be seen yet. Two more files there are the tool's own: `news.json`, and `project-folder.json`, which says which folder's project this is. [The keeper](#keep-the-list-built) adds a third, `keeper.lock`, by which a second keeper is refused.
 
+With [Wideawake's records](records.md), lines after the sha256 line name what the list could not show, as `<id>: left out: <reason>`, or with `a question whose name cannot be shown` for the id. Problems in the records are only counted, first: `1 problem in the records: …`. Of more than 20 lines you see 20, then `20 of <n> shown`.
+
 **Compare `PROJECT` in `deploy/wrangler.toml` with the other two names now.** The command checks that the folder and the `id` are the same, but not `PROJECT`: with another name there all goes well until the page on your phone stays empty.
 
 | It says | Do this |
@@ -362,7 +364,7 @@ At the prompt type `owner=` and then your email address, the same one as in step
 npx --no-install wideawake push --build --database wideawake-shop --config deploy/wrangler.toml
 ```
 
-It builds the list again and sends it. At the end it prints `pushed 1 items`, or as many as you have, and the list's hash. After any other line the page keeps the list it had. `refused: status 422` means that something in the list is wrong; the next line says where and what, as in step 4. Other lines are in the table of step 4, or are the deploy tool's own reason. If the tool says that you are not signed in, run `npx --no-install wrangler login` again.
+It builds the list again and sends it. At the end it prints `pushed 1 items`, or as many as you have, and the list's hash; lines after that name what was left out, as in step 4. After any other line the page keeps the list it had. `refused: status 422` means that something in the list is wrong; the next line says where and what, as in step 4. Other lines are in the table of step 4, or are the deploy tool's own reason. If the tool says that you are not signed in, run `npx --no-install wrangler login` again.
 
 **Do the same after every change:** commit your records, then run this line. Nothing is sent by itself.
 
@@ -423,6 +425,7 @@ An adapter must export `timeZone` and `build`. Everything else can be left out:
 | `HEAVY_ACTIONS`, `heavyOn`, `heavy`, `heavyGroup`, `heavyText`, `heavyPins` | No large action can be approved from the page. They belong together: without any one of them, nothing is approved. If `heavyPins` finds that the repository is a shallow clone, it throws an error whose `name` is `ShallowRepository`: the command then says to run `git fetch --unshallow` |
 | `BARRED_TARGETS` | Nothing changes: no command reads it. If you have it, call `checkHeavyActions(HEAVY_ACTIONS, BARRED_TARGETS)` in a test of your own |
 | `certificates` | There is no [live chat](live-chat.md) |
+| `answers` | `wideawake answers` needs your own `answers/wideawake-answers.ts`, and without either the phone [cannot answer](answering.md#8-say-which-questions-the-phone-may-answer) |
 
 What your code may import:
 
@@ -434,6 +437,8 @@ What your code may import:
 | `wideawake/proof` | The check of an approval of a large action |
 | `wideawake/guard-client` | The client of [the guard](../design/threat-model.md) |
 | `wideawake/testing` | Made-up keys and answers, for your tests |
+| `wideawake/records` | The adapter part for Wideawake's records |
+| `wideawake/answers` | The names for an answers file of your own |
 
 ## Keep the list built
 
@@ -523,7 +528,7 @@ rm ~/Library/LaunchAgents/example.shop.keeper.plist
 | `wideawake push` | Sends the list to your site **[account]** |
 | `wideawake keeper` | [Keeps the list built](#keep-the-list-built), and sends nothing |
 | `wideawake allowance` | Notes how much of your weekly allowance is used, from 0 to 100. It shows once your adapter fills in `usage` |
-| `wideawake answers` | Reads the answers given on the page, once you can give them there. It runs `adapters/<name>/answers/wideawake-answers.ts`, which you write |
+| `wideawake answers` | Reads the answers given on the page, once you can give them there. It runs `adapters/<name>/answers/wideawake-answers.ts` of your own, or else the `answers` part of your adapter |
 
 With two adapters in one folder, `build` and `push --build` need `--project <name>`.
 
@@ -543,7 +548,7 @@ One step has no way back: the open lines of the live chat, which this guide does
 
 Before 1.0, a new version may change anything below, and its change log says so.
 
-- The names your code imports from the six entries, the command `wideawake`, and the two places `adapters/<name>/index.ts` and `adapters/<name>/answers/wideawake-answers.ts`.
+- The names your code imports from the eight entries, except `wideawake/answers`, which may change with any second-number version, the command `wideawake`, and the two places `adapters/<name>/index.ts` and `adapters/<name>/answers/wideawake-answers.ts`.
 - The places of these files under `node_modules/wideawake/`, not what is in them: `site/index.js`, `site/public/`, `site/schema.sql` and the other `site/schema-….sql` files, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier`, `mac/courier/wake`.
 - The form of the list, by its number: `format: 2`.
 
@@ -553,8 +558,6 @@ Any other file in the package can move or go.
 
 These are built, but have no steps for a stranger. Do not piece them together from the code.
 
-- **Answering from the phone.** It needs a passkey, two more keys, more settings and tables, and jobs on your Mac.
-- **The Mac's jobs,** which would send the list by themselves. They are put in place once, in an admin login, by the package's installer, `mac/install/wideawake-install`. It takes your project's folder and a hash that you have checked, and also needs three files of your own under `deploy/mac/`. Never run it from `node_modules`, where an agent session could have changed it: the admin login runs a copy of its own, whose hash you have checked first.
 - **Several projects on one site.**
 - **Seeing the page on your own Mac.** The [preview](status.md#the-dashboard-preview) shows it for made-up data, or for a project on Wideawake's own method, not for an adapter of yours.
 

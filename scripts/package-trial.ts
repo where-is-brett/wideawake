@@ -1,13 +1,16 @@
 // The trial: a made-up project, in a new folder under the temporary folder, installs the package file and does with it
 // what a stranger's project would. As a command it packs this tree first.
 // A project given to trial has package.json, tsconfig.json, adapters/<name>/ with answers/wideawake-answers.ts and
-// answers/make-answer.ts, deploy/wrangler.toml and deploy/mac/.
+// answers/make-answer.ts, deploy/wrangler.toml and deploy/mac/. One that says how its answers command ends, with
+// `ends`, needs no tests, answer maker or deploy files: it is taken as far as that line.
+// The script itself runs the first only; the rows of package-trial.test.ts run the others.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { fixtureFiles, PROJECT_ID } from '../adapters/records/test-kit.ts';
 import { packFrom } from './package.ts';
 
 const CHECKOUT = path.resolve(import.meta.dirname, '..');
@@ -17,7 +20,7 @@ const KEPT = 4000;
 // This repository's own copies, linked into the project: nothing is fetched.
 const TOOLS = ['typescript', 'vitest', 'wrangler', '@types/node'];
 
-type Project = { name: string; files: Record<string, string> };
+type Project = { name: string; files: Record<string, string>; ends?: string };
 
 const lines = (...all: string[]) => `${all.join('\n')}\n`;
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -350,7 +353,7 @@ export const shop: Project = {
       "  expect(await run([], [], ['--repo', 'x'])).toEqual({ code: 2, out: '', err: 'wideawake answers takes no argument here\\n' });",
       '});',
       '',
-      "// madeUpAnswers and validateDisplay above are two of the six entries and certificate is the answers command's; these are the other three.",
+      "// Of the six entries this shop imports, madeUpAnswers and validateDisplay above are of two, and certificate is the answers command's; these are the other three.",
       "it('the other entries of the package run', () => {",
       "  expect(answerMessage('a', 'b')).toBe('[\"answer\",\"a\",\"b\"]');",
       "  expect(resumeText('a', 'shop', 'b')).toBe('[\"resume\",\"a\",\"shop\",\"b\"]');",
@@ -401,6 +404,65 @@ export const shop: Project = {
   },
 };
 
+// A project on the core's records: the records entry is its whole adapter. No key is on this Mac for its made-up name.
+export const onRecords: Project = {
+  name: PROJECT_ID,
+  ends: `no answer keys on this Mac: /Library/Wideawake/${PROJECT_ID}/answer-keys.json`,
+  files: {
+    'package.json': json({ name: PROJECT_ID, private: true, type: 'module' }),
+    '.gitignore': shop.files['.gitignore']!,
+    'tsconfig.json': shop.files['tsconfig.json']!,
+    [`adapters/${PROJECT_ID}/index.ts`]: lines(
+      "import { recordsAdapter } from 'wideawake/records';",
+      '',
+      `export const { timeZone, build, answers } = recordsAdapter({ id: '${PROJECT_ID}', timeZone: 'UTC' });`,
+    ),
+    'deploy/mac/settings': lines(`host=dash.${PROJECT_ID}.example`),
+    ...Object.fromEntries(fixtureFiles('busy')),
+  },
+};
+
+// The shop again, with an answers command made of the answers entry. Its case stops before anything of an answer is
+// read; to get there the command reads the host from main.
+export const ownCommand: Project = {
+  name: 'shop',
+  ends: 'this shop takes no answer yet',
+  files: {
+    ...Object.fromEntries(
+      ['package.json', '.gitignore', 'tsconfig.json', 'adapters/shop/item.ts', 'adapters/shop/index.ts', 'deploy/mac/settings']
+        .map((f) => [f, shop.files[f]!]),
+    ),
+    'adapters/shop/answers/wideawake-answers.ts': lines(
+      "import { FINALITY, GIT_GLOBALS, answersFor, blobAt, commandFor, fileAt, git, gitEnv, isFinal, mainOf, messageSets, settingsHost, writeOutcomes } from 'wideawake/answers';",
+      "import type { AnswersCase, Facts, Io, ReceiptIn } from 'wideawake/answers';",
+      '',
+      'const repo = process.cwd();',
+      "const host = () => settingsHost(fileAt(repo, mainOf(repo), 'deploy/mac/settings') ?? '');",
+      '// The two types of an answer and a session, which no entry names.',
+      "type A = Parameters<AnswersCase['wordsFor']>[2];",
+      "type S = Parameters<AnswersCase['rules']['sessionMark']>[0];",
+      '',
+      '// `ready` stops the run before one of these is asked for.',
+      'const unasked = (): never => {',
+      "  throw new Error('a stub of the case was called');",
+      '};',
+      '',
+      'const caseOf = (): AnswersCase => ({',
+      "  project: 'shop', zone: 'UTC', prefix: 'answer-', label: 'lines:',",
+      '  rules: {',
+      '    spoolAnswerOk: (a): a is A => unasked(), spoolSessionOk: (s): s is S => unasked(),',
+      '    sessionMark: unasked, answerMark: unasked, parseMark: unasked, landingMarks: unasked,',
+      '    certificateReason: unasked, checkAnswer: unasked,',
+      '  },',
+      '  keys: unasked, entryAt: unasked, entryValid: unasked, refOf: unasked, wordsFor: unasked,',
+      "  ready: async () => 'this shop takes no answer yet',",
+      '});',
+      '',
+      'export const answersCommand = commandFor(caseOf, { repo, host });',
+    ),
+  },
+};
+
 // The folders of one trial, all under its own temporary folder.
 type At = { project: Project; tgz: string; root: string; dir: string; home: string; tmp: string; cache: string; spool: string; out: string };
 
@@ -439,9 +501,12 @@ function install(at: At): void {
     fs.mkdirSync(path.dirname(path.join(at.dir, name)), { recursive: true });
     fs.writeFileSync(path.join(at.dir, name), text);
   }
-  must(at, 'git', ['init', '-q']);
+  // The records are read on main.
+  must(at, 'git', ['init', '-q', '-b', 'main']);
   must(at, 'git', ['config', 'user.name', 't']);
   must(at, 'git', ['config', 'user.email', 't@example.invalid']);
+  must(at, 'git', ['config', 'gc.auto', '0']);
+  must(at, 'git', ['config', 'maintenance.auto', 'false']);
   must(at, 'git', ['add', '--', ...Object.keys(at.project.files)]);
   must(at, 'git', ['commit', '-q', '-m', 'first']);
   must(at, 'npm', ['install', '--offline', '--ignore-scripts', at.tgz]);
@@ -514,7 +579,7 @@ function snapshot(folder: string, left: string[]): string[] {
 
 // A child that may not connect, and may write in the made HOME and the folders named, and nowhere else in the trial's
 // folder (npm's cache and the temporary folder are npm's and Node's own).
-function kept(at: At, command: string, args: string[], writable: string[], more: Record<string, string>): string {
+function kept(at: At, command: string, args: string[], writable: string[], more: Record<string, string>, status = 0): { stdout: string; output: string } {
   const marker = path.join(at.root, 'connections');
   const trap = path.join(at.root, 'trap.mjs');
   fs.writeFileSync(trap, trapOf(marker));
@@ -522,16 +587,17 @@ function kept(at: At, command: string, args: string[], writable: string[], more:
   const before = snapshot(at.root, free);
   const r = child(at, command, args, envOf(at, { ...more, NODE_OPTIONS: `--import="${pathToFileURL(trap).href}"` }));
   if (fs.existsSync(marker)) throw failure(`it tried to connect to ${fs.readFileSync(marker, 'utf8').trim()}`, r.output);
-  if (r.status !== 0) throw failure(`ended with ${r.status ?? 'a signal'}`, r.output);
+  if (r.status !== status) throw failure(`ended with ${r.status ?? 'a signal'}`, r.output);
   const after = snapshot(at.root, free);
   const changed = [...after.filter((f) => !before.includes(f)), ...before.filter((f) => !after.includes(f))];
   if (changed.length > 0) throw failure('it wrote where it may not', changed.join('\n'));
-  return r.stdout;
+  return { stdout: r.stdout, output: r.output };
 }
 
 // The installed command, with the trial's spool.
-const runCommand = (at: At, args: string[]) =>
-  kept(at, 'npx', ['--no-install', 'wideawake', ...args], [at.spool], { WIDEAWAKE_SPOOL: at.spool });
+const commanded = (at: At, args: string[], status?: number) =>
+  kept(at, 'npx', ['--no-install', 'wideawake', ...args], [at.spool], { WIDEAWAKE_SPOOL: at.spool }, status);
+const runCommand = (at: At, args: string[]) => commanded(at, args).stdout;
 
 function build(at: At): void {
   const said = runCommand(at, ['build', '--repo', at.dir]);
@@ -542,11 +608,17 @@ function build(at: At): void {
 }
 
 function answers(at: At): void {
-  const id = kept(at, process.execPath, [`adapters/${at.project.name}/answers/make-answer.ts`, at.spool], [at.spool], {}).trim();
+  const id = kept(at, process.execPath, [`adapters/${at.project.name}/answers/make-answer.ts`, at.spool], [at.spool], {}).stdout.trim();
   const said = runCommand(at, ['answers']);
   // One line, which may say more after the id.
   const one = said.split('\n').length === 2 && (said === `verified ${id}\n` || said.startsWith(`verified ${id} `));
   if (!one) throw failure(`the command did not say that answer ${id} is verified`, said);
+}
+
+// The answers command of a project that has no answer to give it: code 1, and its one line.
+function stopped(at: At): void {
+  const said = commanded(at, ['answers', '--repo', at.dir], 1);
+  if (said.stdout !== `${at.project.ends}\n`) throw failure(`the command did not end with: ${at.project.ends}`, said.output);
 }
 
 function inner(at: At): void {
@@ -573,6 +645,10 @@ function installer(at: At): void | 'skipped: not macOS' {
 const STEPS: [string, (at: At) => void | string][] = [
   ['install', install], ['command', command], ['tools', tools], ['types', types], ['tests', tests],
   ['build', build], ['answers', answers], ['inner', inner], ['deploy', deploy], ['installer', installer],
+];
+// For a project that says how its answers command ends.
+const TO_THE_END: typeof STEPS = [
+  ['install', install], ['command', command], ['tools', tools], ['types', types], ['build', build], ['answers', stopped],
 ];
 
 const seconds = (since: number) => `${((performance.now() - since) / 1000).toFixed(1)} s`;
@@ -601,7 +677,7 @@ function steps(project: Project, tgz: string, say: (line: string) => void): void
       cache: under('npm-cache'), spool: under('spool'), out: under('out'),
     };
     for (const folder of [at.dir, at.home, at.tmp, at.cache, at.spool]) fs.mkdirSync(folder);
-    for (const [name, step] of STEPS) {
+    for (const [name, step] of project.ends === undefined ? STEPS : TO_THE_END) {
       const began = performance.now();
       let skipped: void | string;
       try {

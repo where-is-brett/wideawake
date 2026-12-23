@@ -21,7 +21,7 @@ const ADAPTER: Sources = {
   '../format/session-records.ts': from('countsOf eachLine isMissing jsonlFiles listDir modelLabel Unreadable', 'Counts'),
   '../mac/spool.ts': from('writeAtomic syncDir'),
   '../mac/node-crypto.ts': from('nodeSha256 nodeVerifyDer nodeVerifyRaw'),
-  '../mac/registry.ts': from('checkHeavyActions', 'NewsFile HeavyAction Adapter BuildInput BuildOutput AnswersIO AnswersCommand'),
+  '../mac/registry.ts': from('checkHeavyActions', 'NewsFile HeavyAction Adapter BuildInput BuildOutput AnswersIO AnswersCommand AnswerEntry AnswerWords AnswersPart'),
   '../mac/certificates.ts': from('certificateHolds', 'CertificateRecords'),
   '../mac/main-commit.ts': from('commitOfMain'),
 };
@@ -54,7 +54,15 @@ const TESTING: Sources = {
   './made-up-answers.ts': from('madeUpAnswers', 'MadeUpAnswer MadeUpSession MadeUpAnswersOptions'),
 };
 
-const ENTRY_FILES: [string, Sources][] = [['./adapter.ts', ADAPTER], ['./testing.ts', TESTING]];
+const RECORDS: Sources = { '../adapters/records/project.ts': from('recordsAdapter') };
+// For a project with an answers command of its own. It may change with any second-number version.
+const ANSWERS: Sources = {
+  '../mac/answers.ts': from(
+    'answersFor blobAt commandFor fileAt FINALITY git GIT_GLOBALS gitEnv isFinal mainOf messageSets settingsHost writeOutcomes',
+    'AnswersCase Facts Io ReceiptIn',
+  ),
+};
+const ENTRY_FILES: [string, Sources][] = [['./adapter.ts', ADAPTER], ['./testing.ts', TESTING], ['./records.ts', RECORDS], ['./answers.ts', ANSWERS]];
 const at = (file: string): URL => new URL(file, import.meta.url);
 const load = async (file: string): Promise<Record<string, unknown>> => (await import(/* @vite-ignore */ at(file).href)) as Record<string, unknown>;
 const read = (file: string): string => readFileSync(at(file), 'utf8');
@@ -120,6 +128,8 @@ describe('the surface, by name', () => {
     ['wideawake/guard-client', '../guard/client.mjs', GUARD_VALUES],
     ['wideawake/testing', './testing.ts', valuesOf(TESTING)],
     ['wideawake/certificate', '../format/certificate.js', CERTIFICATE_VALUES],
+    ['wideawake/records', './records.ts', valuesOf(RECORDS)],
+    ['wideawake/answers', './answers.ts', valuesOf(ANSWERS)],
   ])('%s offers exactly these values', async (_entry, file, wanted) => {
     expect(differences(Object.keys(await load(file)), wanted)).toEqual(NONE);
   });
@@ -130,6 +140,8 @@ describe('the surface, by name', () => {
     ['wideawake/proof', () => declaredTypes('../heavy/proof.mjs'), PROOF_TYPES],
     ['wideawake/testing', () => exportedTypes('./testing.ts'), typesOf(TESTING)],
     ['wideawake/certificate', () => declaredTypes('../format/certificate.js'), CERTIFICATE_TYPES],
+    ['wideawake/records', () => exportedTypes('./records.ts'), typesOf(RECORDS)],
+    ['wideawake/answers', () => exportedTypes('./answers.ts'), typesOf(ANSWERS)],
   ])('%s offers exactly these types', (_entry, found, wanted) => {
     expect(differences(found(), wanted)).toEqual(NONE);
   });

@@ -18,7 +18,12 @@ export interface HeavyAction {
   target: string | null;
 }
 export interface BuildInput { repo: string; now: Date; news: NewsFile; allowance: Usage['allowance']; projectsDir: string; leftOut?: Set<string> }
-export interface BuildOutput { display: Display; news?: NewsFile }
+export interface BuildOutput {
+  display: Display;
+  news?: NewsFile;
+  // Lines for the person who runs the build, about what the list could not show; never in the list, never in a log.
+  notes?: string[];
+}
 // What a project's adapter exports: only the time zone and the build must be there.
 export interface Adapter {
   timeZone: string;
@@ -40,6 +45,21 @@ export interface Adapter {
   heavyText?: (action: string, params: Record<string, string>, repo: string) => Promise<string[] | null>;
   heavyPins?: (repo: string, from: string, host?: string, project?: string) => Promise<{ hostname: string; spki: string; project: string } | null>; // an error named ShallowRepository says the repository is a shallow clone
   certificates?: (input: { repo: string; hostname: string; project: string }) => CertificateRecords | null; // as `main` stands now; throws when `main` cannot be read
+  // How this project's questions are read, for the answers command. An own answers file comes first.
+  answers?: AnswersPart;
+}
+// A question as it stands at a commit, for the answers command. `place`: what else must be the same; not signed.
+export interface AnswerEntry { item: string; fields: { name: string; text: string }[]; place?: string }
+// Nothing that `hasBarred` bars may stand in the words, joiners and variation selectors included, or the whole run stops.
+export interface AnswerWords { answer: string; before: string[] } // the record's words, and lines above the signed ones
+// Its functions are called on the part. What one throws is never printed.
+// Entries and words are plain objects with exactly these keys; `place` is left out when there is none.
+export interface AnswersPart {
+  entryAt(input: { repo: string; commit: string; item: string }): AnswerEntry | null; // null: does not wait there; throws when it cannot be read
+  wordsFor?(input: { repo: string; commit: string; answer: { item: string; text: string; day: string } }): AnswerWords | 'unread' | null; // null: read, and they do not fit
+  recorded?(input: { repo: string; commit: string; answer: { item: string; text: string; day: string }; entry: AnswerEntry }): boolean; // the record at the commit holds this question and these words
+  restsOn?(input: { repo: string; parent: string; commit: string; items: string[] }): string[]; // other changes that rest on these answers' words
+  ready?(input: { repo: string }): string | null; // a line when this project cannot answer now; printed made visible, code 1
 }
 export interface AnswersIO { spool: string; project?: { id: string; repo: string; host: string | null }; out: (s: string) => void; err: (s: string) => void }
 export type AnswersCommand = (args: string[], io: AnswersIO) => Promise<number>;
@@ -50,7 +70,7 @@ type Filled = 'SPOOL' | 'MARKER_FOLDERS' | 'HEAVY_ACTIONS' | 'heavyOn' | 'heavy'
 export type AdapterModule = Omit<Adapter, 'build'> &
   Required<Pick<Adapter, Filled>> & {
     // Looser than Adapter's: an adapter may give news whose type is not known.
-    build: (input: { repo: string; now: Date; news: never; allowance: Usage['allowance']; projectsDir: string; leftOut?: Set<string> }) => { display: Display; news: unknown };
+    build: (input: { repo: string; now: Date; news: never; allowance: Usage['allowance']; projectsDir: string; leftOut?: Set<string> }) => { display: Display; news: unknown; notes?: unknown };
   };
 
 const NEVER_TARGETS = ['access', 'dns', 'zone', 'dashboard', 'wideawake', 'courier', 'wake', 'launchd', 'keychain'];

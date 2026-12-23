@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateDisplay, type Display } from '../format/display.ts';
 import { exampleDisplay } from '../format/example-display.ts';
-import { runBuild } from './build.ts';
+import { buildDisplay, runBuild } from './build.ts';
 import { runAllowance } from './allowance.ts';
 import { fakeBin, runZsh, testCopy } from './courier/harness.ts';
 import { mapStatus, type StatusRecord } from '../examples/adapters/tea-stand/map.ts';
@@ -131,12 +131,55 @@ test('usage that cannot be read gives usage: null', async () => {
   expect(JSON.parse(readFileSync(join(spool, 'display.json'), 'utf8')).usage).toBeNull();
 });
 
+// What an adapter's build says beside its list, for the person who runs the build. A made-up adapter of its own each
+// time, built from no repository.
+async function withNotes<T>(notes: unknown, run: (o: ReturnType<typeof opts>) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'wideawake-noting-'));
+  mkdirSync(join(dir, 'noting'));
+  const display = { ...exampleDisplay, project: { ...exampleDisplay.project, id: 'noting' }, heavy: undefined };
+  writeFileSync(join(dir, 'noting', 'index.ts'), `export const timeZone = 'UTC';\nexport const build = () => ({ display: ${JSON.stringify(display)}, notes: ${JSON.stringify(notes)} });\n`);
+  process.env['WIDEAWAKE_ADAPTERS'] = dir;
+  try {
+    return await run({ ...opts('/made-up/repo'), project: 'noting' });
+  } finally {
+    process.env['WIDEAWAKE_ADAPTERS'] = adaptersDir;
+  }
+}
+const notesOf = (out: object): unknown => (out as { said?: unknown }).said;
+
+test("a build carries the adapter's notes, and puts none of them in the list", async () => {
+  const notes = ['one: left out: made up', 'two: left out: made up'];
+  const built = await withNotes(notes, buildDisplay);
+  expect(notesOf(built)).toEqual(notes);
+  const out = await withNotes(notes, runBuild);
+  expect('sha256' in out).toBe(true);
+  expect(notesOf(out)).toEqual(notes);
+  expect(readFileSync(join(spool, 'display.json'), 'utf8')).not.toContain('left out: made up');
+});
+
+test.each<[string, unknown]>([
+  ['that are no list', 'one line'],
+  ['that are an object', { length: 1, 0: 'one line' }],
+  ['that are null', null],
+  ['of which none is a text', [5, null, {}, ['a']]],
+])('notes %s count as none, and are no fault', async (_name, notes) => {
+  const out = await withNotes(notes, runBuild);
+  expect('sha256' in out).toBe(true);
+  expect(notesOf(out) ?? []).toEqual([]);
+});
+
+test('of the notes, the entries that are texts are kept, each made visible on one line', async () => {
+  const hostile = `a${String.fromCharCode(0x1b)}[2Jb\nc${String.fromCharCode(0x2028)}d${String.fromCharCode(0x202e)}e`;
+  const out = await withNotes([5, 'plain', null, hostile], runBuild);
+  expect(notesOf(out)).toEqual(['plain', 'a\\u{1b}[2Jb\\u{a}c\\u{2028}d\\u{202e}e']);
+});
+
 // The courier is stricter than the site at three numbers, and its reader drops one U+FEFF from the start of a text.
 // A made-up adapter gives the display these rows need.
-async function buildOf(display: Display) {
+async function buildOf(display: Display, notes?: string[]) {
   const folder = mkdtempSync(join(tmpdir(), 'wideawake-adapters-'));
   mkdirSync(join(folder, 'made-up'));
-  writeFileSync(join(folder, 'made-up', 'index.ts'), `export const timeZone = 'UTC';\nexport const build = () => ({ display: ${JSON.stringify(display)} });\n`);
+  writeFileSync(join(folder, 'made-up', 'index.ts'), `export const timeZone = 'UTC';\nexport const build = () => (${JSON.stringify({ display, notes })});\n`);
   process.env['WIDEAWAKE_ADAPTERS'] = folder;
   try {
     return await runBuild({ ...opts('/made/up/repo'), project: 'made-up' });
@@ -230,6 +273,17 @@ test('a text that begins with U+FEFF is written and named by its place, never by
   });
   expect(JSON.stringify(out)).not.toMatch(/Zebra|Quokka|Walrus/);
   expect(JSON.parse(writtenNow()!).items[0].fields[0].text).toBe('\uFEFFZebra crossing?');
+});
+
+test("the build's own lines and the adapter's stay apart: only the first may reach a log", async () => {
+  const d = made((x) => { x.items[0]!.fields[0]!.text = '\uFEFFZebra crossing?'; });
+  const out = await buildOf(d, ['one: left out: Quokka stand']);
+  expect(out).toEqual({
+    sha256: expect.any(String) as string,
+    path: join(spool, 'display.json'),
+    notes: [`items[0].fields[0].text ${STARTS} An answer to this item will be refused until that character is out of the record.`],
+    said: ['one: left out: Quokka stand'],
+  });
 });
 
 test('U+FEFF in the middle of a text says nothing', async () => {

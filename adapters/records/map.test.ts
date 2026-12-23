@@ -36,7 +36,7 @@ const field = (name: string, text: string) => ({ name, text });
 function fieldsOf(w: {
   question: string; proposal: string; options: string[]; why: string; otherwise: string;
   meanwhile: string; context: string; purpose: string; asked: string;
-}) {
+}, by: string) {
   return [
     field('question', w.question),
     field('proposal', w.proposal),
@@ -47,7 +47,7 @@ function fieldsOf(w: {
     field('context', w.context),
     field('purpose', w.purpose),
     field('asked', w.asked),
-    field('by', 'session'),
+    field('by', by),
   ];
 }
 
@@ -137,7 +137,7 @@ describe('the fixtures', () => {
             context: 'Ropes, rope supply.',
             purpose: 'Ordering the first coil.',
             asked: '2026-12-07',
-          }),
+          }, 'tap'),
         },
         {
           id: 'lamp-mount.t2',
@@ -155,7 +155,7 @@ describe('the fixtures', () => {
             context: 'Lamps, pier lamps.',
             purpose: 'Mounting each lamp on the pier.',
             asked: '2026-12-08',
-          }),
+          }, 'tap'),
         },
         {
           id: 'lamp-mount.t3',
@@ -173,7 +173,7 @@ describe('the fixtures', () => {
             context: 'Lamps, pier lamps.',
             purpose: 'Mounting each lamp on the pier.',
             asked: '2026-12-09',
-          }),
+          }, 'tap'),
         },
         {
           id: 'buoy-light.t1',
@@ -191,7 +191,7 @@ describe('the fixtures', () => {
             context: 'Buoys, marker lights.',
             purpose: 'Lighting each marker buoy.',
             asked: '2026-12-06',
-          }),
+          }, 'tap'),
         },
         {
           id: 'rope-test.t1',
@@ -209,7 +209,7 @@ describe('the fixtures', () => {
             context: 'Ropes, rope supply.',
             purpose: 'Proving the rope holds.',
             asked: '2026-12-06',
-          }),
+          }, 'tap'),
         },
       ],
       decided: [

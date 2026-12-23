@@ -2,7 +2,7 @@
 // that fails, and a list whose id is not its adapter's folder. Real processes in made-up folders, as in
 // project-folder.test.ts; the only deploy tool is a made-up script.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { exampleDisplayV2 } from '../format/example-display-v2.ts';
@@ -477,6 +477,107 @@ describe("the list's id and the adapter's folder", () => {
   it("this repository's own command takes it as before", () => {
     const [dir, home] = [project('alpha', giving(listOf('other'))), temp('home')];
     expect(run(dir, home, BUILD, { WIDEAWAKE_ADAPTERS: join(dir, 'adapters') }, OWN)).toEqual(built);
+  });
+});
+
+describe("an adapter's notes, on the Mac's own screen", () => {
+  const noting = (notes: unknown): string => project('alpha', `({ display: ${JSON.stringify(listOf('alpha'))}, notes: ${JSON.stringify(notes)} })`);
+  const lines = (count: number): string[] => Array.from({ length: count }, (_, i) => `note ${i + 1}`);
+  const pushed = expect.stringMatching(/^pushed 8 items, sha256 [0-9a-f]{64}\n$/) as string;
+  const PUSH = ['push', '--build', ...TARGET];
+
+  it('build prints them on stderr, and on stdout the sha256 line alone', () => {
+    const dir = noting(['a.md T1: left out: made up', 'b.md T2: left out: made up']);
+    expect(run(dir, temp('home'), BUILD)).toEqual({ ...built, err: 'a.md T1: left out: made up\nb.md T2: left out: made up\n' });
+  });
+
+  it('push --build prints them on stderr after it has pushed', () => {
+    const dir = noting(['a.md T1: left out: made up']);
+    expect(run(dir, temp('home'), PUSH)).toEqual({ code: 0, out: pushed, err: 'a.md T1: left out: made up\n' });
+  });
+
+  it.each<[string, string[], number]>([['build', BUILD, 21], ['push --build', PUSH, 25]])('%s prints twenty of them, and says how many there are in all', (_name, args, count) => {
+    const r = run(noting(lines(count)), temp('home'), args);
+    expect(r.code).toBe(0);
+    expect(r.err).toBe(`${lines(20).join('\n')}\n20 of ${count} shown\n`);
+  });
+
+  it('twenty are printed with no count after them', () => {
+    expect(run(noting(lines(20)), temp('home'), BUILD).err).toBe(`${lines(20).join('\n')}\n`);
+  });
+
+  it('each stays on its line, with its control characters written out', () => {
+    const r = run(noting([`one${String.fromCharCode(0x1b)}[2J\nstill one`]), temp('home'), BUILD);
+    expect(r).toEqual({ ...built, err: 'one\\u{1b}[2J\\u{a}still one\n' });
+  });
+
+  it('notes that are no list print nothing', () => {
+    expect(run(noting('one line'), temp('home'), BUILD)).toEqual(built);
+  });
+
+  it("this repository's own command, whose lines a log may keep, prints none", () => {
+    const dir = noting(['a.md T1: left out: made up']);
+    expect(run(dir, temp('home'), BUILD, { WIDEAWAKE_ADAPTERS: join(dir, 'adapters') }, OWN)).toEqual(built);
+  });
+
+  // An adapter whose build runs the code given, then answers with the list and `notes`.
+  const making = (code: string): string => project('alpha', `{ ${code} return { display: ${JSON.stringify(listOf('alpha'))}, notes }; }`);
+
+  it('a text is cut at 2000 characters', () => {
+    expect(run(noting(['x'.repeat(5000)]), temp('home'), BUILD)).toEqual({ ...built, err: `${'x'.repeat(2000)} …\n` });
+  });
+
+  it('of more than 1000 entries only the first 1000 are looked at, and the total is not claimed', () => {
+    expect(run(noting(lines(1005)), temp('home'), BUILD)).toEqual({ ...built, err: `${lines(20).join('\n')}\n20 of more than 1000 shown\n` });
+  });
+
+  it.each<[string, string, string]>([
+    ['one text among them', "const notes = new Array(4e9); notes[0] = 'first'; notes[5000] = 'late';", 'first\n1 of more than 1 shown\n'],
+    ['none', 'const notes = new Array(4e9);', ''],
+  ])('a list of a huge length with %s is not walked to its end', (_name, code, err) => {
+    expect(run(making(code), temp('home'), BUILD)).toEqual({ ...built, err });
+  });
+
+  it("a list's own filter, map and slice are not called", () => {
+    const code = "const notes = ['first']; notes.filter = notes.map = notes.slice = () => ['other'];";
+    expect(run(making(code), temp('home'), BUILD)).toEqual({ ...built, err: 'first\n' });
+  });
+
+  it('notes that throw when they are read count as none', () => {
+    const dir = project('alpha', `({ display: ${JSON.stringify(listOf('alpha'))}, get notes() { throw new Error('made up'); } })`);
+    expect(run(dir, temp('home'), BUILD)).toEqual(built);
+  });
+
+  it.each<[string, string]>([
+    ['in the place of the list', "const notes = Promise.reject(new Error('made up'));"],
+    ['as an entry of it', "const notes = [Promise.reject(new Error('made up'))];"],
+  ])('a promise that rejects, %s, ends nothing', (_name, code) => {
+    const dir = making(code);
+    expect(run(dir, temp('home'), BUILD)).toEqual(built);
+    expect(run(dir, temp('home'), BUILD, { WIDEAWAKE_ADAPTERS: join(dir, 'adapters') }, OWN)).toEqual(built);
+  });
+
+  it('a promise that rejects and brings its own catch ends nothing', () => {
+    const dir = making("const late = Promise.reject(new Error('made up')); late.catch = () => late; const notes = [late];");
+    expect(run(dir, temp('home'), BUILD)).toEqual(built);
+  });
+
+  it('a push that fails prints none', () => {
+    const dir = noting(['a.md T1: left out: made up']);
+    writeFileSync(join(dir, 'node_modules', '.bin', 'wrangler'), '#!/bin/sh\nexit 1\n');
+    expect(run(dir, temp('home'), PUSH)).toEqual({ code: 1, out: '', err: 'the deploy tool stopped with status 1\n' });
+  });
+
+  // This repository's own command takes the deploy tool of the folder it lies in, so it is run from a copy in the
+  // made-up folder, where the only tool is the made-up one.
+  it("this repository's own push --build prints none", () => {
+    const dir = noting(['a.md T1: left out: made up']);
+    for (const part of ['mac', 'format', 'heavy', 'machine', 'package', 'scripts', 'site']) {
+      cpSync(join(root, part), join(dir, part), { recursive: true, filter: (from) => !from.endsWith('node_modules') });
+    }
+    const r = run(dir, temp('home'), PUSH, { WIDEAWAKE_ADAPTERS: join(dir, 'adapters') }, join(dir, 'mac', 'wideawake.ts'));
+    expect(r).toEqual({ code: 0, out: pushed, err: '' });
+    expect(existsSync(join(dir, 'tool-ran'))).toBe(true);
   });
 });
 

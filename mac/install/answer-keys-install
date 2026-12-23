@@ -1,0 +1,573 @@
+#!/bin/zsh -f
+path=()
+
+# Puts the public key of the person's phone into the list of a project's answer keys on this Mac, or ends the
+# present one. The list lies where only the administrator writes, so that no session under an ordinary account
+# can put its own key in or bring an old one back. The person runs it from their own copy of the release, in
+# their administrator account, by a path, since sudo looks a bare name up in PATH:
+#   sudo /<where you unpacked it>/mac/install/answer-keys-install --project <id> --zone <zone> --sessions-user <name> [--end]
+# Test form, never typed by the person: --as-is --prefix <dir>. Everything lies under <dir>, this file too,
+# the running user stands for root and for the one who ran sudo, and no owner is changed. Root cannot use it.
+#
+# With -f no start-up file is read but /etc/zshenv, which only root writes. It runs before the first line here
+# and could set anything, PATH and options and names of commands among them: whoever can write it is root
+# already.
+
+emulate -R zsh
+setopt no_unset pipe_fail no_multibyte
+# Nothing the caller's environment set may bear on this shell; every program is started with an empty one.
+export LC_ALL=C
+IFS=$' \t\n\0'
+unset TMOUT TMPDIR
+# Read before anything else and taken out, so that no program is handed it.
+readonly SUDO_WAS=${SUDO_UID-}
+unset SUDO_UID
+umask 077
+
+readonly ENV=/usr/bin/env LS=/bin/ls ID=/usr/bin/id DATE=/bin/date BASE64=/usr/bin/base64 SHA=/sbin/sha256
+readonly MKDIR=/bin/mkdir CHMOD=/bin/chmod CHOWN=/usr/sbin/chown MV=/bin/mv RM=/bin/rm STTY=/bin/stty
+zmodload -F zsh/stat b:zstat
+zmodload zsh/system
+
+readonly ARG0=$0
+readonly ID_RE='^[a-z0-9][a-z0-9-]{0,19}$'
+readonly ZONE_RE='^[A-Za-z_]+(/[A-Za-z_+-]+)*$'
+readonly USER_RE='^[A-Za-z_][A-Za-z0-9_.-]{0,63}$'
+readonly DAY_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+readonly ENTRY_RE='^\{"fingerprint":"([a-z2-7]{20})","spki":"([A-Za-z0-9_-]{122})","from":"([0-9]{4}-[0-9]{2}-[0-9]{2})","until":(null|"[0-9]{4}-[0-9]{2}-[0-9]{2}")\}$'
+# The 26 bytes that begin every P-256 public key and the 0x04 of an uncompressed point, as base64url.
+readonly HEAD=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
+readonly B32=abcdefghijklmnopqrstuvwxyz234567
+readonly MAX=65536
+readonly Q_CODE='The code your phone shows, typed by hand:'
+readonly Q_KEY='The public key, the 122 characters after "spki": that "wideawake answer-key" prints:'
+readonly NOT_A_LIST='answer keys refused: not a key list'
+readonly MANY='refused: more than one line was pasted'
+readonly NONE='no key is in force'
+
+# ASKING: from here on the input is read empty on every way out. TTY: the input is a terminal, read key by key.
+# OPEN_LINE: something typed is shown and the line is not ended.
+typeset -i AS_IS=0 HAS_PREFIX=0 HAS_PROJECT=0 HAS_ZONE=0 HAS_USER=0 END=0 ASKING=0 TTY=0 OPEN_LINE=0 HAS_FILE=0 ROOT_UID=0 ADMIN_UID=0
+PFX= PROJECT= ZONE= SESSIONS_USER= LIB= PROJ= FILE= FRESH= CONTENT= ANSWER= CODE_OF= TODAY= DAY= SAVED=
+# The list, one place in each for an entry. A key with no last day has an empty one.
+typeset -a FPS SPKIS FROMS UNTILS DISKS
+FPS=() SPKIS=() FROMS=() UNTILS=() DISKS=()
+
+end_line() {
+  (( OPEN_LINE )) || return 0
+  OPEN_LINE=0
+  print
+}
+# Reads and drops what is still waiting until a second passes with nothing, so that nothing pasted reaches the
+# shell that started this. A terminal is still read key by key here: in line mode an unfinished line is not seen.
+# It ends after 20 seconds in all, so that input without end cannot hold the program.
+drain_input() {
+  (( ASKING )) || return 0
+  local c
+  integer stop=$(( SECONDS + 20 ))
+  while (( SECONDS < stop )) && sysread -i 0 -s 1024 -t 1 c 2>/dev/null; do :; done
+  # Only now: a stop in the middle leaves the rest to be read on the way out.
+  ASKING=0
+}
+# The terminal's settings are given back once, and only after the input is empty.
+give_back() {
+  [[ -n $SAVED ]] || return 0
+  $ENV -i $STTY $SAVED
+  SAVED=
+}
+# Every way out comes through here. Only the fresh file of this run is ever taken away.
+finish() {
+  (( ZSH_SUBSHELL == 0 )) || return 0
+  # No second signal cuts this off before the terminal is as it was.
+  trap '' HUP INT QUIT PIPE TERM
+  [[ -z $FRESH ]] || $ENV -i $RM -f -- $FRESH </dev/null
+  FRESH=
+  end_line
+  drain_input
+  give_back
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
+
+die() {
+  end_line
+  drain_input
+  print -ru2 -- $1
+  exit 1
+}
+usage() {
+  print -ru2 -- 'usage: sudo /<where you unpacked it>/mac/install/answer-keys-install --project <id> --zone <zone> --sessions-user <name> [--end]'
+  exit 2
+}
+
+# True when the access list of a path holds nothing but entries that deny. What cannot be read is not that.
+no_allow() {
+  local out line
+  local -a lines
+  out=$($ENV -i LC_ALL=C $LS -lde -- $1 </dev/null 2>/dev/null) || return 1
+  [[ -n $out ]] || return 1
+  lines=("${(@f)out}")
+  shift lines
+  for line in $lines; do
+    [[ $line =~ '^ *[0-9]+: .* deny [a-z_,]+$' && $line != *' allow '* ]] || return 1
+  done
+  return 0
+}
+
+# ---- this file and the folders above it ------------------------------------------------------
+
+own_node() {
+  local p=$1
+  local -A st
+  [[ ! -L $p ]] || die "refused: $p is a link"
+  zstat -L -H st -- $p 2>/dev/null || die "refused: $p cannot be read"
+  (( (st[uid] == ROOT_UID || st[uid] == ADMIN_UID) && (st[mode] & 8#022) == 0 )) && no_allow $p || die "refused: $p can be changed by others"
+  # A disk that ignores owners would let anyone change what lies on it.
+  (( ${DISKS[(Ie)$st[device]]} )) || die "refused: $p lies on another disk"
+}
+
+# Whoever can change this file, or put another in its place, runs what they like as root.
+check_self() {
+  local self=$ARG0 cur=/ rest seg d
+  local -A st
+  # The disks of / and of /Library, the only ones a file of this may lie on; both are only looked at.
+  for d in / /Library; do
+    zstat -H st -- $d 2>/dev/null && DISKS+=($st[device])
+  done
+  [[ $self == /* ]] || self="$(builtin pwd -P)/$self"
+  if (( AS_IS )); then
+    [[ $self == "$PFX"/* ]] || die 'refused: with --as-is this file must lie in the prefix'
+    cur=$PFX
+    rest=${self#"$PFX"/}
+  else
+    rest=${self#/}
+  fi
+  own_node $cur
+  for seg in ${(s:/:)rest}; do
+    [[ $seg != . ]] || continue
+    # Every folder before it was found to be no link, so the one above by name is the one above on disk.
+    if [[ $seg == .. ]]; then
+      cur=${cur:h}
+      (( ! AS_IS )) || [[ $cur == "$PFX" || $cur == "$PFX"/* ]] || die 'refused: with --as-is this file must lie in the prefix'
+      continue
+    fi
+    cur=${cur%/}/$seg
+    own_node $cur
+  done
+  [[ /${(L)cur:h}/ != */node_modules/* ]] || die "refused: this installer does not run from a project's node_modules"
+}
+
+# ---- what is there ---------------------------------------------------------------------------
+
+# judge <path> folder|file: false when nothing is there; a refusal when it is not as it must be.
+judge() {
+  local p=$1
+  local -A st
+  [[ -e $p || -L $p ]] || return 1
+  [[ ! -L $p ]] || die "answer keys refused: $p is a link"
+  zstat -L -H st -- $p 2>/dev/null || die "answer keys refused: $p cannot be read"
+  (( st[uid] == ROOT_UID && (st[mode] & 8#022) == 0 )) && no_allow $p || die "answer keys refused: $p can be changed by others"
+  if [[ $2 == folder ]]; then
+    [[ -d $p ]] || die "answer keys refused: $p cannot be read"
+  else
+    [[ -f $p ]] || die "answer keys refused: $p cannot be read"
+  fi
+  return 0
+}
+
+# Sets CONTENT. What is judged here and what is read are the one open file.
+read_file() {
+  local fd buf rc
+  local -A st
+  sysopen -r -o nofollow,nonblock -u fd -- $1 2>/dev/null || die "answer keys refused: $1 cannot be read"
+  zstat -H st -f $fd 2>/dev/null || die "answer keys refused: $1 cannot be read"
+  (( (st[mode] & 8#170000) == 8#100000 && st[size] <= MAX )) || die "answer keys refused: $1 cannot be read"
+  (( st[uid] == ROOT_UID && (st[mode] & 8#022) == 0 )) || die "answer keys refused: $1 can be changed by others"
+  CONTENT=
+  while true; do
+    buf=
+    sysread -i $fd buf
+    rc=$?
+    (( rc != 5 )) || break
+    (( rc == 0 )) || die "answer keys refused: $1 cannot be read"
+    CONTENT+=$buf
+    (( ${#CONTENT} <= MAX )) || die "answer keys refused: $1 cannot be read"
+  done
+  exec {fd}<&-
+}
+
+# The 122 characters of a key in its one form: the last carries four bits that no byte takes, and they are zero.
+is_key() {
+  # Named first: a subscript written straight after $1 does not give the last character.
+  local text=$1
+  [[ ${#text} == 122 && $text != *[^A-Za-z0-9_-]* && $text == "$HEAD"* && $text[-1] == [AQgw] ]]
+}
+
+# Sets CODE_OF: the first 100 bits of the SHA-256 of the key's bytes, in base32.
+code_of() {
+  local std=$1 hex
+  integer acc=0 bits=0 i
+  std=${std//-/+}
+  std=${std//_//}
+  hex=$(print -rn -- "$std==" | $ENV -i $BASE64 -D | $ENV -i $SHA -q) || die 'refused: the code of a key could not be worked out'
+  [[ $hex =~ '^[0-9a-f]{64}$' ]] || die 'refused: the code of a key could not be worked out'
+  CODE_OF=
+  for i in {1..25}; do
+    (( acc = (acc << 4) | 16#${hex[i]}, bits += 4 ))
+    while (( bits >= 5 )); do
+      (( bits -= 5 ))
+      CODE_OF+=${B32[((acc >> bits) & 31) + 1]}
+    done
+    (( acc &= (1 << bits) - 1 ))
+  done
+}
+
+# Whether a text already known to have the shape of a day names a day there is.
+real_day() {
+  integer y=$(( 10#${1[1,4]} )) m=$(( 10#${1[6,7]} )) d=$(( 10#${1[9,10]} )) last=31
+  (( m >= 1 && m <= 12 && d >= 1 )) || return 1
+  (( m != 4 && m != 6 && m != 9 && m != 11 )) || last=30
+  if (( m == 2 )); then
+    last=28
+    (( y % 4 != 0 || (y % 100 == 0 && y % 400 != 0) )) || last=29
+  fi
+  (( d <= last ))
+}
+
+# Takes only the form this file writes, one entry on a line. Days are compared as text of one shape.
+parse_list() {
+  local text=$1 line fp spki from last prev=
+  integer i n
+  local -a lines
+  # A match of a pattern ends at a zero byte, so a line could hold more than was matched.
+  [[ $text != *$'\0'* ]] || die $NOT_A_LIST
+  lines=("${(@ps:\n:)text}")
+  n=${#lines}
+  (( n >= 4 )) || die $NOT_A_LIST
+  [[ $lines[1] == '[' && $lines[n-1] == ']' && -z $lines[n] ]] || die $NOT_A_LIST
+  FPS=() SPKIS=() FROMS=() UNTILS=()
+  for (( i = 2; i <= n - 2; i++ )); do
+    line=$lines[i]
+    if (( i < n - 2 )); then
+      [[ $line == *, ]] || die $NOT_A_LIST
+      line=${line%,}
+    fi
+    [[ $line =~ $ENTRY_RE ]] || die $NOT_A_LIST
+    fp=$match[1] spki=$match[2] from=$match[3] last=$match[4]
+    if [[ $last == null ]]; then
+      last=
+    else
+      last=${last[2,-2]}
+      real_day $last || die $NOT_A_LIST
+      [[ $last > $from ]] || die $NOT_A_LIST
+    fi
+    real_day $from || die $NOT_A_LIST
+    # In order and apart: the one before has a last day, and this one does not begin before it.
+    if (( i > 2 )); then
+      [[ -n $prev && ! $from < $prev ]] || die $NOT_A_LIST
+    fi
+    prev=$last
+    is_key $spki || die $NOT_A_LIST
+    code_of $spki
+    [[ $CODE_OF == "$fp" ]] || die $NOT_A_LIST
+    FPS+=($fp) SPKIS+=($spki) FROMS+=($from) UNTILS+=("$last")
+  done
+}
+
+# Every folder from the top down to the project's, then the file. It stops at the first that is not there.
+what_is_there() {
+  local p
+  local -a folders
+  HAS_FILE=0 CONTENT=
+  FPS=() SPKIS=() FROMS=() UNTILS=()
+  if (( AS_IS )); then
+    folders=($PFX)
+  else
+    folders=(/)
+  fi
+  folders+=($PFX/Library $LIB $PROJ)
+  for p in $folders; do
+    judge $p folder || return 0
+  done
+  judge $FILE file || return 0
+  read_file $FILE
+  parse_list $CONTENT
+  HAS_FILE=1
+}
+
+# Sets DAY to today in a zone, or with none to today as this Mac has it.
+day_in() {
+  if [[ -n $1 ]]; then
+    DAY=$($ENV -i TZ=$1 LC_ALL=C $DATE +%F </dev/null) || die 'refused: the day could not be read'
+  else
+    DAY=$($ENV -i $DATE +%F </dev/null) || die 'refused: the day could not be read'
+  fi
+  [[ $DAY =~ $DAY_RE ]] || die 'refused: the day could not be read'
+}
+
+# A last day is the first day on which a key no longer counts, and is said so.
+say_keys() {
+  integer i
+  local last
+  for (( i = 1; i <= ${#FPS}; i++ )); do
+    last=
+    [[ -z $UNTILS[i] ]] || last="  no longer from $UNTILS[i]"
+    print -r -- "key $FPS[i]  from $FROMS[i]$last"
+  done
+}
+
+say_what_is() {
+  local there
+  print -r -- "project: $PROJECT"
+  print -r -- "file: $FILE"
+  day_in $ZONE
+  there=$DAY
+  print -r -- "zone: $ZONE, where today is $there"
+  day_in ''
+  [[ $DAY == "$there" ]] || print -r -- "on this Mac today is $DAY"
+  say_keys
+}
+
+# ---- the questions ---------------------------------------------------------------------------
+
+# A terminal is read key by key from here on: in line mode a pasted ^D reads as the end of the input, and what
+# follows it answers the next question or runs in the shell.
+begin_input() {
+  ASKING=1
+  [[ -t 0 ]] || return 0
+  # Kept before anything is set, so that a stop at any point from here gives them back.
+  SAVED=$($ENV -i $STTY -g 2>/dev/null)
+  if [[ ! $SAVED =~ '^[A-Za-z0-9=:_-]+$' ]]; then
+    SAVED=
+    die "refused: the terminal's settings could not be read"
+  fi
+  TTY=1
+  $ENV -i $STTY -icanon -isig -iexten -ixon -echo icrnl -inlcr -igncr min 1 time 0 || die 'refused: the terminal could not be set'
+}
+
+# True when something is there to be read within the seconds given.
+waiting() {
+  local c
+  sysread -i 0 -s 1 -t $1 c 2>/dev/null
+}
+
+# Sets ANSWER to what comes before the next line end. On a terminal only a printable character is shown, so
+# that no other byte of a paste is played back.
+read_answer() {
+  local c
+  ANSWER=
+  while true; do
+    c=
+    sysread -i 0 -s 1 c 2>/dev/null || break
+    [[ $c != $'\n' ]] || break
+    if (( TTY )); then
+      [[ $c != $'\x03' ]] || exit 130
+      if [[ $c == $'\x7f' || $c == $'\b' ]]; then
+        [[ -n $ANSWER ]] || continue
+        [[ $ANSWER[-1] != [\ -~] ]] || print -n -- '\b \b'
+        ANSWER=${ANSWER%?}
+        continue
+      fi
+    fi
+    # Far longer than any answer: the rest is read and not kept.
+    (( ${#ANSWER} < 1000 )) || continue
+    ANSWER+=$c
+    if (( TTY )) && [[ $c == [\ -~] ]]; then
+      print -rn -- $c
+      OPEN_LINE=1
+    fi
+  done
+  if (( TTY )); then
+    OPEN_LINE=0
+    print
+  fi
+}
+
+# Sets ANSWER. What waits before a question, or follows its answer within half a second, was pasted and would
+# answer a question it was not typed for.
+ask() {
+  ! waiting 0 || die $MANY
+  print -r -- $1
+  read_answer
+  ! waiting 0.5 || die $MANY
+}
+
+# ---- what is written -------------------------------------------------------------------------
+
+# Sets ANSWER to the entry at a place, as it stands on its line.
+entry_at() {
+  local last=null
+  [[ -z $UNTILS[$1] ]] || last="\"$UNTILS[$1]\""
+  ANSWER="{\"fingerprint\":\"$FPS[$1]\",\"spki\":\"$SPKIS[$1]\",\"from\":\"$FROMS[$1]\",\"until\":$last}"
+}
+
+# A folder that is there was judged before; one made here is judged too, whatever it was given.
+make_folder() {
+  [[ ! -d $1 ]] || return 0
+  $ENV -i $MKDIR -m 755 -- $1 </dev/null || die "refused: $1 could not be made"
+  (( AS_IS )) || $ENV -i $CHOWN -- root:wheel $1 </dev/null || die "refused: $1 could not be given to root"
+  judge $1 folder || die "refused: $1 could not be made"
+}
+
+# From here the list and what is said about it belong together: no signal comes between.
+no_more_stops() {
+  trap '' HUP INT QUIT PIPE TERM
+}
+
+write_list() {
+  local text=$'[\n' i fd
+  local failed='refused: the new list could not be written'
+  for (( i = 1; i <= ${#FPS}; i++ )); do
+    entry_at $i
+    (( i == 1 )) || text+=$',\n'
+    text+=$ANSWER
+  done
+  text+=$'\n]\n'
+  make_folder $LIB
+  make_folder $PROJ
+  # Named before it is made, so that a stop at any point takes it away. Made new or not at all.
+  FRESH=$PROJ/.answer-keys.$$.$RANDOM$RANDOM
+  if ! sysopen -w -o creat,excl,nofollow -u fd -- $FRESH 2>/dev/null; then
+    FRESH=
+    die $failed
+  fi
+  print -rn -u $fd -- $text || die $failed
+  exec {fd}>&-
+  (( AS_IS )) || $ENV -i $CHOWN -- root:wheel $FRESH </dev/null || die $failed
+  $ENV -i $CHMOD -- 644 $FRESH </dev/null || die $failed
+  judge $FRESH file || die $failed
+  read_file $FRESH
+  [[ $CONTENT == "$text" ]] || die $failed
+  parse_list $CONTENT
+  no_more_stops
+  $ENV -i $MV -fh -- $FRESH $FILE </dev/null || die $failed
+  FRESH=
+}
+
+# ---- entry -----------------------------------------------------------------------------------
+
+while (( $# )); do
+  case $1 in
+    --as-is) (( ! AS_IS )) || usage; AS_IS=1; shift ;;
+    --end) (( ! END )) || usage; END=1; shift ;;
+    --prefix) (( $# >= 2 && ! HAS_PREFIX )) || usage; HAS_PREFIX=1; PFX=$2; shift 2 ;;
+    --project) (( $# >= 2 && ! HAS_PROJECT )) || usage; HAS_PROJECT=1; PROJECT=$2; shift 2 ;;
+    --zone) (( $# >= 2 && ! HAS_ZONE )) || usage; HAS_ZONE=1; ZONE=$2; shift 2 ;;
+    --sessions-user) (( $# >= 2 && ! HAS_USER )) || usage; HAS_USER=1; SESSIONS_USER=$2; shift 2 ;;
+    *) usage ;;
+  esac
+done
+(( HAS_PROJECT && HAS_ZONE && HAS_USER )) || usage
+(( ! HAS_PREFIX || AS_IS )) || die 'refused: --prefix is for tests, with --as-is'
+(( ! AS_IS || HAS_PREFIX )) || die 'refused: --as-is needs --prefix'
+
+if (( AS_IS )); then
+  (( EUID != 0 )) || die 'refused: --as-is is not for root'
+  [[ $PFX == /?* ]] || die 'refused: the prefix is not an absolute folder'
+  PFX=${PFX%/}
+  ROOT_UID=$EUID
+  ADMIN_UID=$EUID
+else
+  [[ $EUID == 0 && $SUDO_WAS =~ '^[1-9][0-9]{0,9}$' ]] || die 'refused: run this with sudo'
+  ROOT_UID=0
+  ADMIN_UID=$SUDO_WAS
+fi
+
+check_self
+
+[[ $PROJECT =~ $ID_RE ]] || die "answer keys refused: the project's id is not one that can have a key file"
+[[ $ZONE =~ $ZONE_RE && -f /usr/share/zoneinfo/$ZONE ]] || die 'refused: not a time zone of this Mac'
+[[ $SESSIONS_USER =~ $USER_RE ]] || die "refused: the sessions' user is not a user of this Mac"
+sessions_uid=$($ENV -i $ID -u -- $SESSIONS_USER </dev/null 2>/dev/null) || die "refused: the sessions' user is not a user of this Mac"
+[[ $sessions_uid != 0 ]] || die "refused: the sessions' user is root"
+[[ $sessions_uid != "$ADMIN_UID" ]] || die "refused: the sessions' user is the one who runs this"
+# The system's own accounts have low numbers, or one below zero that is shown as very high (nobody).
+(( AS_IS )) || [[ $sessions_uid == <500-2147483647> ]] || die "refused: the sessions' user is not a person's account"
+# Real answers come from a person at a terminal, never from what another program writes.
+(( AS_IS || END )) || [[ -t 0 ]] || die 'refused: this is answered by hand, in a terminal'
+
+LIB=$PFX/Library/Wideawake
+PROJ=$LIB/$PROJECT
+FILE=$PROJ/answer-keys.json
+what_is_there
+was="$HAS_FILE $CONTENT"
+say_what_is
+begin_input
+
+if (( ! END )); then
+  ask $Q_CODE
+  code=$ANSWER
+  [[ ${#code} == 20 && $code != *[^a-z2-7]* ]] || die 'refused: that is not a code of 20 characters'
+  ask $Q_KEY
+  key=$ANSWER
+  # Quoted: an empty answer must still be an argument.
+  is_key "$key" || die 'refused: that is not a public key'
+  code_of $key
+  [[ $CODE_OF == "$code" ]] || die 'refused: this is not the key your phone made'
+fi
+
+# A person takes their time: another run may have changed the list meanwhile.
+what_is_there
+[[ "$HAS_FILE $CONTENT" == "$was" ]] || die 'refused: the key list changed while this ran'
+(( END )) || (( ! ${SPKIS[(Ie)$key]} )) || die 'refused: this key is already in the list'
+
+# Once, after the last answer. The Mac's own day too, though only a run that leaves no key says it: whatever
+# can fail is read before anything is changed.
+day_in $ZONE
+TODAY=$DAY
+day_in ''
+mac_today=$DAY
+
+integer n=${#FPS} taken=0
+if (( n )); then
+  [[ ! $FROMS[n] > $TODAY ]] || die 'refused: the last key begins after today'
+  # A last day that is set never changes: that would bring a lost phone's key back for the days between.
+  [[ -z $UNTILS[n] || ! $UNTILS[n] > $TODAY ]] || die 'refused: the present key already has a last day'
+fi
+if (( n )) && [[ -z $UNTILS[n] ]]; then
+  if [[ $FROMS[n] == "$TODAY" ]]; then
+    FPS[n]=() SPKIS[n]=() FROMS[n]=() UNTILS[n]=()
+    taken=1
+  else
+    UNTILS[n]=$TODAY
+  fi
+elif (( END )); then
+  die $NONE
+fi
+(( ! END || n )) || die $NONE
+
+if (( ! END )); then
+  FPS+=($code) SPKIS+=($key) FROMS+=($TODAY) UNTILS+=('')
+fi
+
+if (( ${#FPS} )); then
+  write_list
+else
+  no_more_stops
+  $ENV -i $RM -f -- $FILE </dev/null || die 'refused: the list could not be removed'
+fi
+
+print -r -- "today: $TODAY ($ZONE)"
+(( ! taken )) || print -r -- 'The key put in today is taken out. Nothing signed with it counts.'
+say_keys
+in_force=
+for (( i = 1; i <= ${#FPS}; i++ )); do
+  [[ -n $UNTILS[i] ]] || in_force=$FPS[i]
+done
+if [[ -n $in_force ]]; then
+  print -r -- "in force: $in_force"
+else
+  # Said last, with the day and whose day it is: from then on nothing is signed that counts.
+  [[ $mac_today == "$TODAY" ]] || print -r -- "on this Mac today is $mac_today"
+  print -r -- "$NONE from $TODAY in $ZONE"
+fi
+if (( ! END )); then
+  entry_at ${#FPS}
+  print -r -- 'ANSWER_KEY, to put as a secret (one line):'
+  print -r -- "[$ANSWER]"
+fi
+exit 0

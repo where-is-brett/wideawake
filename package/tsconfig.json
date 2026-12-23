@@ -12,12 +12,15 @@
   "files": [
     "adapter.ts",
     "testing.ts",
+    "records.ts",
+    "answers.ts",
     "bin.ts",
     "../format/contract.js",
     "../format/certificate.js",
     "../heavy/proof.mjs",
     "../guard/client.mjs",
     "../mac/wideawake.ts",
+    "../mac/answer-keys.ts",
     "../site/src/index.ts"
   ]
 }

@@ -12,7 +12,7 @@ export const visibleLine = (s: string): string => visible(s).replace(/[\n\r\v\f\
 /** Each line behind a bar, so that no line of it can pass for one of the command's own. */
 export const barred = (s: string): string => s.split(LINE_ENDS).map((line) => `  | ${visible(line)}\n`).join('');
 
-const MAX_SHOWN = 2_000;
+export const MAX_SHOWN = 2_000;
 
 /**
  * An error of a project's own code: its kind, on one line, and what it says, behind bars. What it says may hold anything

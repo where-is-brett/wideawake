@@ -104,7 +104,7 @@ What the signature covers (`answerHash`, `answerMessage` in `format/contract.js`
 A tap therefore signs what the principal saw, apart from a heavy card's heading and option labels (below). If the display was false, the signed fields differ from the record on `main` at that commit, and the machine refuses the answer.
 
 - **At the site**, the answer is refused unless its chain verifies under the one trusted key (`postAnswer` in `site/src/answer-routes.ts`). This stops a stranger from storing answers. It does not make one count.
-- **On the machine**, the courier checks every answer's shape (`mac/courier/courier`). A project's answers command then runs the full checks against the repository before it prints a line for the lead to land. That command is project-specific today: it lives in that project's adapter. The general form, a `signed_answers` extra of the core reading keys from an administrator-owned file, is designed and not built.
+- **On the machine**, the courier checks every answer's shape (`mac/courier/courier`). A project's answers command then runs the full checks against the repository before it prints a line for the lead to land. The command is the adapter's: its own file, or the general one around the adapter's `answers` part, which reads keys from an administrator-owned file ([answering from your phone](../guide/answering.md)). It runs as the sessions' user. The check inside the core, a `signed_answers` extra, is designed and not built.
 - **Approvals of heavy actions** carry their own proof, checked on the machine against a DER signature (the heavy approval checker under `mac/`, and `heavy/proof.mjs`, with its tests). The proof covers the action's lines; the card's heading and option labels are not in it.
 - **Receipts are not signed.** The page learns what became of an answer from receipts the Mac posts. Anything holding the Mac's token can post one that is not true, so the page can show an answer as landed when it was not, or let an item be answered again. A receipt never makes an answer count; the record on `main` is what counts. See [the threat model](threat-model.md).
 
@@ -134,7 +134,7 @@ The page waits for news with a held request of at most 45 seconds (`HOLD_MAX_S` 
 
 - **The site's own sign-in**: passkey sessions and a machine key the courier signs with, so the host's gate becomes an optional outer layer. Enrolment compares a short code at the admin login against the phone.
 - **A second host** behind a small host interface. Its design records where that host is weaker.
-- **The records adapter on the Mac side**, replacing the per-project adapters. The adapter is built (`adapters/records/`); today only the local preview uses it.
+- **The end of the per-project adapters.** The records adapter (`adapters/records/`) and its use on the Mac side are built, but nobody has walked them on a real Mac, they are not offered yet, and no project has changed over to them.
 - **Display push through the site only.** `mac/push.ts` can still write the store with the host's tool.
 
 ## Checked against
