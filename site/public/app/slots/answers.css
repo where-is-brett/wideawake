@@ -24,3 +24,14 @@
   #app:has(> .hold-strip .held-lose) { --strip-clear: calc(52px + 40px + max(8px, env(safe-area-inset-bottom)) + env(safe-area-inset-bottom)); }
   #app:has(> .hold-strip .held-lose) .sheet.chat.answering .sheet-body { padding-bottom: calc(140px + 16px + 54px + 12px + 10px + max(20px, env(safe-area-inset-bottom)) + 20px + 80px + 60px + 40px); }
 }
+/* The line of the other answers that can still be undone: the strip's last child, a link of its own line. */
+.hold-strip .hold-more { display: flex; align-items: center; min-height: 44px; font-size: 15px; color: var(--muted); font-variant-numeric: tabular-nums; text-decoration: underline; }
+/* The page and the chat sheet keep room for it, and for both when a lose line shows too. On the chat's pill it stands on
+   the side of the pill's own words, level with Undo's word. */
+@media (max-width: 1023px) {
+  #app:has(> .hold-strip .hold-more) { --strip-clear: calc(52px + 44px + max(8px, env(safe-area-inset-bottom)) + env(safe-area-inset-bottom)); }
+  #app:has(> .hold-strip .hold-more) .sheet.chat.answering .sheet-body { padding-bottom: calc(140px + 16px + 54px + 12px + 10px + max(20px, env(safe-area-inset-bottom)) + 20px + 80px + 60px + 44px); }
+  #app:has(> .hold-strip .held-lose):has(> .hold-strip .hold-more) { --strip-clear: calc(52px + 40px + 44px + max(8px, env(safe-area-inset-bottom)) + env(safe-area-inset-bottom)); }
+  #app:has(> .hold-strip .held-lose):has(> .hold-strip .hold-more) .sheet.chat.answering .sheet-body { padding-bottom: calc(140px + 16px + 54px + 12px + 10px + max(20px, env(safe-area-inset-bottom)) + 20px + 80px + 60px + 40px + 44px); }
+  #app:has(.sheet.chat.answering) > .hold-strip > .hold-more { justify-content: flex-end; padding-right: 8px; text-align: right; }
+}

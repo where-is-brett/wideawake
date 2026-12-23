@@ -8,6 +8,9 @@ import { GENESIS_PREV, readChain } from '../../guard/ledger.ts';
 import { loadPins } from '../../guard/pins.ts';
 import { fingerprint, testKeyPair } from '../../guard/sign.ts';
 import { cleanTmp, makeTmp, TMP_BASE } from '../../guard/test-tmp.ts';
+import { DEV_TOOLS } from '../../core/scripts/test/dev-tools.mjs';
+
+const DEV_LINES = Object.entries(DEV_TOOLS).map(([k, v]) => `${k}=${v}`);
 
 const here = import.meta.dirname;
 const INSTALLER = join(here, 'guard-install');
@@ -84,7 +87,7 @@ function box(): Box {
 }
 
 function run(b: Box, input: string, args: string[] = b.args, env: string[] = []) {
-  const r = spawnSync('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', ...env, `TMPDIR=${b.scratch}`, `HOME=${b.root}`, '/bin/zsh', '-f', b.installer, ...args], { encoding: 'utf8', input, timeout: 60_000 });
+  const r = spawnSync('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', ...env, `TMPDIR=${b.scratch}`, `HOME=${b.root}`, ...DEV_LINES, '/bin/zsh', '-f', b.installer, ...args], { encoding: 'utf8', input, timeout: 60_000 });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
 }
 const ANSWERS = `yes\n${DOWNLOAD}\n${APP_KEY}${MAIN}\n`;
@@ -721,7 +724,7 @@ describe('later cases 2', () => {
     const body = spawnSync('/bin/zsh', ['-f', '-c', `source ${INSTALLER}; typeset -f fetch_main`], { encoding: 'utf8' }).stdout;
     expect(body).toContain('fetch_main');
     const call = (extra: string[], repo: string) =>
-      spawnSync('/usr/bin/env', ['-i', `PATH=${stubs}:/usr/bin:/bin`, `HOME=${root}`, 'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', ...extra, '/bin/zsh', '-f', '-c', `${body}; fetch_main "$@"`, 'fetch', `file://${src}`, '12345', '67890', keyFile, repo], { encoding: 'utf8', timeout: 60_000 });
+      spawnSync('/usr/bin/env', ['-i', `PATH=${stubs}:/usr/bin:/bin`, `HOME=${root}`, 'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', ...DEV_LINES, ...extra, '/bin/zsh', '-f', '-c', `${body}; fetch_main "$@"`, 'fetch', `file://${src}`, '12345', '67890', keyFile, repo], { encoding: 'utf8', timeout: 60_000 });
     const ok = call([], join(root, 'guard.git'));
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toBe(`${head}\n`);
@@ -831,7 +834,7 @@ describe('later cases 3', () => {
 
   test('a TERM during the run prints the undo list', async () => {
     const b = box();
-    const child = spawn('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', `TMPDIR=${b.scratch}`, `HOME=${b.root}`, '/bin/zsh', '-f', b.installer, ...b.args], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', `TMPDIR=${b.scratch}`, `HOME=${b.root}`, ...DEV_LINES, '/bin/zsh', '-f', b.installer, ...b.args], { stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => {
@@ -1435,7 +1438,7 @@ describe('fix wave A: staged code, the inbox, recovery', () => {
     expect(body).toContain('transfer.fsckObjects');
     expect(body).toMatch(/GIT_CONFIG_KEY_0="?http\.\$url\.extraHeader/);
     const call = (extra: string[], url: string, out: string) =>
-      spawnSync('/usr/bin/env', ['-i', `PATH=${stubs}:/usr/bin:/bin`, `HOME=${root}`, 'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', ...extra, '/bin/zsh', '-f', '-c', `${body}; fetch_record "$@"`, 'fetch', url, '12345', '67890', keyFile, repo, out], { encoding: 'utf8', timeout: 60_000 });
+      spawnSync('/usr/bin/env', ['-i', `PATH=${stubs}:/usr/bin:/bin`, `HOME=${root}`, 'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', ...DEV_LINES, ...extra, '/bin/zsh', '-f', '-c', `${body}; fetch_record "$@"`, 'fetch', url, '12345', '67890', keyFile, repo, out], { encoding: 'utf8', timeout: 60_000 });
     const out = join(root, 'github-ledger.jsonl');
     const ok = call([], `file://${src}`, out);
     expect(ok.status, ok.stderr).toBe(0);

@@ -218,7 +218,7 @@ describe('the guard restarts when the strip changes', () => {
     // Swapped: a newer hold takes the strip.
     expect(await holdApi(2, OTHER)).toEqual({ ok: true });
     await advance(100);
-    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo']);
+    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo1 more can still be undone']);
     expect(tapOk()).toBe(false);
     await advance(GUARD - 100);
     expect(tapOk()).toBe(true);
@@ -301,7 +301,7 @@ describe('the strip and the card on screen', () => {
     expect(drawnItem()).toBe(ITEM);
     gateOver();
     await advance(1_000);
-    expect(texts()).toEqual(['Sending "No, email only." in 54 sUndo']);
+    expect(texts()).toEqual(['Sending "No, email only." in 54 sUndo1 more can still be undone']);
     await advance(GUARD);
     press(stripUndo());
     await advance(0);
@@ -354,7 +354,7 @@ describe('the strip and the card on screen', () => {
     press(stripUndo());
     await advance(0);
     expect(states()).toEqual([[ITEM, 'atSite'], [OTHER, 'undone']]);
-    expect(texts()).toEqual([W13]);
+    expect(texts()).toEqual([`${W13}1 more can still be undone`]);
     await go('#/item/v2-tap');
     expect(drawnItem()).toBe(ITEM);
     gateOver();

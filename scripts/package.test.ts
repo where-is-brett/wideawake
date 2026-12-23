@@ -279,6 +279,8 @@ function smallRepo(): string {
     if (fs.existsSync(path.join(ROOT, f))) put(f, fs.readFileSync(path.join(ROOT, f), 'utf8'));
   }
   git(repo, 'init', '-q');
+  git(repo, 'config', 'gc.auto', '0');
+  git(repo, 'config', 'maintenance.auto', 'false');
   git(repo, 'config', 'user.name', 't');
   git(repo, 'config', 'user.email', 't@example.invalid');
   git(repo, 'add', '--', ...walk(repo).filter((f) => !f.startsWith('.git/')));

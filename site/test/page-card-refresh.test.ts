@@ -137,6 +137,9 @@ describe('a refresh never changes an open view', () => {
     expect(text()).not.toContain(NEW_Q);
     const at = p.log.length;
     press(btn(CONFIRM_THIS));
+    // Real signing: wait for the last entry, up to 5 s, then once more so that an entry too many is seen.
+    const limit = performance.now() + 5000;
+    while (!p.log.slice(at).includes('give:option-2') && performance.now() < limit) await settle();
     await settle();
     expect(p.log.slice(at)).toEqual(['start:p1', 'prepareAnswer', 'sign:h2-option-2', 'give:option-2']);
     expect(count(p.log, 'prepareAnswer')).toBe(2);

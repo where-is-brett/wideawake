@@ -162,7 +162,7 @@ describe('unexpected types get today\'s verdict', () => {
     expect(verdict(b)).toBe('0 ok');
     const c = display();
     (c.project as unknown as Loose).name = 12;
-    expect(verdict(c)).toBe('0 ok');
+    expect(verdict(c)).toBe('1 refused project.name shape');
     // Today a dictionary where a list is expected is simply walked as a dictionary; a bool is refused.
     expect(verdict({ ...display(), groups: { a: 1 } })).toBe('0 ok');
     expect(verdict({ ...display(), groups: true })).toBe('1 refused groups shape');

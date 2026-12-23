@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stage1World } from './fake-site.ts';
 
@@ -43,7 +43,7 @@ exit 99
 type World = ReturnType<typeof stage1World>;
 
 function plist(w: World): string {
-  const dir = join(w.home, 'Library', 'LaunchAgents');
+  const dir = w.agents;
   mkdirSync(dir, { recursive: true });
   return join(dir, `${LABEL}.plist`);
 }
@@ -249,5 +249,52 @@ describe('the wake state read from this macOS list', { timeout: 120_000 }, () =>
   ])('%s is unknown', (_name, list) => {
     const { w } = wake({ list });
     expect(w.field('wake')).toBe('unknown');
+  });
+});
+
+describe('the folder the wake job is looked for in', { timeout: 120_000 }, () => {
+  /** The job's file in the home folder's own Library/LaunchAgents, where the installer puts nothing. */
+  function homePlist(w: World): void {
+    const dir = join(w.home, 'Library', 'LaunchAgents');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${LABEL}.plist`), 'x\n');
+  }
+
+  it('the file in the installer\'s folder, and none in the home folder, is on', () => {
+    const w = stage1World();
+    writeFileSync(plist(w), 'x\n');
+    expect(w.run()).toMatchObject({ code: 0, out: '', err: '' });
+    expect(w.field('wake')).toBe('on');
+  });
+
+  it('the file in the home folder alone is missing', () => {
+    const w = stage1World();
+    homePlist(w);
+    w.run();
+    expect(w.field('wake')).toBe('missing');
+  });
+
+  it('is the path the installer writes the wake job to', () => {
+    const courier = readFileSync(join(import.meta.dirname, 'courier'), 'utf8');
+    const installer = readFileSync(join(import.meta.dirname, '..', 'install', 'wideawake-install'), 'utf8');
+    const one = (text: string, re: RegExp): string => {
+      const found = [...text.matchAll(re)];
+      expect(found, String(re)).toHaveLength(1);
+      return found[0]![1]!;
+    };
+    const looked = `${one(courier, /^readonly WAKE_AGENTS=(\S+)$/gm)}/${one(courier, /^readonly WAKE_LABEL=(\S+) /gm)}.plist`;
+    const agents = one(installer, /^readonly AGENTS=(\S+)$/gm);
+    const label = one(installer, /^readonly LABEL=(\S+)$/gm);
+    const written = one(installer, /^readonly -a DESTS=\(.* \$AGENTS\/(\$LABEL\.wake\.plist)\)$/gm).replace('$LABEL', label);
+    expect(looked).toBe(`${agents}/${written}`);
+  });
+
+  it('a folder named in the environment changes nothing', () => {
+    const w = stage1World();
+    const other = join(w.root, 'other-agents');
+    mkdirSync(other);
+    writeFileSync(join(other, `${LABEL}.plist`), 'x\n');
+    w.run({ WAKE_AGENTS: other });
+    expect(w.field('wake')).toBe('missing');
   });
 });

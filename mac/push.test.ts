@@ -292,6 +292,27 @@ describe('wideawake push --build', () => {
     }
   });
 
+  it('names a text that begins with U+FEFF on the error output, and pushes', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'wideawake-repo-'));
+    const g = (...a: string[]) =>
+      spawnSync('/usr/bin/git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...a], { env: { PATH: '/usr/bin:/bin' } });
+    g('init', '-q', '-b', 'main');
+    mkdirSync(join(repo, 'docs', 'product'), { recursive: true });
+    writeFileSync(join(repo, 'docs', 'product', 'status.json'), fixtureText.replace('Which tea first?', '\\uFEFFWhich tea first?'));
+    g('add', '.');
+    g('commit', '-q', '-m', 'status');
+    process.env['WIDEAWAKE_SPOOL'] = mkdtempSync(join(tmpdir(), 'wideawake-spool-'));
+    try {
+      const c = capture();
+      const src = { kind: 'build' as const, project: adapterName, now: NOW, repo, projectsDir: mkdtempSync(join(tmpdir(), 'wideawake-projects-')) };
+      expect(await runPush(src, { ...target, run: fakeTool(memoryD1()).run, ...c.io })).toBe(0);
+      expect(c.err.join('')).toBe('items[0].fields[0].text begins with an invisible character (U+FEFF). An answer to this item will be refused until that character is out of the record.\n');
+      expect(c.out.join('')).toMatch(/^pushed \d+ items, sha256 [0-9a-f]{64}\n$/);
+    } finally {
+      delete process.env['WIDEAWAKE_SPOOL'];
+    }
+  });
+
   it('says so for an unknown project, exit 2', async () => {
     const plan = await planPush({ kind: 'build', project: 'no-such-project', now: NOW });
     expect(plan).toMatchObject({ exit: 2 });

@@ -56,7 +56,8 @@ export function jobRow(
   p: Probe,
   part: string,
   label: string | undefined,
-  opts: { adminOwned: boolean; adminUid?: number; missingLine: string },
+  // byInstaller: only the installer can put this job's file in place, in /Library/LaunchAgents.
+  opts: { adminOwned: boolean; adminUid?: number; missingLine: string; byInstaller?: boolean },
 ): Row {
   if (label === undefined) {
     return { part, status: 'missing', detail: ['no line in the machine list'], you: [opts.missingLine] };
@@ -64,11 +65,14 @@ export function jobRow(
   const found = jobFile(p, label);
   if (found === undefined) {
     const { uid, home } = p.user();
+    const [first, folder] = opts.byInstaller
+      ? ['run the installer again at the admin login, and only then, at this login:', '/Library/LaunchAgents']
+      : ['install the job, then', `${home}/Library/LaunchAgents`];
     return {
       part,
       status: 'missing',
       detail: [label],
-      you: [`You: install the job, then launchctl bootstrap gui/${uid} '${home}/Library/LaunchAgents/${label}.plist'`],
+      you: [`You: ${first} launchctl bootstrap gui/${uid} '${folder}/${label}.plist'`],
     };
   }
   const { path, domain } = found;
@@ -162,12 +166,18 @@ export function jobRows(p: Probe, list: MachineList): Row[] {
         adminOwned: true,
         adminUid: list.adminUid,
         missingLine: missing('courier'),
+        byInstaller: true,
       }),
     );
   }
   if (list.jobs.wake !== undefined) {
     rows.push(
-      jobRow(p, 'Wake', list.jobs.wake, { adminOwned: true, adminUid: list.adminUid, missingLine: missing('wake') }),
+      jobRow(p, 'Wake', list.jobs.wake, {
+        adminOwned: true,
+        adminUid: list.adminUid,
+        missingLine: missing('wake'),
+        byInstaller: true,
+      }),
     );
   }
   return rows;

@@ -8,6 +8,7 @@ import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { mkTmp, write } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 export const BRANCH = 'piece/wideawake-install';
 export const BASE = { 'src/a.txt': 'a\n' };
@@ -36,7 +37,7 @@ export function scenario({ files, claude, settings, check, changelog, exec } = {
   const upstream = wideawakeRepo(log.entries ?? [], { raw: log.raw });
   const given = files !== undefined || claude !== undefined || settings !== undefined;
   const repo = exec ? execOnMain(files, exec) : projectRepo(given ? { files, claude, settings } : {});
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers(check ? { check } : {})], {
     cwd: repo, env, encoding: 'utf8', timeout: 120_000,
   });

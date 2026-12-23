@@ -13,6 +13,7 @@ import { checkRecords } from '../lib/checks.mjs';
 import { fsTree } from '../lib/tree.mjs';
 import { mkTmp } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const SCRIPTS = ['land', 'check', 'status'];
 const SETTINGS_JSON = '{"permissions":{"allow":["Bash(ls)"],"deny":["Bash(rm *)"]},"model":"x"}';
@@ -348,7 +349,7 @@ test('init, run directly from the installed copy, uses its own folder', () => {
   const r = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: repo,
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp },
+    env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS },
   });
   assert.equal(r.status, 0, r.stderr);
   const project = readProject(read(repo, 'wideawake.yaml'), 'wideawake.yaml').value;
@@ -629,7 +630,7 @@ test('init refuses when the settings template holds no denials', () => {
   const r = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: repo,
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp },
+    env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS },
   });
   assert.equal(r.status, 1);
   assert.equal(r.stdout, '');

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HeavyEntry, Usage } from '../format/display.ts';
+import type { Display, HeavyEntry, Usage } from '../format/display.ts';
 import type { Finding } from '../format/screen.ts';
 import { prepareDisplayWrite, type PreparedWrite } from '../format/store-sql.ts';
 import { folderWasNamed, loadAdapter, type NewsFile } from './registry.ts';
@@ -60,8 +60,28 @@ function newsText(news: unknown): string | null {
   }
 }
 
+// The courier (number_fits in mac/courier/courier) takes less than the site at these three numbers. Said here, so that
+// it is not first learnt from the courier's log. `push --file` and `push --example` do not go through the build.
+function beyondCourier(d: Display): string[] {
+  const out = d.items.flatMap((item, i) =>
+    (['order', 'waiting'] as const).filter((k) => !(Number.isInteger(item[k]) && item[k] <= 9999)).map((k) => `items[${i}].${k}: must be a whole number from 0 to 9999`),
+  );
+  if ((d.usage?.allowance?.usedPercent ?? 0) >= 1000) out.push('usage.allowance.usedPercent: must be below 1000');
+  return out;
+}
+
+// The courier's reader drops one U+FEFF from the start of a text. Each such text is named by its place, never its words.
+function invisibleStarts(v: unknown, path: string): string[] {
+  if (Array.isArray(v)) return v.flatMap((x, i) => invisibleStarts(x, `${path}[${i}]`));
+  if (isObject(v)) return Object.entries(v).flatMap(([k, x]) => invisibleStarts(x, path === '' ? k : `${path}.${k}`));
+  if (typeof v !== 'string' || !v.startsWith('\uFEFF')) return [];
+  const answer = path.startsWith('items[') ? ' An answer to this item will be refused until that character is out of the record.' : '';
+  return [`${path} begins with an invisible character (U+FEFF).${answer}`];
+}
+
 export type Built =
-  | { prepared: Extract<PreparedWrite, { ok: true }>; news: unknown; dir: string }
+  // notes: lines for the person who builds. They change nothing.
+  | { prepared: Extract<PreparedWrite, { ok: true }>; news: unknown; dir: string; notes?: string[] }
   | { findings: Finding[]; status: number }
   // reason: why the list was refused. shown: lines for the Mac's own screen only, never for a log or for what is pushed.
   | { error: string; status?: number; reason?: string; shown?: string };
@@ -98,13 +118,16 @@ export async function buildDisplay(opts: { project: string; repo: string; now: D
     if (prepared.findings !== undefined) return { findings: prepared.findings, status: prepared.status };
     return { error: `display refused (${prepared.status}): ${prepared.error}`, status: prepared.status, reason: prepared.error };
   }
+  const beyond = beyondCourier(prepared.display).join('; ');
+  if (beyond !== '') return { error: `display refused (422): ${beyond}`, status: 422, reason: beyond };
   // The site keeps a list under its id. With another id than the folder's name the page would only stay empty.
   const { id } = prepared.display.project;
   if (folderWasNamed() && id !== opts.project) {
     return { error: `wideawake: the list's project id is "${id}" and its adapter's folder is adapters/${opts.project}; give both the same name` };
   }
   // A build that gives no news keeps what was read.
-  return { prepared, news: built.news === undefined ? news : built.news, dir };
+  const notes = invisibleStarts(prepared.display, '');
+  return { prepared, news: built.news === undefined ? news : built.news, dir, ...(notes.length === 0 ? {} : { notes }) };
 }
 
 export async function runBuild(opts: {
@@ -112,7 +135,7 @@ export async function runBuild(opts: {
   repo: string;
   now: Date;
   projectsDir: string;
-}): Promise<{ sha256: string; path: string } | { findings: Finding[] } | { error: string; shown?: string }> {
+}): Promise<{ sha256: string; path: string; notes?: string[] } | { findings: Finding[] } | { error: string; shown?: string }> {
   const built = await buildDisplay(opts);
   if ('findings' in built) return { findings: built.findings };
   if ('error' in built) return { error: built.error, ...(built.shown === undefined ? {} : { shown: built.shown }) };
@@ -122,5 +145,5 @@ export async function runBuild(opts: {
   // News first: if it fails, display.json still agrees with the news it was built from.
   writeSpool(join(built.dir, 'news.json'), news);
   writeSpool(path, built.prepared.json);
-  return { sha256: built.prepared.sha256, path };
+  return { sha256: built.prepared.sha256, path, ...(built.notes === undefined ? {} : { notes: built.notes }) };
 }

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# The dashboard's package for a version's release page, made from its tag: scripts/release-package <tag> <out folder>
+# It writes wideawake-<version>.tgz, and prints the SHA-256 of each file inside it, to compare by hand with a
+# package made on another machine. Run it in a full checkout, after npm ci --ignore-scripts.
+# .github/workflows/release.yml runs it. It must run under bash 3.2 and with GNU tools.
+set -euo pipefail
+export LC_ALL=C
+
+stop() {
+  echo "release-package: $1" >&2
+  exit 1
+}
+
+[ $# -eq 2 ] || stop 'give a tag and an out folder'
+tag=$1
+out=$2
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "the tag $tag is not v<number>.<number>.<number>"
+version=${tag#v}
+commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || stop "there is no tag $tag"
+# The package takes its name from this file.
+at=$(git show "$commit:VERSION" 2>/dev/null) || at=
+[ "$at" = "$version" ] || stop "VERSION at $tag is not $version"
+if [ -e "$out" ]; then
+  [ -d "$out" ] && [ -z "$(ls -A "$out")" ] || stop "$out is not an empty folder"
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/release-package.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+name=wideawake-$version.tgz
+
+node "$(dirname "$0")/package.ts" "$commit" "$work/made" >/dev/null
+
+if command -v shasum >/dev/null; then
+  sha256=(shasum -a 256)
+else
+  sha256=(sha256sum)
+fi
+mkdir "$work/unpacked"
+tar -xzf "$work/made/$name" -C "$work/unpacked"
+(cd "$work/unpacked/package" && find . -type f | sed 's|^\./||' | sort | tr '\n' '\0' | xargs -0 "${sha256[@]}")
+
+mkdir -p -- "$out"
+cp -- "$work/made/$name" "$out/"

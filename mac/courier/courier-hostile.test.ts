@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { exampleDisplay } from '../../format/example-display.ts';
 import { fakeBin, runZsh, testCopy } from './harness.ts';
 import type { Stops } from './harness.ts';
-import { fakeCurl, fakeSecurity, SLEEPING_PLUTIL, stage1World } from './fake-site.ts';
+import { fakeCurl, fakeSecurity, SLEEPING_PLUTIL, SLOW_TABLE_PLUTIL, stage1World } from './fake-site.ts';
 import { spawnSync } from 'node:child_process';
 import { answer, body as answersBody, onSession, offSession } from './answers-body.ts';
 
@@ -40,7 +40,6 @@ const DIGITS_PAT = '(0|[1-9][0-9](#c0,19))';
 const DIGITS_GUARD: Edit = [`\n  [[ $out == ${DIGITS_PAT} ]] || return 1\n  REPLY=$out\n}`, '\n  REPLY=$out\n}'];
 const DIGITS_BOUND: Edit = [`\n  [[ $out == ${DIGITS_PAT} ]] || return 1\n  REPLY=$out\n}`, '\n  [[ $out == <-> ]] || return 1\n  REPLY=$out\n}'];
 const LATE_PAT = '(0|[1-9][0-9](#c0,2))';
-const EXPECT_GUARD: Edit = [`\n      [[ $out == ${COUNT_PAT} ]] || return 1\n      REPLY=$out\n      ;;`, '\n      REPLY=$out\n      ;;'];
 const PUT_PLAIN: Edit = ['put_file() {', 'put_file() {\n  print -rn -- $2 > $1\n  return 0\n}\nput_file_original() {'];
 const ERR_RETURN: Edit = ['setopt err_return no_unset pipe_fail extendedglob\numask 077', 'setopt no_unset pipe_fail extendedglob\numask 077'];
 
@@ -50,8 +49,6 @@ const MUTATIONS: Record<string, Edit[]> = {
   U1bound: [[`[[ \${REPLY//[[:space:]]/} == ${LATE_PAT} ]]`.replace(/\\/g, ''), '[[ ${REPLY//[[:space:]]/} == <-> ]]']],
   U2: [[`[[ \${\${=REPLY}[1]-} == $f && \${\${=REPLY}[2]-} == ${LATE_PAT} ]] && count=`.replace(/\\/g, ''), '[[ ${${=REPLY}[1]-} == $f ]] && count=']],
   U2bound: [[`\${\${=REPLY}[2]-} == ${LATE_PAT} ]]`.replace(/\\/g, ''), '${${=REPLY}[2]-} == <-> ]]']],
-  U3a: [EXPECT_GUARD],
-  U3b: [COUNT_GUARD],
   U4: [COUNT_GUARD],
   U5: [COUNT_GUARD],
   U5bound: [COUNT_BOUND],
@@ -156,6 +153,15 @@ fi
 exec /usr/bin/plutil "$@"
 `;
 
+/** A plutil stand-in that writes `hostile` in the table in place of the list of groups, and runs the real one otherwise. */
+const hostileTable = (hostile: string): string => `#!/bin/sh
+if [ "$1" = -convert ] && [ "$3" = -r ]; then
+  /usr/bin/plutil "$@" | H='${hostile}' /usr/bin/awk 'list { if ($0 == "  ],") list = 0; next } $0 == "  \\"groups\\" : [" { print "  \\"groups\\" : " ENVIRON["H"] ","; list = 1; next } { print }'
+  exit 0
+fi
+exec /usr/bin/plutil "$@"
+`;
+
 const names = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort() : []);
 const receipt = (n = 200) => JSON.stringify({ ids: Array.from({ length: n }, (_, i) => `${i.toString(16).padStart(8, '0')}-4567-89ab-cdef-0123456789ab`) });
 const messages = (id = MSG) =>
@@ -174,7 +180,7 @@ describe('U1: late-display.count holding something other than digits', { timeout
     writeFileSync(join(w.state, 'late-display.json'), JSON.stringify(exampleDisplay));
     writeFileSync(join(w.state, 'late-display.count'), count);
   };
-  const lateRun = (w: World, control = false) => hrun(w, { place: 'U1', control, stops: SHORT_BOTH, fakes: { plutil: SLEEPING_PLUTIL } });
+  const lateRun = (w: World, control = false) => hrun(w, { place: 'U1', control, stops: SHORT_BOTH, fakes: { plutil: SLOW_TABLE_PLUTIL } });
 
   it.each(values('MARKER'))('%s: the count starts again at 1, the display stays late and is not remembered, and nothing runs', (_name, raw) => {
     const w = stage1World();
@@ -218,7 +224,7 @@ describe('U1: late-display.count holding something other than digits', { timeout
   it('control: without the length bound, a 25-digit count is read, and wraps to a number under three', () => {
     const w = stage1World();
     plant(w, BIG);
-    hrun(w, { place: 'U1bound', control: true, stops: SHORT_BOTH, fakes: { plutil: SLEEPING_PLUTIL } });
+    hrun(w, { place: 'U1bound', control: true, stops: SHORT_BOTH, fakes: { plutil: SLOW_TABLE_PLUTIL } });
     expect(w.stateFile('late-display.count')).toMatch(/^-\d+$/);
   });
 
@@ -318,8 +324,11 @@ describe('U3: the walk\'s array count from plutil that is not digits', { timeout
     return join(dir, 'marker');
   };
 
-  // In 'expect' mode the call that checks the type and reads the count is the one that lies; its digits check refuses it and the walk
-  // goes on to the plain count call, which tells the truth, so the display passes. In 'count' mode the first call fails and the second lies, so the display is refused.
+  // The walk reads neither call now: it counts the lines of the table. In 'expect' mode the stand-in lies on the call that
+  // checked the type and read the count, which is not made, so the display passes. In 'count' mode it puts the same text in
+  // the table where the list begins, and the display is refused.
+  const standIn = (hostile: string, mode: 'expect' | 'count') => (mode === 'expect' ? hostilePlutil('groups', hostile, mode) : hostileTable(hostile));
+
   for (const [place, mode, verdict, what] of [
     ['U3a', 'expect', '0 ok', 'the one call that checks the type and reads the count: its answer is refused and the walk reads the count again'],
     ['U3b', 'count', '1 refused groups shape', 'the count call the walk falls back to: its answer is refused'],
@@ -327,22 +336,16 @@ describe('U3: the walk\'s array count from plutil that is not digits', { timeout
     describe(what, () => {
       it.each(notDigits('MARKER'))(`${place} %s: ${verdict}, and nothing runs`, (_n, raw) => {
         const marker = fresh();
-        const c = check(place, false, 'display', display, hostilePlutil('groups', raw.replace('MARKER', marker), mode), marker);
+        const c = check(place, false, 'display', display, standIn(raw.replace('MARKER', marker), mode), marker);
         expect(c.made).toBe(false);
         expect(c.verdict).toBe(verdict);
       });
 
       it.each(longForms())(`${place} %s: refused by the length bound, ${verdict}`, (_n, raw) => {
         const marker = fresh();
-        const c = check(place, false, 'display', display, hostilePlutil('groups', raw, mode), marker);
+        const c = check(place, false, 'display', display, standIn(raw, mode), marker);
         expect(c.made).toBe(false);
         expect(c.verdict).toBe(verdict);
-      });
-
-      it(`${place} control: without the digits check, the probe runs`, () => {
-        const marker = fresh();
-        const c = check(place, true, 'display', display, hostilePlutil('groups', probe(marker), mode), marker);
-        expect(c.made).toBe(true);
       });
     });
   }

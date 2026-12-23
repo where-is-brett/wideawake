@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -8,8 +8,9 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { appJwt, cachedTokenFn, installationToken, pushSigned, type CopyContext, type FetchFn, type GitRunner, type GitRunnerAsync } from './copy.ts';
 import { gitGuard, gitGuardAsync } from './git.ts';
 import { appendLine, GENESIS_PREV, type LedgerLine } from './ledger.ts';
-import { hashFields, testKeyPair } from './sign.ts';
+import { fingerprint, hashFields, testKeyPair } from './sign.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
+import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
 
 let server: Server | undefined;
 afterEach(async () => {
@@ -21,7 +22,7 @@ afterEach(async () => {
 const TOKEN = `ghs_${'a'.repeat(36)}`;
 const IDENT = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.test', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.test' };
 const git = (cwd: string, ...args: string[]): string =>
-  execFileSync('/usr/bin/git', args, { cwd, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: cwd, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT } }).trim();
+  execFileSync('/usr/bin/git', args, { cwd, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: cwd, ...DEV_TOOLS, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT } }).trim();
 
 const rsa = () => generateKeyPairSync('rsa', { modulusLength: 2048 });
 const b64json = (s: string) => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
@@ -174,7 +175,7 @@ describe('the installation token', () => {
   });
 });
 
-type World = { dir: string; ctx: CopyContext; remote: string; ledger: string; key: KeyObject; main: string; add: (n?: number) => void };
+type World = { dir: string; ctx: CopyContext; remote: string; ledger: string; key: KeyObject; main: string; add: (n?: number, to?: string) => void };
 
 function lastHash(path: string): string {
   const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
@@ -189,20 +190,26 @@ function world(opts: { run?: GitRunner; runAsync?: GitRunnerAsync } = {}): World
   const work = join(dir, 'work');
   for (const d of [s, work]) mkdirSync(d);
   git(s, 'init', '-q', '-b', 'main');
+  git(s, 'config', 'gc.auto', '0');
+  git(s, 'config', 'maintenance.auto', 'false');
   writeFileSync(join(s, 'a.txt'), 'zero');
   git(s, 'add', 'a.txt');
   git(s, 'commit', '-q', '-m', 'zero');
   git(dir, 'init', '-q', '--bare', g);
+  git(g, 'config', 'gc.auto', '0');
+  git(g, 'config', 'maintenance.auto', 'false');
   git(dir, 'init', '-q', '--bare', remote);
+  git(remote, 'config', 'gc.auto', '0');
+  git(remote, 'config', 'maintenance.auto', 'false');
   git(g, 'fetch', '-q', s, 'main:refs/heads/main');
   const main = git(g, 'rev-parse', 'refs/heads/main');
   const key = testKeyPair().privateKey;
   const ledger = join(dir, 'ledger.jsonl');
   let seq = 0;
   let prev = GENESIS_PREV;
-  const add = (n = 1) => {
+  const add = (n = 1, to = main) => {
     for (let i = 0; i < n; i++) {
-      const l: LedgerLine = { seq, prev, project: 'acme-shop', kind: seq === 0 ? 'install' : 'landing', old: seq === 0 ? '' : main, new: main, ids: [], time: MS + seq };
+      const l: LedgerLine = { seq, prev, project: 'acme-shop', kind: seq === 0 ? 'install' : 'landing', old: seq === 0 ? '' : main, new: to, ids: [], time: MS + seq };
       appendLine(ledger, key, l);
       prev = lastHash(ledger);
       seq++;
@@ -270,6 +277,7 @@ describe('pushSigned', () => {
     expect(git(w.remote, 'log', '-1', '--format=%an <%ae> %cn <%ce> %at', 'refs/heads/guard/ledger')).toBe(`guard <guard@localhost> guard <guard@localhost> ${Math.floor((MS + 1) / 1000)}`);
     // A fresh guard repository holding the same ledger bytes makes the same commits.
     const w2 = world();
+    git(w2.ctx.guardRepo, 'fetch', '-q', w.ctx.guardRepo, '+refs/heads/main:refs/heads/main');
     writeFileSync(w2.ledger, readFileSync(w.ledger));
     await pushSigned(w2.ctx, token);
     expect(remoteRef(w2, 'refs/heads/guard/ledger')).toBe(remoteRef(w, 'refs/heads/guard/ledger'));
@@ -357,6 +365,8 @@ describe('pushSigned', () => {
     const other = join(w.dir, 'other');
     mkdirSync(other);
     git(other, 'init', '-q', '-b', 'main');
+    git(other, 'config', 'gc.auto', '0');
+    git(other, 'config', 'maintenance.auto', 'false');
     writeFileSync(join(other, 'b.txt'), 'x');
     git(other, 'add', 'b.txt');
     git(other, 'commit', '-q', '-m', 'other');
@@ -459,7 +469,7 @@ describe('pushSigned takes main by its exact name', () => {
     writeFileSync(join(g, 'info', 'grafts'), `${alone} ${w.main}\n`);
     // The bend holds for a plain git.
     expect(git(g, 'merge-base', w.main, alone)).toBe(w.main);
-    w.add(1);
+    w.add(1, alone);
     expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
     expect(remoteRef(w, 'refs/heads/main')).toBe(w.main);
   });
@@ -470,7 +480,7 @@ describe('pushSigned takes main by its exact name', () => {
     const first = made(g, w.main, w.main, 'first');
     const side = made(g, w.main, w.main, 'side');
     git(g, 'update-ref', 'refs/heads/main', first);
-    w.add(1);
+    w.add(1, first);
     await pushSigned(w.ctx, token);
     expect(remoteRef(w, 'refs/heads/main')).toBe(first);
     // Before 2.54 git reads the commit it is given from the object itself, and only those behind it from this file.
@@ -481,9 +491,163 @@ describe('pushSigned takes main by its exact name', () => {
     giveParent(join(g, 'objects', 'info', 'commit-graph'), side, first);
     // The bend holds for a plain git.
     expect(git(g, 'merge-base', first, tip)).toBe(first);
-    w.add(1);
+    w.add(1, tip);
     expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
     expect(remoteRef(w, 'refs/heads/main')).toBe(first);
+  });
+});
+
+describe('pushSigned sends main only when the ledger ends at it', () => {
+  const asked = () => {
+    let n = 0;
+    return { token: async () => { n += 1; return TOKEN; }, times: () => n };
+  };
+  const remoteRefs = (w: World) => git(w.remote, 'for-each-ref', '--format=%(objectname) %(refname)');
+  /** A commit with main's files, on top of `parent`. */
+  const child = (w: World, text: string, parent = w.main) => git(w.ctx.guardRepo, 'commit-tree', `${parent}^{tree}`, '-p', parent, '-m', text);
+  const moveMain = (w: World, to: string) => git(w.ctx.guardRepo, 'update-ref', 'refs/heads/main', to);
+
+  /** A world whose line 0 is on the remote already, so that both remote refs can be seen to stay. */
+  async function started(): Promise<World> {
+    const w = world();
+    w.add(1);
+    expect(await pushSigned(w.ctx, token)).toEqual({ pushed: true, behind: 0 });
+    expect(remoteRefs(w).split('\n')).toHaveLength(2);
+    return w;
+  }
+
+  /** The push is refused for main not being the ledger's head, before a token is asked for. */
+  async function held(w: World, behind: number): Promise<void> {
+    const before = remoteRefs(w);
+    const a = asked();
+    expect(await pushSigned(w.ctx, a.token)).toEqual({ pushed: false, behind, error: 'main-not-head' });
+    expect(a.times()).toBe(0);
+    expect(remoteRefs(w)).toBe(before);
+  }
+
+  /** Appends a key line, whose `new` is a fingerprint and no commit. */
+  function addKeyLine(w: World): void {
+    const seq = readFileSync(w.ledger, 'utf8').trimEnd().split('\n').length;
+    appendLine(w.ledger, w.key, {
+      seq,
+      prev: lastHash(w.ledger),
+      project: 'acme-shop',
+      kind: 'key',
+      old: fingerprint(createPublicKey(w.key)),
+      new: fingerprint(testKeyPair().publicKey),
+      ids: [],
+      time: MS + 100,
+    });
+  }
+
+  test('main one commit ahead of the head: nothing is pushed', async () => {
+    const w = await started();
+    moveMain(w, child(w, 'ahead'));
+    await held(w, 0);
+  });
+
+  test('main one commit behind the head: nothing is pushed', async () => {
+    const w = await started();
+    w.add(1, child(w, 'next'));
+    await held(w, 1);
+  });
+
+  test('main on a side commit: nothing is pushed', async () => {
+    const w = await started();
+    w.add(1, child(w, 'next'));
+    moveMain(w, child(w, 'side'));
+    await held(w, 1);
+  });
+
+  test('line 0 alone is pushed, with main and guard/ledger', async () => {
+    const w = world();
+    w.add(1);
+    const a = asked();
+    expect(await pushSigned(w.ctx, a.token)).toEqual({ pushed: true, behind: 0 });
+    expect(a.times()).toBe(1);
+    expect(remoteRef(w, 'refs/heads/main')).toBe(w.main);
+    expect(git(w.remote, 'show', 'refs/heads/guard/ledger:ledger.jsonl') + '\n').toBe(readFileSync(w.ledger, 'utf8'));
+  });
+
+  test('a key line last: main at the line before it is pushed', async () => {
+    const w = await started();
+    const next = child(w, 'next');
+    w.add(1, next);
+    moveMain(w, next);
+    addKeyLine(w);
+    expect(await pushSigned(w.ctx, token)).toEqual({ pushed: true, behind: 0 });
+    expect(remoteRef(w, 'refs/heads/main')).toBe(next);
+    expect(lineCount(w, 'refs/heads/guard/ledger')).toBe(3);
+  });
+
+  test('a key line last: main not at the line before it is not pushed', async () => {
+    const w = await started();
+    w.add(1, child(w, 'next'));
+    addKeyLine(w);
+    await held(w, 2);
+  });
+
+  test('an empty ledger pushes nothing', async () => {
+    const w = world();
+    writeFileSync(w.ledger, '');
+    await held(w, 0);
+    expect(remoteRefs(w)).toBe('');
+  });
+
+  test('a missing ledger throws, and no token is asked for', async () => {
+    const w = world();
+    const a = asked();
+    await expect(pushSigned(w.ctx, a.token)).rejects.toThrow(/ENOENT/);
+    expect(a.times()).toBe(0);
+    expect(remoteRefs(w)).toBe('');
+  });
+
+  test('a last line that does not follow the chain: nothing is pushed, though main is at its commit', async () => {
+    const w = await started();
+    const next = child(w, 'next');
+    w.add(1, next);
+    moveMain(w, next);
+    const [first, second] = readFileSync(w.ledger, 'utf8').trimEnd().split('\n') as [string, string];
+    const { line, sig } = JSON.parse(second) as { line: unknown[]; sig: string };
+    line[2] = 'f'.repeat(64);
+    writeFileSync(w.ledger, `${first}\n${JSON.stringify({ line, sig })}\n`);
+    await held(w, 1);
+  });
+
+  test('a torn last line: nothing is pushed, though main is at the last whole line', async () => {
+    const w = await started();
+    w.add(1, child(w, 'next'));
+    writeFileSync(w.ledger, readFileSync(w.ledger, 'utf8').slice(0, -5));
+    await held(w, 0);
+  });
+
+  test.each([
+    ['that does not follow the chain', (text: string) => text.replace(/"[0-9a-f]{64}","acme-shop"(?![^]*acme-shop)/, `"${'f'.repeat(64)}","acme-shop"`)],
+    ['that is torn, after a whole line the branch does not have', (text: string) => text.slice(0, -5)],
+  ])('a last line %s never lands on the local guard/ledger branch', async (_name, bend) => {
+    const w = await started();
+    const local = () => git(w.ctx.guardRepo, 'rev-parse', 'refs/heads/guard/ledger');
+    const before = local();
+    w.add(2, child(w, 'next'));
+    const text = readFileSync(w.ledger, 'utf8');
+    expect(bend(text)).not.toBe(text);
+    writeFileSync(w.ledger, bend(text));
+    await held(w, bend(text).split('\n').length - 2);
+    expect(local()).toBe(before);
+  });
+
+  test('a landing while the token is fetched: the pair sent is the pair that was compared', async () => {
+    const w = await started();
+    const next = child(w, 'next');
+    const tokenFn = async () => {
+      w.add(1, next);
+      moveMain(w, next);
+      return TOKEN;
+    };
+    expect(await pushSigned(w.ctx, tokenFn)).toEqual({ pushed: true, behind: 0 });
+    const sent = git(w.remote, 'show', 'refs/heads/guard/ledger:ledger.jsonl').split('\n');
+    expect(sent).toHaveLength(1);
+    expect((JSON.parse(sent[0]!) as { line: unknown[] }).line[6]).toBe(remoteRef(w, 'refs/heads/main'));
   });
 });
 

@@ -67,12 +67,10 @@ describe('the budget is refused at once, in a few calls', () => {
 
   it('the order: a duplicate key in an over-budget container refuses shape', () => {
     // plutil keeps the last of two equal keys when it reads the file, so a duplicate cannot be written raw
-    // and reach the courier: this stand-in answers for vocab's keys with the first one twice.
+    // and reach the courier: this stand-in writes the line of vocab's first key twice in the table.
     const dup = `#!/bin/sh
-if [ "$1" = -extract ] && [ "$2" = vocab ] && [ "$4" = -expect ]; then
-  out=$(/usr/bin/plutil "$@") || exit 1
-  printf '%s\\n' "$out"
-  printf '%s\\n' "$out" | head -n 1
+if [ "$1" = -convert ] && [ "$3" = -r ]; then
+  /usr/bin/plutil "$@" | /usr/bin/awk 'first { print; first = 0 } { print } /^  "vocab" : [{]$/ { first = 1 }'
   exit 0
 fi
 exec /usr/bin/plutil "$@"

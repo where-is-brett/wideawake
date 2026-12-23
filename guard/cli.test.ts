@@ -10,6 +10,7 @@ import { appendLine, GENESIS_PREV, headOf, readChain, type LedgerLine } from './
 import { loadPins } from './pins.ts';
 import { fingerprint, testKeyPair, verifyBytes } from './sign.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
+import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
 
 const startCwd = process.cwd();
 const running: { ac: AbortController; done: Promise<unknown> }[] = [];
@@ -27,7 +28,7 @@ const git = (cwd: string, ...args: string[]): string =>
   execFileSync('/usr/bin/git', args, {
     cwd,
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin', HOME: cwd, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT },
+    env: { PATH: '/usr/bin:/bin', HOME: cwd, ...DEV_TOOLS, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT },
   }).trim();
 const pemOf = (k: KeyObject) => k.export({ type: 'spki', format: 'pem' }) as string;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -210,6 +211,66 @@ describe('guard restore', () => {
     expect(await main(['restore', '--pins', w.pinsDir], { ...lax, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(1);
     expect(out).toHaveLength(1);
     expect(out[0]).toMatch(/^refused: .*dirty/);
+  });
+
+  /** main packed at the head, and a hand commit on a second name of it, which is checked out. */
+  function secondName(): { w: World; stray: string } {
+    const w = world();
+    copyFileSync(w.ledger, join(w.outbox, 'ledger.jsonl'));
+    git(w.s, 'pack-refs', '--all');
+    git(w.s, 'checkout', '-q', '-b', 'Main');
+    writeFileSync(join(w.s, 'hand.txt'), 'x');
+    git(w.s, 'add', 'hand.txt');
+    git(w.s, 'commit', '-q', '-m', 'by hand');
+    return { w, stray: `stray/20261223-${git(w.s, 'rev-parse', 'HEAD').slice(0, 7)}` };
+  }
+  const onThatDay = () => Date.UTC(2026, 11, 23, 12, 0, 0);
+
+  test('a second name kept on a stray branch is told on a line of its own', async () => {
+    const { w, stray } = secondName();
+    const out: string[] = [];
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, now: onThatDay, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(0);
+    expect(out.join('\n').split('\n')).toEqual(['restored: main is back at the signed head', 'HEAD was set back to main', `the branch Main was moved aside, its commit is on ${stray}`]);
+  });
+
+  test('a second name at the head, which needs no stray branch, is told as well', async () => {
+    const w = world();
+    copyFileSync(w.ledger, join(w.outbox, 'ledger.jsonl'));
+    git(w.s, 'pack-refs', '--all');
+    git(w.s, 'checkout', '-q', '-b', 'Main');
+    const out: string[] = [];
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(0);
+    expect(out).toEqual(['restored: main is back at the signed head', 'HEAD was set back to main', 'the branch Main was moved aside']);
+  });
+
+  test('rules that were in .git/info/attributes are told on a line of their own', async () => {
+    const w = world();
+    copyFileSync(w.ledger, join(w.outbox, 'ledger.jsonl'));
+    writeFileSync(join(w.s, '.git', 'info', 'attributes'), '*.txt text eol=crlf\n');
+    const out: string[] = [];
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(0);
+    expect(out).toEqual(['restored: main is back at the signed head', 'the rules in .git/info/attributes were moved aside']);
+  });
+
+  test('a file that is not what was signed: one line with its name, exit 1, and no notice for the guard', async () => {
+    const w = world();
+    copyFileSync(w.ledger, join(w.outbox, 'ledger.jsonl'));
+    // The same size, and hidden from git status by a planted attributes file.
+    writeFileSync(join(w.s, '.gitattributes'), 'a.txt working-tree-encoding=IBM037\n');
+    writeFileSync(join(w.s, 'a.txt'), Buffer.from([0xa9, 0x85, 0x99, 0x96]));
+    const out: string[] = [];
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(1);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(/^refused: main is at the head, but a\.txt in the checkout is not what was signed; /);
+    expect(readdirSync(w.inbox)).toEqual([]);
+  });
+
+  test('a refusal after a second name moved says where its commit is', async () => {
+    const { w, stray } = secondName();
+    writeFileSync(join(w.s, 'a.txt'), 'edited');
+    const out: string[] = [];
+    expect(await main(['restore', '--pins', w.pinsDir], { ...lax, now: onThatDay, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(1);
+    expect(out).toEqual([`refused: the checkout is dirty; put the changed files back, or commit them with git commit -a, and run restore again: that commit is then kept on a stray branch; the .git folder was cleaned and main is unchanged; HEAD was set back to main; the branch Main was moved aside, its commit is on ${stray}`]);
   });
 
   test('bad usage exits 2', async () => {
@@ -490,6 +551,7 @@ describe('guard recover never rolls back or forks (design 6.9 step 4)', () => {
 
   test("the guard's local guard/ledger branch is never cut: GitHub's shorter ledger is refused, the branch's own is accepted, and the copy does not diverge after", async () => {
     const r = rich();
+    git(r.w.g, 'update-ref', 'refs/heads/main', r.c2);
     const ctx = { target: loadPins(r.w.pinsDir, { strict: false }).target, guardRepo: r.w.g, ledgerPath: r.w.ledger, work: join(r.w.root, 'work') };
     const noToken = async (): Promise<string> => {
       throw new Error('no token in this test');

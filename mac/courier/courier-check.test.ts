@@ -214,7 +214,7 @@ describe('a display', () => {
     const logged = fakeBin(join(dir, 'logged'), { plutil: passThroughPlutil(log) });
     expect(check('display', file, logged)).toMatchObject({ code: 0, out: 'ok\n' });
     const calls = readFileSync(log, 'utf8').trim().split('\n');
-    expect(calls.length).toBeGreaterThan(100);
+    expect(calls).toHaveLength(13);
     expect(calls.some((c) => c.startsWith('-remove '))).toBe(true);
     expect(calls.every((c) => /^-(type|extract|remove|convert) /.test(c))).toBe(true);
   });
@@ -390,7 +390,7 @@ describe('limits, and nothing left behind', () => {
     const more = JSON.stringify(d);
     const t0 = Date.now();
     const r = check('display', put(more, true));
-    expect(r.out).toMatch(/^refused vocab\.[A-Za-z]+ too-large\n$/);
+    expect(r.out).toBe('refused display too-large\n');
     expect(r.code).toBe(1);
     expect(Date.now() - t0).toBeLessThan(30_000);
   }, 60_000);

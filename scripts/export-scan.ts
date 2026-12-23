@@ -111,7 +111,7 @@ export const TOKEN_FORMS = [
   /ghs_[0-9]+_eyJ/g,
   /eyJ[A-Za-z0-9_-]{4,}[.][A-Za-z0-9_-]{4,}[.][A-Za-z0-9_-]{4,}/g,
 ];
-const KEY_PATTERNS = [
+export const KEY_PATTERNS = [
   ...TOKEN_FORMS,
   /-----[ ]*BEGIN(?! PUBLIC KEY-----)[ A-Z0-9]*-----/gi,
   /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}/g,

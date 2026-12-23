@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { treeHash, dirHash, NODE_RECORD } from '../lib/version.mjs';
 import { makeRepo, writeTree, gitIn } from './version-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const FETCH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fetch.mjs');
 const load = () => import('../fetch.mjs');
@@ -58,7 +59,7 @@ function versionsEmpty(home) {
 function spawnFetch(args, home) {
   return spawnSync(process.execPath, [FETCH, ...args], {
     encoding: 'utf8',
-    env: { HOME: home, PATH: '/usr/bin:/bin' },
+    env: { HOME: home, PATH: '/usr/bin:/bin', ...DEV_TOOLS },
   });
 }
 

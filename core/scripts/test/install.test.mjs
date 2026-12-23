@@ -15,6 +15,7 @@ import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo }
 import {
   BRANCH, BASE, STATUS_FILES, tipOf, show, porcelain, scenario, commitOn, editYaml, messageFor, install, assertRefused,
 } from './install-land-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 const INSTALL_NOTE = "land install ran no project check: it lands only the method's own files.";
 const OTHER = `sha256:${'b'.repeat(64)}`;
 const CHECK_FILE = { 'tools/check': '#!/bin/sh\necho ran > ran.marker\n' };
@@ -69,7 +70,7 @@ test('an untracked rule page is refused at init, so install never meets it', () 
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({ files: BASE });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const runInit = () =>
     spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
       cwd: repo, env, encoding: 'utf8', timeout: 120_000,
@@ -109,7 +110,7 @@ test('a rule page that is not UTF-8 is refused by init, and by land install on a
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({ files: BASE, claude: LATIN1_PAGE });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const runInit = () =>
     spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
       cwd: repo, env, encoding: 'utf8', timeout: 120_000,

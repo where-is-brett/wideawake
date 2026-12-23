@@ -265,6 +265,17 @@ button[data-none].selected { color: var(--text); box-shadow: inset 0 0 0 3px var
   #app:has(> .hold-strip .held-lose) { --strip-clear: calc(52px + 40px + max(8px, env(safe-area-inset-bottom)) + env(safe-area-inset-bottom)); }
   #app:has(> .hold-strip .held-lose) .sheet.chat.answering .sheet-body { padding-bottom: calc(140px + 16px + 54px + 12px + 10px + max(20px, env(safe-area-inset-bottom)) + 20px + 80px + 60px + 40px); }
 }
+/* The line of the other answers that can still be undone: the strip's last child, a link of its own line. */
+.hold-strip .hold-more { display: flex; align-items: center; min-height: 44px; font-size: 15px; color: var(--muted); font-variant-numeric: tabular-nums; text-decoration: underline; }
+/* The page and the chat sheet keep room for it, and for both when a lose line shows too. On the chat's pill it stands on
+   the side of the pill's own words, level with Undo's word. */
+@media (max-width: 1023px) {
+  #app:has(> .hold-strip .hold-more) { --strip-clear: calc(52px + 44px + max(8px, env(safe-area-inset-bottom)) + env(safe-area-inset-bottom)); }
+  #app:has(> .hold-strip .hold-more) .sheet.chat.answering .sheet-body { padding-bottom: calc(140px + 16px + 54px + 12px + 10px + max(20px, env(safe-area-inset-bottom)) + 20px + 80px + 60px + 44px); }
+  #app:has(> .hold-strip .held-lose):has(> .hold-strip .hold-more) { --strip-clear: calc(52px + 40px + 44px + max(8px, env(safe-area-inset-bottom)) + env(safe-area-inset-bottom)); }
+  #app:has(> .hold-strip .held-lose):has(> .hold-strip .hold-more) .sheet.chat.answering .sheet-body { padding-bottom: calc(140px + 16px + 54px + 12px + 10px + max(20px, env(safe-area-inset-bottom)) + 20px + 80px + 60px + 40px + 44px); }
+  #app:has(.sheet.chat.answering) > .hold-strip > .hold-more { justify-content: flex-end; padding-right: 8px; text-align: right; }
+}
 
 /* The switch slot draws with the page's existing classes (notice, button, plain-link, screen-question) and has four rules: its links keep their look and get a 44 px tap area, the negative margin keeping the header's spacing; an emptied header takes no room; Continue and the link are 12 px apart; and inside a sheet body, which is the card colour, the notice keeps the page colour so it still reads as a box. */
 .switch-head .plain-link { display: inline-block; padding: 14px 0; margin: -14px 0; }

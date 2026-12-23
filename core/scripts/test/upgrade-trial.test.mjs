@@ -15,6 +15,7 @@ import { cleanup, live } from '../lib/landing.mjs';
 import { BRIEF, PRD, brief, makeRepo, mkTmp, sh, stream } from './land-kit.mjs';
 import { kitGit, tmpHome, versionCopy } from './install-kit.mjs';
 import { today } from './frozen-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const HANDOVER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'handover');
 const VERSION = '0.1.1';
@@ -164,7 +165,7 @@ function cloneAt(root, tree) {
   kitGit(dir, 'checkout', '-q', '-B', 'main', commit);
   return dir;
 }
-const inClone = (v, dir, command, args) => spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: v.home, TMPDIR: mkTmp('tmp-') }, timeout: 600_000 });
+const inClone = (v, dir, command, args) => spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: v.home, TMPDIR: mkTmp('tmp-'), ...DEV_TOOLS }, timeout: 600_000 });
 // The version's own status, run in a clone of the tree: what it writes is what the trial must give.
 function ownStatus(v, dir) {
   const r = inClone(v, dir, process.execPath, [path.join(v.dir, 'core', 'scripts', 'status.mjs')]);

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { run, closingBlock } from '../init.mjs';
 import { mkTmp } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const BLOCK = (stepThree, command, trailer = 'Principal-words') =>
   [
@@ -126,7 +127,7 @@ async function landsAsPrinted({ mainBorn, trunk = null }) {
   const yaml = kitGit(repo, 'show', 'piece/wideawake-install:wideawake.yaml');
   const file = path.join(tmp, 'message.txt');
   fs.writeFileSync(file, `Install Wideawake\n\n${yaml}\nPrincipal-words: "start the tea stand" (2026-12-01)\n`);
-  const sandboxEnv = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp };
+  const sandboxEnv = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   if (trunk) {
     const rename = lines.find((x) => x.startsWith('git branch -m')).replace('<your trunk>', trunk);
     const rn = spawnSync('sh', ['-c', rename], { cwd: repo, env: sandboxEnv, encoding: 'utf8', timeout: 120_000 });
@@ -137,7 +138,7 @@ async function landsAsPrinted({ mainBorn, trunk = null }) {
   const command = lines.find((x) => x.startsWith('node ')).replace('<your Wideawake clone>', upstream).replace('<that file>', file);
   const l = spawnSync('sh', ['-c', command], {
     cwd: repo,
-    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp },
+    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, ...DEV_TOOLS },
     encoding: 'utf8',
     timeout: 120_000,
   });
@@ -183,7 +184,7 @@ test('after the landing, the settings step as printed commits one file and the n
   assert.ok(deny.length > 0);
   fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.claude/settings.json'), `${JSON.stringify({ permissions: { deny } })}\n`);
-  const settingsEnv = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const settingsEnv = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...DEV_TOOLS };
   const sc = spawnSync('sh', ['-c', settingsCommand], { cwd: repo, env: settingsEnv, encoding: 'utf8', timeout: 120_000 });
   assert.equal(sc.status, 0, `${settingsCommand}\nstdout: ${sc.stdout}\nstderr: ${sc.stderr}`);
   assert.equal(kitGit(repo, 'show', '--name-only', '--format=', 'HEAD'), '.claude/settings.json\n');
@@ -206,7 +207,7 @@ test('after the landing, the settings step as printed commits one file and the n
   fs.writeFileSync(message, 'Agree the scope of tea-stand\n\nPrincipal-words: scope-tea-stand#T1: "The price list and nothing else." (2026-12-17)\n');
   const next = spawnSync('node', [path.join(copy.dir, 'core/scripts/land.mjs'), 'pages', '-F', message], {
     cwd: repo,
-    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp },
+    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, ...DEV_TOOLS },
     encoding: 'utf8',
     timeout: 120_000,
   });

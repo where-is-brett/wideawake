@@ -12,6 +12,7 @@ import { readChangelog } from '../lib/changelog.mjs';
 import { hardGit, inVersion, treeHash, VERSION_RE } from '../lib/version.mjs';
 import { mkTmp } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TOP = hardGit(here, ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
@@ -121,7 +122,7 @@ test("a release without the principal's Approved line goes nowhere", () => {
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([], { raw: text });
   const repo = projectRepo({ files: { 'src/a.txt': 'a\n' } });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: repo, env, encoding: 'utf8', timeout: 120_000,
   });

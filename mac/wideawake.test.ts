@@ -52,6 +52,15 @@ test('build prints display.json sha256 and exits 0', () => {
   expect(existsSync(join(spool, 'display.json'))).toBe(true);
 });
 
+test('a text that begins with U+FEFF is named on the error output, and the build still exits 0', () => {
+  const spool = spoolOf();
+  const repo = makeRepo(fixtureText.replace('Which tea first?', '\\uFEFFWhich tea first?'));
+  const r = wideawakeRun(['build', '--repo', repo, ...NOW], spool);
+  expect(r.code).toBe(0);
+  expect(r.out).toMatch(/^display\.json sha256 [0-9a-f]{64}\n$/);
+  expect(r.err).toBe('items[0].fields[0].text begins with an invisible character (U+FEFF). An answer to this item will be refused until that character is out of the record.\n');
+});
+
 test('a refusal prints only the refused lines, no text, writes nothing, exits 1', () => {
   const spool = spoolOf();
   const repo = makeRepo(fixtureText.replace(/"question": "[^"]*"/, '"question": "Call 416 555 0187"'));

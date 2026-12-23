@@ -411,6 +411,7 @@ A day is written `2026-12-20`, a time as `now.toISOString()` gives it. One text 
 - **The data folder** is `~/wideawake/shop/spool`. `SPOOL` in the adapter names another one.
 - `npx --no-install tsc` and `npx --no-install wideawake build` tell you what does not fit, before anything is sent.
 - The whole list may be 1 MiB at most.
+- An item's `order` and `waiting` are whole numbers from 0 to 9999, and `usedPercent` in `usage.allowance` is below 1000. The script that sends from the Mac takes no more than that, so the build refuses it.
 
 An adapter must export `timeZone` and `build`. Everything else can be left out:
 

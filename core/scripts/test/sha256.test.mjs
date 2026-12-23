@@ -22,6 +22,7 @@ import { PROJECT_CHECK, holdScripts } from './handover-kit.mjs';
 import { dirHash, versionDir, NODE_RECORD } from '../lib/version.mjs';
 import { writeTree, gitIn } from './version-kit.mjs';
 import { FIXTURE_YAML } from './fixture.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const COMPAT_LINE = 'refused: the repository sets extensions.compatObjectFormat; Wideawake reads one object format only';
 const UNREADABLE_LINE = "refused: git cannot read the repository's configuration";
@@ -196,7 +197,7 @@ test('install lands into a SHA-256 project from a SHA-1 Wideawake', WIDEAWAKE_FO
   assert.equal(kitGit(upstream, 'rev-parse', '--show-object-format').trim(), 'sha1');
   const repo = newRepo('project-', BRANCH, 'sha256');
   assert.equal(kitGit(repo, 'rev-parse', '--show-object-format').trim(), 'sha256');
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   const yaml = kitGit(repo, 'show', `${BRANCH}:wideawake.yaml`);
@@ -377,7 +378,7 @@ function installedProject(format) {
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = newRepo('project-', BRANCH, format);
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   const file = path.join(tmp, 'message.txt');

@@ -110,3 +110,28 @@ test('every generic literal is still a finding, next to an allowed root', async 
     assert.deepEqual(findNames('p', `${SYSTEM_ROOT_LITERALS[0]} ${lit}x`), ['p:1'], lit);
   }
 });
+
+// The command line tools' fixed place passes as a whole path, or followed by /. Built from pieces, as the
+// file is scanned too.
+test('the command line tools fixed place passes the names scan only as that path', async () => {
+  const { findNames } = await import('./names.mjs');
+  const library = '/Lib' + 'rary/';
+  const tools = `${library}Developer/CommandLineTools`;
+  const passes = [tools, `'${tools}'`, `"${tools}"`, `${tools}/usr/bin/git`, `DEVELOPER_DIR=${tools}`, `x ${tools} y`];
+  for (const line of passes) assert.deepEqual(findNames('p', line), [], line);
+  const home = '/Us' + 'ers/someone';
+  const findings = [
+    `${tools}2`,
+    `${tools}-beta`,
+    tools.toLowerCase(),
+    `${library}Developer/commandLineTools`,
+    `${library}Developer/`,
+    `${home}${tools}`,
+    `~${tools}`,
+    `\${HOME}${tools}`,
+    `/srv/x${tools}`,
+    `${tools} and ${library}Other`,
+    `${tools}/a${library}b`,
+  ];
+  for (const line of findings) assert.deepEqual(findNames('p', line), ['p:1'], line);
+});

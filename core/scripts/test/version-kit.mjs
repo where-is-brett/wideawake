@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 export function gitIn(dir, ...args) {
   return execFileSync(
@@ -11,7 +12,7 @@ export function gitIn(dir, ...args) {
     {
       cwd: dir,
       encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin', HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      env: { PATH: '/usr/bin:/bin', HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...DEV_TOOLS },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );

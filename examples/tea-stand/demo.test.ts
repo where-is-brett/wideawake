@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runDemo, standIn } from './demo.ts';
 import type { Release } from './release.ts';
+import { DEV_TOOLS } from '../../core/scripts/test/dev-tools.mjs';
 
 // Core is plain JavaScript: loaded by a computed specifier, typed here, so tsc does not follow it.
 const { treeEntries, hashEntries } = (await import(
@@ -31,6 +32,7 @@ const env = () => ({
   GIT_COMMITTER_NAME: 'Sam',
   GIT_AUTHOR_EMAIL: '',
   GIT_COMMITTER_EMAIL: '',
+  ...DEV_TOOLS,
 });
 
 function git(cwd: string, ...args: string[]): string {

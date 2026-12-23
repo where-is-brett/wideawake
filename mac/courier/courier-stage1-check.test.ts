@@ -16,7 +16,7 @@ const script = join(import.meta.dirname, 'courier');
 const dir = mkdtempSync(join(tmpdir(), 'wideawake-courier-stage1-check-'));
 const home = join(dir, 'home');
 mkdirSync(home);
-// The shipped clock is the default. Only the tests that must reach the node budget whatever the load use the lifted copy.
+// The shipped clock is the default. Only the tests that must reach the node budget or 20 answers whatever the load use the lifted copy.
 const shipped = testCopy(script, join(dir, 'bin'));
 const lifted = testCopy(script, join(dir, 'lifted'), 'lifted');
 const fakes = fakeBin(dir, {});
@@ -365,9 +365,10 @@ describe('the good body', { timeout: 120_000 }, () => {
   it('empty lists are ok', () => {
     expect(verdict('answers', body([], []))).toBe('0 ok');
   });
+  // About the count, not the speed: on a busy Mac the shipped clock can stop this many reads.
   it('20 answers with 20 sessions are ok', () => {
     const n = Array.from({ length: 20 }, (_, i) => i);
-    expect(verdict('answers', body(n.map((i) => answer(i, i, 'tap')), n.map((i) => onSession(i))))).toBe('0 ok');
+    expect(verdict('answers', body(n.map((i) => answer(i, i, 'tap')), n.map((i) => onSession(i))), false, lifted)).toBe('0 ok');
   });
 });
 

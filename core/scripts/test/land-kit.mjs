@@ -236,6 +236,8 @@ export const principalTurn = (n = 1) => turn(n, { needs: 'Marlo', answer: PRINCI
 export function makeRepo({ rows, turns, scope, extra = {}, topPageExtra, check, yaml, format = KIT_FORMAT } = {}) {
   const dir = mkTmp('lander-');
   sh(dir, 'init', '-q', '-b', 'main', `--object-format=${format}`);
+  sh(dir, 'config', 'gc.auto', '0');
+  sh(dir, 'config', 'maintenance.auto', 'false');
   sh(dir, 'config', 'user.email', 'lead@example.test');
   sh(dir, 'config', 'user.name', 'Test Lead');
   sh(dir, 'config', 'core.hooksPath', path.join(dir, '.git', 'hooks'));

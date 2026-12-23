@@ -7,6 +7,7 @@ import type { Pins } from './pins.ts';
 import { testKeyPair, verifyBytes } from './sign.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
 import { initialWatch } from './watch.ts';
+import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
 
 afterEach(cleanTmp);
 
@@ -15,7 +16,7 @@ const git = (cwd: string, ...args: string[]): string =>
   execFileSync('/usr/bin/git', args, {
     cwd,
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin', HOME: cwd, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT },
+    env: { PATH: '/usr/bin:/bin', HOME: cwd, ...DEV_TOOLS, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT },
   }).trim();
 
 type World = { dir: string; s: string; g: string; ctx: LandingContext; keys: ReturnType<typeof testKeyPair>; c0: string; ledger: string; outbox: string; req: string; bundle: string; clock: { t: number } };
@@ -35,8 +36,12 @@ function world(): World {
   const outbox = join(dir, 'outbox');
   for (const d of [s, work, outbox]) mkdirSync(d);
   git(s, 'init', '-q', '-b', 'main');
+  git(s, 'config', 'gc.auto', '0');
+  git(s, 'config', 'maintenance.auto', 'false');
   const c0 = commit(s, 'a.txt', 'zero');
   git(dir, 'init', '-q', '--bare', g);
+  git(g, 'config', 'gc.auto', '0');
+  git(g, 'config', 'maintenance.auto', 'false');
   git(g, 'fetch', '-q', s, 'main:refs/heads/main');
   const keys = testKeyPair();
   const ledger = join(dir, 'ledger.jsonl');

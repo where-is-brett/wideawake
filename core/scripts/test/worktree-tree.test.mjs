@@ -34,6 +34,8 @@ function write(dir, files) {
 function repo(files) {
   const dir = tmp('wt-');
   sh(dir, 'init', '-q', '-b', 'main');
+  sh(dir, 'config', 'gc.auto', '0');
+  sh(dir, 'config', 'maintenance.auto', 'false');
   sh(dir, 'config', 'user.email', 't@example.test');
   sh(dir, 'config', 'user.name', 't');
   sh(dir, 'config', 'core.hooksPath', path.join(dir, '.git', 'hooks'));
@@ -277,6 +279,8 @@ test('an untracked folder holding an empty repository makes the call throw', () 
   const sub = path.join(dir, 'sub');
   fs.mkdirSync(sub);
   sh(sub, 'init', '-q', '-b', 'main');
+  sh(sub, 'config', 'gc.auto', '0');
+  sh(sub, 'config', 'maintenance.auto', 'false');
   assert.throws(() => workId(dir), (e) => e instanceof Error && e.message === 'git could not read the working tree');
 });
 

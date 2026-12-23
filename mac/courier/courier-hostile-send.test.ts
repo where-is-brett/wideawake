@@ -4,7 +4,7 @@ import { exampleDisplay } from '../../format/example-display.ts';
 import { stage1World } from './fake-site.ts';
 
 // F2: something that cannot be written at state/.send, planted while the run is on, must not make the courier delete the outbox or record a good
-// display as refused. A plutil stand-in replaces .send, on its first call that names .send, with a FIFO, a link or a folder.
+// display as refused. A plutil stand-in replaces .send, at its first start while .send is there as a plain file, with a FIFO, a link or a folder.
 // The display is then refused for the file's sake (nothing is recorded), the first outbox file's .send cannot be written (every outbox file is kept)
 // and the run stops there: no later call is made (the waiting call is the first of them).
 
@@ -19,13 +19,11 @@ const PLANTS: Plant[] = ['a FIFO', 'a link', 'a folder'];
 const standIn = (root: string, plant: Plant): string => {
   const make = plant === 'a FIFO' ? 'mkfifo .send' : plant === 'a link' ? `ln -s '${join(root, 'victim')}' .send` : 'mkdir .send';
   return `#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = .send ] && [ ! -e '${join(root, 'planted')}' ]; then
-    : > '${join(root, 'planted')}'
-    rm -rf .send
-    ${make}
-  fi
-done
+if [ -f .send ] && [ ! -L .send ] && [ ! -e '${join(root, 'planted')}' ]; then
+  : > '${join(root, 'planted')}'
+  rm -rf .send
+  ${make}
+fi
 exec /usr/bin/plutil "$@"
 `;
 };

@@ -10,6 +10,7 @@ import { readChangelog } from '../lib/changelog.mjs';
 import { hardGit, treeHash } from '../lib/version.mjs';
 import { mkTmp } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..', '..', '..');
@@ -73,7 +74,7 @@ export function frozenProject({ version = '0.1.0' } = {}) {
   const copy = versionCopy(home, version, { from: checkout(version) });
   assert.equal(copy.hash, releasedHash(ROOT, version), `the copy of ${version} is the published one`);
   const repo = projectRepo({ files: { 'README.md': '# Tea stand\n' } });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const p = { home, tmp, repo, env, hash: copy.hash, clone: (entries) => wideawakeRepo(entries) };
   const scripts = path.join(copy.dir, 'core', 'scripts');
 

@@ -18,6 +18,7 @@ import {
   WORDS, LAND_WORDS, SET, esc, refusal, PROT, UNCOVERED, hookSettings, coverCommand, pageFor, pieceRig, rig, FIX_WORDS,
   MARKET, marketMain,
 } from './hook-land-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 const LINK = (p) => refusal(`${p} is a link at or into a protected path, which no landing may add or change`);
 const ABSOLUTE = (p) => refusal(`${p} is a link to an absolute path inside the repository, which no landing may add or change`);
 const sameLength = (dir, c) => c.repeat(sh(dir, 'rev-parse', 'HEAD').trim().length);
@@ -238,7 +239,7 @@ function installWith(mutate) {
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({});
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   mutate(repo);

@@ -12,7 +12,7 @@ import { copyHelp, SIGNIN_ENDED } from './copy-help.js';
 import { renderTokens } from './view-tokens.js';
 import { renderSettings } from './view-settings.js';
 import { renderPlan } from './view-plan.js';
-import { markFetchedAt, staleLine } from './model.js';
+import { hashParts, markFetchedAt, staleLine } from './model.js';
 import { closeMenu } from './menu.js';
 import { aboveMoved } from './view-held.js';
 import { heavyDeps, renderHeavyCard } from './view-heavy.js';
@@ -46,7 +46,7 @@ Object.freeze(SLOT_NAMES);
  * @returns {{ slot: string, screen: string, arg: string[] } | null}
  */
 export function slotRoute(hash) {
-  const parts = String(hash || '').replace(/^#\/?/, '').split('/').filter((p) => p !== '');
+  const parts = hashParts(hash);
   const first = parts[0];
   if (first === undefined || !Object.hasOwn(SLOT_SCREENS, first)) return null;
   /** @type {string[]} */
@@ -59,7 +59,7 @@ export function slotRoute(hash) {
 
 /** @param {string} hash @returns {{ screen: string, arg: string | null, item?: string | null }} */
 export function route(hash) {
-  const parts = String(hash || '').replace(/^#\/?/, '').split('/').filter((p) => p !== '');
+  const parts = hashParts(hash);
   const [first, second] = parts;
   if (parts.length === 0) return { screen: 'home', arg: null };
   /** @param {string} s @returns {string | null} */

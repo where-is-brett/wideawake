@@ -171,7 +171,7 @@ export function plugAnswering(hand) {
 // ---- Held answers (the hold, the outbox send, the card's lines) ----
 
 import { CHOICES, RAW_SIGNATURE_RE, WAIT_SECONDS } from './contract.js';
-import { TAP_GUARD_MS, answersOn, cardKind, fetchedAtOf, holdsOf, liveAt, runOrder } from './model.js';
+import { TAP_GUARD_MS, answersOn, cardKind, fetchedAtOf, hashParts, holdsOf, liveAt, runOrder } from './model.js';
 import { W11, addGateLine, answeringChanged, gateLineOf, refreshCount, resetGateLines, restartGuard } from './view-confirm.js';
 import { WRITE_TIMEOUT_MS } from './write.js';
 import { heldDelete, heldList, outboxAtSite, outboxAtSiteDone, outboxCancel, outboxCancelDone, outboxClaim, outboxDismiss, outboxHold, outboxRead, outboxSettle, outboxUndo } from './device-key.js';
@@ -543,13 +543,48 @@ function stripNames(e, here) {
   }
 }
 
+/**
+ * The item whose held line the screen draws: the card or sheet that has answer rows, or the confirming screen's. A card
+ * or sheet without rows (an item that cannot be answered here) shows no Undo. It asks only for what a redraw of the
+ * line leaves standing, since the count is taken before the card draws its lines again.
+ * @param {string[]} parts the hash's
+ * @returns {string | null}
+ */
+function itemWithLine(parts) {
+  const app = document.getElementById('app');
+  if (app === null) return null;
+  if (app.querySelector('.answer-rows') !== null) return onScreenItem();
+  if (parts[0] !== 'confirm' || app.querySelector('section[data-screen="confirm"] [data-role="cancel"]') === null) return null;
+  return decodeURIComponent(parts[1] ?? '');
+}
+
+/**
+ * How many answers can still be undone and do not show their Undo: neither on the strip nor on the screen under it. 0 on
+ * "Your answers", where each has its Undo, and while answering is off. It reads what `stripNode` last chose, so it is
+ * called after it. Never throws.
+ * @returns {number}
+ */
+export function moreToUndo() {
+  try {
+    const parts = hashParts(location.hash);
+    if (!drawnOn || (parts.length === 1 && parts[0] === 'answers')) return 0;
+    const here = itemWithLine(parts);
+    const onCard = here !== null && cardDrawsHeldLine(here) ? latest.get(here) : undefined;
+    let n = 0;
+    for (const e of byId.values()) if (drawsPill(e) && e !== shownHeld && e !== onCard) n++;
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
 /** Puts the strip in its place, or takes it away, once answering has been on. Never throws. @returns {void} */
 function restrip() {
   if (!started) return;
   try {
     // With answering off the strip goes without stripNode being read: its memo goes too, so it is guarded afresh.
     if (!drawnOn) shownHeld = null;
-    placeStrip(drawnOn ? stripNode() : null);
+    placeStrip(drawnOn ? stripNode() : null, moreToUndo());
   } catch {
     // never throws
   }

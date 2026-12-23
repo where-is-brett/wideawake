@@ -16,6 +16,7 @@ import { tmpHome, versionCopy, wideawakeRepo, kitGit, projectRepo, initAnswers }
 import {
   MARKER, CHECK, ownHome, FORMS, lateCommit, driver, logLen, prepare, passes, refusesLine, SETTINGS, lineEndingRows,
 } from './attrs-land-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const filteredLine = (p) => `${p} has a filter attribute, and the landing does not write or read filtered files`;
 
@@ -56,7 +57,7 @@ test('land install in a repository whose main filters the status record path is 
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({ files: { 'src/a.txt': 'a\n', '.gitattributes': `${record} filter=fake\n` } });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   const log = driver(repo);

@@ -220,7 +220,7 @@ describe.each(MODES)('the strip, $mode', (m) => {
     expect(await holdApi(2, OTHER)).toEqual({ ok: true });
     await advance(0);
     const later = strips()[0]!;
-    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo']);
+    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo1 more can still be undone']);
     await advance(55_000);
     expect(states()).toEqual([[ITEM, 'sent'], [OTHER, 'atSite']]);
     expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 5 sUndo']);
@@ -253,7 +253,7 @@ describe.each(MODES)('the strip, $mode', (m) => {
     expect(await holdApi(2, OTHER)).toEqual({ ok: true });
     await advance(0);
     expect(states()).toEqual([[ITEM, 'atSite'], [OTHER, 'atSite']]);
-    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo']);
+    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo1 more can still be undone']);
     // The first answer's minute ends: it is Sent. Each Confirm sent its answer at once, and nothing else is sent.
     await watch(50_000);
     expect(states()).toEqual([[ITEM, 'sent'], [OTHER, 'atSite']]);
@@ -297,12 +297,12 @@ describe.each(MODES)('the strip, $mode', (m) => {
     // No advance: the draw that made the newest held is the one that moved the strip.
     expect(strips()).toHaveLength(1);
     expect(strips()[0]).not.toBe(first);
-    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo']);
+    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 60 sUndo1 more can still be undone']);
     await advance(54_999);
     // Each Confirm sent its answer at once; the earlier is still held at the site, a millisecond short of its minute.
     expect(sends().map((c) => c.body.answer.id)).toEqual([ID(1), ID(2)]);
     expect(states()).toEqual([[ITEM, 'atSite'], [OTHER, 'atSite']]);
-    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 6 sUndo']);
+    expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 6 sUndo1 more can still be undone']);
     await advance(1);
     // At its own 60 s the earlier one is Sent, and nothing more is sent.
     expect(sends().map((c) => c.body.answer.id)).toEqual([ID(1), ID(2)]);
@@ -332,7 +332,7 @@ describe.each(MODES)('the strip, $mode', (m) => {
     await advance(1_000);
     expect(await holdApi(2, OTHER)).toEqual({ ok: true });
     await advance(0);
-    expect(texts()).toEqual([W13]);
+    expect(texts()).toEqual([`${W13}1 more can still be undone`]);
     await advance(STRIP_UNDONE_MS - 1_000);
     expect(texts()).toEqual(['Sending "Green" for "Which colour for the submit button?" in 58 sUndo']);
     press(stripUndo());
@@ -356,9 +356,9 @@ describe.each(MODES)('the strip, $mode', (m) => {
     await advance(1_000);
     expect(await holdApi(3, OTHER)).toEqual({ ok: true });
     await advance(0);
-    expect(texts()).toEqual([W13]);
+    expect(texts()).toEqual([`${W13}1 more can still be undone`]);
     await advance(STRIP_UNDONE_MS - 1_001);
-    expect(texts()).toEqual([W13]);
+    expect(texts()).toEqual([`${W13}1 more can still be undone`]);
     await advance(1);
     expect(texts()).toHaveLength(1);
     expect(texts()[0]).toContain('Sending "Green" for "Which colour for the submit button?" in');

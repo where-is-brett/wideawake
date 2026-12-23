@@ -184,6 +184,14 @@ export function holdsOf(state) {
   return chatOn(state) ? new Set(state.holds) : new Set();
 }
 
+/**
+ * The parts of a hash, as the router reads it: the leading `#` and slash dropped, and every empty part with them.
+ * @param {string} hash @returns {string[]}
+ */
+export function hashParts(hash) {
+  return String(hash || '').replace(/^#\/?/, '').split('/').filter((p) => p !== '');
+}
+
 /** The tap guard's wait, in milliseconds. */
 export const TAP_GUARD_MS = 600;
 

@@ -106,6 +106,14 @@ function walk(text: string, pubs: KeyObject[] | undefined): Chain {
   return { ok: true, lines };
 }
 
+/**
+ * The stored form, the chain and the field rules of a ledger's text, without signatures: for the push, which has no
+ * public keys. The daemon checks the file with them just before, in the same synchronous step.
+ */
+export function chainOf(text: string): Chain {
+  return walk(text, undefined);
+}
+
 function fsyncDir(path: string): void {
   const fd = openSync(path, constants.O_RDONLY);
   try {

@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFile
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CoreTree } from './map.ts';
+import { DEV_TOOLS } from '../../core/scripts/test/dev-tools.mjs';
 
 const FIXTURES = join(import.meta.dirname, 'fixtures');
 
@@ -159,7 +160,7 @@ export function memoryTree(files: Map<string, string>): CoreTree {
 // Git for the tests: no user or system configuration, a made-up identity by -c; run in cwd; its output, trimmed.
 export function kitGit(cwd: string, ...args: string[]): string {
   return execFileSync('/usr/bin/git', ['-c', 'user.name=Test Maker', '-c', 'user.email=maker.invalid', '-c', 'commit.gpgsign=false', '-C', cwd, ...args], {
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...DEV_TOOLS },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
@@ -175,6 +176,8 @@ export function commitProject(files: Map<string, string>): string {
     kitGit(repo, ...args);
   };
   git('init', '-q', '-b', 'main');
+  git('config', 'gc.auto', '0');
+  git('config', 'maintenance.auto', 'false');
   for (const [path, text] of files) {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);

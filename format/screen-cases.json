@@ -40,5 +40,7 @@
   { "text": "ｘ＠ｙ．ｚ", "rule": "email" },
   { "text": "２０２－５５５－０１４３", "rule": "phone" },
   { "text": "202\ufeff555\ufeff0143", "rule": "phone" },
-  { "text": "２０２\ufeff５５５\u3000０１４３", "rule": "phone" }
+  { "text": "２０２\ufeff５５５\u3000０１４３", "rule": "phone" },
+  { "text": "sha256:b2808f828fe9429eb4354e635a05350418660ecd300e9612fa1ab77de3485c6a", "rule": null },
+  { "text": "sha256:b2808f828fe9429eb4354e635a05350418660ecd300e9612fa1ab77de3485c6a0", "rule": "phone" }
 ]

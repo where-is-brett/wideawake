@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import * as tree from '../lib/tree.mjs';
 import { head, land, lockDir, mkTmp, pieceRepo, porcelain, refuses, sh, succeeds } from './land-kit.mjs';
 import { tmpHome, versionCopy, wideawakeRepo, kitGit, projectRepo, initAnswers } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const PIECE = ['piece', 'order-form'];
 const away = () => ({ HOME: mkTmp('hf2-home-'), XDG_CONFIG_HOME: mkTmp('hf2-xdg-') });
@@ -277,7 +278,7 @@ test('Minor 5: land install in a repository whose own config has a filter that c
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({});
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   kitGit(repo, 'config', 'filter.fake.smudge', "sh -c 'cat'");

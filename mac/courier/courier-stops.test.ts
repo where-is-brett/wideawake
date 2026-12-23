@@ -30,9 +30,10 @@ describe('the stops line', () => {
     expect(shipped.filter((l) => l.includes('STOP_DISPLAY=') || l.includes('STOP_BODY='))).toEqual([STOPS_LINE]);
   });
 
-  it('the copy changes the program table, path=() and the stops line, and nothing else', () => {
+  it('the copy changes the program table, path=(), the wake folder and the stops line, and nothing else', () => {
     const table = shipped.indexOf(TABLE_LINE);
     const empty = shipped.indexOf('path=()');
+    const agents = shipped.indexOf('readonly WAKE_AGENTS=/Library/LaunchAgents');
     const stops = shipped.indexOf(STOPS_LINE);
     const cases: [string, string[], string][] = [
       ['default', copyOf(), STOPS_LINE],
@@ -44,7 +45,7 @@ describe('the stops line', () => {
     for (const [name, copy, line] of cases) {
       expect(copy.length, name).toBe(shipped.length);
       const differ = shipped.flatMap((l, i) => (l === copy[i] ? [] : [i]));
-      const want = name === 'default' || name === 'real' ? [table, empty] : [table, empty, stops];
+      const want = name === 'default' || name === 'real' ? [table, empty, agents] : [table, empty, agents, stops];
       expect(differ, name).toEqual(want.sort((a, b) => a - b));
       expect(copy[stops], name).toBe(line);
     }

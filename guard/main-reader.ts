@@ -5,14 +5,15 @@
 // a link swapped in between the check and the read; the guard's later checks of the ref against git catch a mismatch.
 // configBaseline entries are `<section>\t<trimmed line>`: the section name lowercased, with `.<subsection>` (as
 // written) when there is one, a tab, then the line, for example `core\tbare = false`.
-import { closeSync, lstatSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Pins } from './pins.ts';
 import { WalkMoved, readPlain, walkDir } from './safe-path.ts';
 
 export type Sign =
   | 'symbolic-ref'
   | 'packed-duplicate'
+  | 'second-main'
   | 'bad-ref'
   | 'config'
   | 'replace'
@@ -25,7 +26,8 @@ export type Sign =
   | 'repo-moved'
   | 'unreadable';
 
-export type MainReading = { seen: string | 'unreadable'; signs: Sign[] };
+/** `second` holds the full names of branches that are main in other letters; there is no key when there is none. */
+export type MainReading = { seen: string | 'unreadable'; signs: Sign[]; second?: string[] };
 
 const REF_CAP = 4 * 1024;
 const PACKED_CAP = 16 * 1024 * 1024;
@@ -35,6 +37,54 @@ const LOOSE = /^[0-9a-f]{40}\n$/;
 const HEADER = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\](.*)$/;
 const HEAD_OK = /^(?:ref: refs\/[^\s]+|[0-9a-f]{40})\n$/;
 const MAIN = 'refs/heads/main';
+
+/**
+ * Whether a branch is main written in other letters: a disk that ignores case takes the two for one file. A packed ref
+ * under `heads` written with a long s, which the disk folds and toLowerCase does not, gets no sign: git reads main
+ * right beside it.
+ */
+export const isSecond = (ref: string): boolean => ref !== MAIN && ref.toLowerCase() === MAIN;
+
+/** What is said about second names of main, with the one safe step. Few are named, so that they cannot fill the log. */
+export const secondNames = (names: string[]): string => {
+  const named = names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+  return `a second name of main in the project's repository: ${named}; landings are refused until it is gone. Run restore: it keeps the commit on a stray branch and moves the name aside. Do not delete it with git branch -D: on this disk that can delete main as well`;
+};
+
+/**
+ * What the real path of the loose `main` says stands there: `main`, the full ref of a second name, or null when it is
+ * gone since it was seen (git packing refs in between). The sessions can change the file while it is asked about, so
+ * any answer that is not main in some letters is thrown. A linked `refs/heads` answers with its target, which says
+ * nothing about how the folder is spelled: `heads` is taken then, as the read follows the link. So a link that is itself
+ * spelled otherwise (`refs/Heads`) is not noticed.
+ */
+export function looseRef(realpath: () => string, headsLinked: boolean): string | null {
+  let real: string;
+  try {
+    real = realpath();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  const parts = real.split('/');
+  const ref = headsLinked ? `refs/heads/${parts.at(-1)}` : parts.slice(-3).join('/');
+  if (ref === MAIN) return 'main';
+  if (isSecond(ref)) return ref;
+  throw new Error('the path of main answered with another name');
+}
+
+/**
+ * What stands at the loose `main`, as looseRef gives it, or null when nothing answers to the path. No folder is listed:
+ * the installed guard may only search them, and search is enough to ask for the real path. A link is given as `main`
+ * without asking, since the answer would be its target; the read then refuses it. Where the disk heeds case, a `Main`
+ * beside `main` is not seen here: git does not mix the two up there.
+ */
+function looseName(path: string): string | null {
+  const st = lstatOrNull(path);
+  if (st === null) return null;
+  if (st.isSymbolicLink()) return 'main';
+  return looseRef(() => realpathSync.native(path), lstatOrNull(dirname(path))?.isSymbolicLink() === true);
+}
 
 /** lstat that maps "not there" into null; anything else is an unexpected error. */
 function lstatOrNull(path: string) {
@@ -143,6 +193,11 @@ export function readMain(p: Pins): MainReading {
     if (lstatOrNull(join(gitDir, 'shallow')) !== null) signs.add('shallow');
     if (lstatOrNull(join(gitDir, 'commondir')) !== null) signs.add('commondir');
 
+    // A path answers for `Main` too, so what is there is asked for its own name.
+    const loosePath = join(gitDir, 'refs', 'heads', 'main');
+    const name = looseName(loosePath);
+    const second = new Set<string>(name === null || name === 'main' ? [] : [name]);
+
     // packed-refs: `<hex40> <ref>`; `#` header lines and `^` peeled lines are skipped; any other shape is unreadable.
     let packedMain: string | null = null;
     const packed = readOrNull(join(gitDir, 'packed-refs'), PACKED_CAP);
@@ -162,6 +217,7 @@ export function readMain(p: Pins): MainReading {
         if (sorted && prev !== null && Buffer.compare(prev, bytes) > 0) return unreadable;
         prev = bytes;
         if (ref.startsWith('refs/replace/')) signs.add('replace');
+        if (isSecond(ref)) second.add(ref);
         if (ref === MAIN) {
           mains += 1;
           packedMain = sha;
@@ -172,7 +228,7 @@ export function readMain(p: Pins): MainReading {
 
     // The loose ref wins over packed-refs; a reading that raised a ref sign has no `seen`.
     let seen: string | null = null;
-    const loose = readOrNull(join(gitDir, 'refs', 'heads', 'main'), REF_CAP);
+    const loose = name === 'main' ? readOrNull(loosePath, REF_CAP) : null;
     if (loose !== null) {
       const text = loose.toString('utf8');
       if (LOOSE.test(text)) seen = text.slice(0, 40);
@@ -184,7 +240,8 @@ export function readMain(p: Pins): MainReading {
       signs.add('unreadable');
     }
     if (signs.has('packed-duplicate') || signs.has('commondir') || signs.has('not-a-repo')) seen = null;
-    return { seen: seen ?? 'unreadable', signs: [...signs].sort() };
+    if (second.size > 0) signs.add('second-main');
+    return { seen: seen ?? 'unreadable', signs: [...signs].sort(), ...(second.size > 0 ? { second: [...second].sort() } : {}) };
   } catch {
     return unreadable;
   }

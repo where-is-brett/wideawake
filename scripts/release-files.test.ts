@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { commit, git, scratch, sha256, write } from './repo-kit.ts';
+import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
 
 const SCRIPT = fileURLToPath(new URL('release-files', import.meta.url));
 
@@ -48,7 +49,7 @@ function run(dir: string, tag: string, out: string): { code: number | null; err:
   const got = spawnSync('/bin/bash', [SCRIPT, tag, out], {
     cwd: dir,
     encoding: 'utf8',
-    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: scratch(), TMPDIR: os.tmpdir(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: scratch(), TMPDIR: os.tmpdir(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...DEV_TOOLS },
   });
   return { code: got.status, err: got.stderr };
 }

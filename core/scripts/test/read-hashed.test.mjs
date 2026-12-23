@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { mkTmp } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
 import { refetchLine } from '../lib/fetch-hint.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const DAY = '2026-12-01';
 const BASE = { 'src/a.txt': 'a\n' };
@@ -28,7 +29,7 @@ const SETTINGS_TEMPLATE = 'core/templates/claude/settings-deny.json';
 const BLOCK_PAGE = 'core/pages/block.md';
 
 const ENTRY = (copy) => path.join(copy.dir, 'core', 'scripts', 'test', 'read-hashed-at.mjs');
-const envFor = (home, tmp) => ({ PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp });
+const envFor = (home, tmp) => ({ PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS });
 const maybe = (fn) => {
   try {
     return fn();

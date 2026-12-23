@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { commitOfMain as macRule } from '../mac/main-commit.ts';
 import { commitOfMain } from './main-commit.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
+import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
 
 afterEach(cleanTmp);
 
@@ -56,7 +57,7 @@ describe('the rule for main, repeated in the guard', () => {
   test('takes main, and not a tag named refs/heads/main once main is gone', () => {
     const repo = join(makeTmp('main-commit'), 'repo');
     mkdirSync(repo);
-    const git = (...args: string[]): string => execFileSync('/usr/bin/git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', env: { PATH: '/usr/bin:/bin', HOME: repo } });
+    const git = (...args: string[]): string => execFileSync('/usr/bin/git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', env: { PATH: '/usr/bin:/bin', HOME: repo, ...DEV_TOOLS } });
     git('init', '-q', '-b', 'main');
     git('config', 'user.name', 't');
     git('config', 'user.email', 't@example.invalid');

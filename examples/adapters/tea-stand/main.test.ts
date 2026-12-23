@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from './index.ts';
+import { DEV_TOOLS } from '../../../core/scripts/test/dev-tools.mjs';
 
 const fixture = readFileSync(join(import.meta.dirname, 'fixtures', 'status.json'), 'utf8');
 const first = /"question": "([^"]*)"/.exec(fixture)![1]!;
@@ -18,7 +19,7 @@ afterEach(() => {
 function world() {
   const repo = mkdtempSync(join(tmpdir(), 'tea-main-'));
   made.push(repo);
-  const git = (...args: string[]): string => execFileSync('/usr/bin/git', args, { cwd: repo, env: { PATH: '/usr/bin:/bin', HOME: repo }, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const git = (...args: string[]): string => execFileSync('/usr/bin/git', args, { cwd: repo, env: { PATH: '/usr/bin:/bin', HOME: repo, ...DEV_TOOLS }, encoding: 'utf8', stdio: 'pipe' }).trim();
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 't');
   git('config', 'user.email', 't@example.invalid');

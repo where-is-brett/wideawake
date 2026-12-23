@@ -20,6 +20,7 @@ import {
   mkTmp, sh, write, refuses, succeeds, branch, landYaml, makeRepo, pieceRepo, designRepo, prdBranchRepo,
   turn, brief, row, porcelain, PRINCIPAL_ANSWER, BRIEF, PRD,
 } from './land-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 // Every character outside plain ASCII is built from its code point, never typed.
 const cp = (n) => String.fromCodePoint(n);
@@ -627,7 +628,7 @@ function installScenario() {
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({ files: { 'src/a.txt': 'a\n' } });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: ${init.stderr}`);
   return { home, tmp, copy, upstream, repo, env };

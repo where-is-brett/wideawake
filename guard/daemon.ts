@@ -21,11 +21,12 @@ import {
   type FSWatcher,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { pushSigned, type CopyContext } from './copy.ts';
+import { pushSigned, unconfirmed, type CopyContext } from './copy.ts';
 import { gitGuard } from './git.ts';
 import { handleLanding, parseRequest, BUNDLE_CAP, REQUEST_CAP, type LandingContext } from './landing.ts';
 import { appendLine, headOf, readChain, type LedgerLine } from './ledger.ts';
-import { readMain, type MainReading, type Sign } from './main-reader.ts';
+import { commitOfMain, NotMain } from './main-commit.ts';
+import { readMain, secondNames, type MainReading, type Sign } from './main-reader.ts';
 import type { Pins } from './pins.ts';
 import { GuardCwdLost, readPlain, takeFile, walkDir, WalkMoved } from './safe-path.ts';
 import { fingerprint, signBytes, verifyBytes } from './sign.ts';
@@ -36,11 +37,14 @@ export const STATUS_KEEP = 1440;
 export const TICK_MS = 60_000;
 export const DEBOUNCE_MS = 250;
 export const BUNDLE_WAIT_MS = 10_000;
+/** How long git may give no answer before pushes before the log says it a second time. */
+export const UNANSWERED_MS = 600_000;
+/** The shortest time between two log lines about second names of main. */
+const SECOND_EVERY_MS = 60_000;
 const SCAN_STATUS = 50;
 
 /** A failure the daemon must not carry on after (a key that is not in force): the CLI exits. */
 export class GuardFatal extends Error {}
-const ZERO = '0'.repeat(40);
 const HEX40 = /^[0-9a-f]{40}$/;
 const STATUS_FILE = /^status-(\d+)\.json$/;
 const NOTICE_FILE = /^restore-\d{1,20}\.notice$/;
@@ -65,6 +69,8 @@ export type DaemonOptions = {
   /** Replaceable in tests. */
   push?: typeof pushSigned;
   takeFile?: typeof takeFile;
+  /** Replaceable in tests: the git that reconcile runs. */
+  git?: typeof gitGuard;
   /** Replaceable in tests: fs.watch. */
   watch?: typeof fsWatch;
   /** How many of each of the status, refused and signed files are kept. */
@@ -85,10 +91,21 @@ type Internal = {
   dead: boolean;
   /** The inbox was not the pinned folder in this pass (an alarm for the pass only). */
   inboxPass: boolean;
-  /** Latched for the life of the process: the head commit is not in the guard repository. */
+  /**
+   * Latched for the life of the process: main of the guard repository could not be made the ledger head (the commit is
+   * not there, main cannot be put back, or, outside a push, git could not be asked). Nothing is then pushed or mended.
+   */
   forcedAlarm: boolean;
+  /** Git has given no answer before a push since `since`; `saidAgain` once the long silence is logged. */
+  silent: { since: number; saidAgain: boolean } | null;
+  /** How the guard's branch files stood when main was last found at the head (markOf); null when it has to be asked. */
+  mark: string | null;
   /** Latched for the life of the process: the inbox was swapped or moved. */
   inboxMoved: boolean;
+  /** The last line said about second names of main; null after a reading without one. */
+  secondSaid: string | null;
+  /** When the last such line was said, kept also while there is no second name. */
+  secondAt: number | null;
   broken: string | null;
   /** A request seen without its bundle: the clock at which it was first seen. */
   waiting: Map<string, number>;
@@ -234,6 +251,7 @@ export function createDaemon(o: DaemonOptions): DaemonContext {
     log: o.log ?? ((l) => console.error(l)),
     push: o.push ?? pushSigned,
     takeFile: o.takeFile ?? takeFile,
+    git: o.git ?? gitGuard,
     statusKeep: o.statusKeep ?? STATUS_KEEP,
     tickMs: o.tickMs ?? TICK_MS,
     st: {
@@ -246,7 +264,11 @@ export function createDaemon(o: DaemonOptions): DaemonContext {
       dead: false,
       inboxPass: false,
       forcedAlarm: false,
+      silent: null,
+      mark: null,
       inboxMoved: false,
+      secondSaid: null,
+      secondAt: null,
       broken: null,
       waiting: new Map(),
       skipped: new Set(),
@@ -305,32 +327,149 @@ function newestVerifiedExcursions(ctx: DaemonContext): number {
   return 0;
 }
 
+/** A git call that ended with no exit status (a timeout, or no process): it says nothing about the repository. */
+class NoAnswer extends Error {}
+
+const hasStatus = (e: unknown): boolean => typeof (e as { status?: unknown }).status === 'number';
+
+/** Whether a branch is main written in other letters. */
+const isSecondName = (name: string): boolean => name !== 'refs/heads/main' && name.toLowerCase() === 'refs/heads/main';
+
+/** What went wrong with a git call, in one line and without its command line. */
+function gitWhy(e: unknown): string {
+  const x = e as { code?: unknown; signal?: unknown; status?: unknown; stderr?: unknown };
+  if (typeof x.code === 'string') return x.code;
+  if (typeof x.signal === 'string') return x.signal;
+  if (typeof x.status !== 'number') return message(e).split('\n')[0]!;
+  const said = String(x.stderr ?? '').trim().split('\n')[0]!;
+  return `exit ${x.status}${said === '' ? '' : `: ${said}`}`;
+}
+
 /**
- * main of the guard repository must be the ledger head, which is the one thing a half-done landing can leave wrong.
- * It is put back by compare-and-swap only when the head commit is there; otherwise the watch is in alarm for good.
+ * What the files that say where main is look like. The same answer as when main was last found right means that
+ * nothing has moved, and no git need be started before a push. Null when one cannot be looked at.
  */
-function reconcile(ctx: DaemonContext, lines: LedgerLine[]): void {
-  const g = (args: string[]) => gitGuard(ctx.guardRepo, args, { work: ctx.pins.work }).trim();
-  const hl = headLine(lines);
-  try {
-    const cur = g(['for-each-ref', '--format=%(objectname)', 'refs/heads/main']);
-    if (cur === hl.new) return;
-    let have = true;
+function markOf(ctx: DaemonContext, head: string): string | null {
+  const parts = [head];
+  for (const p of [['refs', 'heads', 'main'], ['refs', 'heads'], ['packed-refs']]) {
     try {
-      g(['cat-file', '-e', `${hl.new}^{commit}`]);
-    } catch {
-      have = false;
+      const s = lstatSync(join(ctx.guardRepo, ...p), { bigint: true });
+      parts.push(`${s.ino} ${s.size} ${s.mtimeNs} ${s.ctimeNs}`);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      parts.push('none');
     }
-    if (have) {
-      g(['update-ref', 'refs/heads/main', hl.new, cur === '' ? ZERO : cur]);
-      ctx.log('main of the guard repository was put back to the ledger head');
-    } else {
-      ctx.st.forcedAlarm = true;
-      ctx.log('the ledger head commit is not in the guard repository; alarm, nothing is appended');
+  }
+  return parts.join('\n');
+}
+
+/**
+ * Git gave no answer before a push, in a try that began at `began`. It is said when the silence starts, and once more
+ * when it has lasted. A clock that went back starts the count anew.
+ */
+function unanswered(ctx: DaemonContext, why: string, began: number): void {
+  const now = ctx.now();
+  const s = ctx.st.silent;
+  if (s === null) {
+    ctx.st.silent = { since: began, saidAgain: false };
+    ctx.log(`main of the guard repository could not be read before the push: ${why}; nothing is pushed`);
+  } else if (began < s.since) {
+    s.since = began;
+  } else if (!s.saidAgain && now - s.since >= UNANSWERED_MS) {
+    s.saidAgain = true;
+    ctx.log(`main of the guard repository could not be read since ${new Date(s.since).toISOString()}; nothing was pushed in that time`);
+  }
+}
+
+/**
+ * main of the guard repository must be the ledger head, by the one rule for main: a half-done landing can leave it
+ * wrong, and so can a hand. Gives true when it is the head, or was just put there. It is only ever written towards the
+ * head, and with no old value, since a main that does not read has none to compare; the guard is the only writer here
+ * and this is one synchronous step. Of those mains git writes over a symbolic one and one at a commit that is not
+ * there; an empty or junk main file it refuses to write, which ends in the alarm. Beside a second name of main that
+ * names something (a dangling symbolic Main is not listed) nothing is written at all: on a disk that ignores case the
+ * write could land in that branch's file and lose its commit. When it cannot be done the watch is in alarm for good.
+ * Git giving no answer, or failing even to list main, is no such verdict before a push: that push is left out and the
+ * next one asks again. Before a push nothing is asked while the branch files stand as they did when main was found
+ * right. What that look misses is still not pushed, since the push compares main with the ledger itself, and its refusal
+ * or failure drops the mark.
+ */
+function reconcile(ctx: DaemonContext, lines: LedgerLine[], beforePush = false): boolean {
+  if (ctx.st.forcedAlarm) return false;
+  const head = headLine(lines).new;
+  // Taken before git looks: a change while it looks must not pass for seen.
+  const mark = markOf(ctx, head);
+  if (beforePush && mark !== null && mark === ctx.st.mark) return true;
+  ctx.st.mark = null;
+  const began = ctx.now();
+  // What the line of the alarm says when the rule was given more than main.
+  let also = '';
+  const g = (args: string[]): string => {
+    try {
+      return ctx.git(ctx.guardRepo, args, { work: ctx.pins.work });
+    } catch (e) {
+      if (e instanceof GuardCwdLost || hasStatus(e)) throw e;
+      throw new NoAnswer(gitWhy(e));
     }
-  } catch (e) {
+  };
+  const read = (): 'head' | 'other' | 'second' => {
+    try {
+      return commitOfMain(g) === head ? 'head' : 'other';
+    } catch (e) {
+      if (e instanceof GuardCwdLost || e instanceof NoAnswer) throw e;
+      // What is not git's own failure is the rule saying that main is not to be taken.
+      if (!hasStatus(e)) {
+        if (!(e instanceof NotMain)) return 'other';
+        const names = e.listed.split('\n').filter((l) => l !== '').map((l) => l.split(' ')[2]!);
+        also = names.length > 1 ? `; it lists ${names.filter((n) => n !== 'refs/heads/main').join(', ')} as well` : '';
+        return names.some(isSecondName) ? 'second' : 'other';
+      }
+    }
+    // The rule's list reads the object, which may not be there. The names alone need none.
+    try {
+      return g(['for-each-ref', '--ignore-case', '--format=%(refname)', 'refs/heads/main']).split('\n').some((n) => n !== '' && isSecondName(n)) ? 'second' : 'other';
+    } catch (e) {
+      if (e instanceof GuardCwdLost || e instanceof NoAnswer) throw e;
+      throw new NoAnswer(gitWhy(e));
+    }
+  };
+  const alarm = (line: string): boolean => {
     ctx.st.forcedAlarm = true;
-    ctx.log(`the guard repository could not be reconciled: ${message(e)}; alarm`);
+    ctx.log(line);
+    return false;
+  };
+  const lasting = 'alarm until the guard is started again';
+  try {
+    const found = read();
+    let ok = found === 'head';
+    if (found === 'other') {
+      try {
+        g(['cat-file', '-e', `${head}^{commit}`]);
+      } catch (e) {
+        if (e instanceof GuardCwdLost || e instanceof NoAnswer) throw e;
+        ctx.st.silent = null;
+        return alarm(`the ledger head commit is not in the guard repository; ${lasting}, nothing is appended`);
+      }
+      // Read before the write, so that the log can name what was left. The list also matches names below main's.
+      const stood = g(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/main'])
+        .split('\n')
+        .find((l) => l.endsWith(' refs/heads/main'))
+        ?.split(' ')[0];
+      g(['update-ref', '--no-deref', 'refs/heads/main', head]);
+      ctx.log(`main of the guard repository was put back to the ledger head; ${stood === undefined ? 'there was none' : `it stood at ${stood}`}`);
+      ok = read() === 'head';
+    }
+    ctx.st.silent = null;
+    // Never a mark from after a write: the next push looks again.
+    if (found === 'head') ctx.st.mark = mark;
+    return ok || alarm(`the guard repository could not be reconciled: refs/heads/main cannot be put back${also}; ${lasting}`);
+  } catch (e) {
+    if (e instanceof GuardCwdLost) throw e;
+    if (e instanceof NoAnswer && beforePush) {
+      unanswered(ctx, e.message, began);
+      return false;
+    }
+    return alarm(`the guard repository could not be reconciled: ${e instanceof NoAnswer ? e.message : gitWhy(e)}; ${lasting}`);
   }
 }
 
@@ -517,8 +656,28 @@ function processInbox(ctx: DaemonContext): boolean | null {
 
 // ---- judging, status, copy ----
 
+/**
+ * Says a second name of main when it appears or its line changes, but one line a minute at most: the sessions choose the
+ * names and can change them, or take them away and bring them back, on every pass. A line held back is said by a later
+ * pass, since each pass asks again. A clock that went back holds nothing.
+ */
+function saySecond(ctx: DaemonContext, reading: MainReading, now: number): void {
+  const st = ctx.st;
+  if (reading.second === undefined) {
+    st.secondSaid = null;
+    return;
+  }
+  const line = secondNames(reading.second);
+  if (line === st.secondSaid) return;
+  if (st.secondAt !== null && now >= st.secondAt && now - st.secondAt < SECOND_EVERY_MS) return;
+  ctx.log(line);
+  st.secondSaid = line;
+  st.secondAt = now;
+}
+
 function evaluate(ctx: DaemonContext, lines: LedgerLine[], now: number): { reading: MainReading; status: Status } {
   const reading = readMain(ctx.pins);
+  saySecond(ctx, reading, now);
   const before = ctx.st.watch;
   let { state, status } = judge(before, reading, lines, now);
   if ((ctx.st.forcedAlarm || ctx.st.inboxMoved || ctx.st.inboxPass) && status !== 'alarm') {
@@ -693,10 +852,41 @@ function writeOutputs(ctx: DaemonContext, lines: LedgerLine[], now: number, seen
   }
 }
 
+/** Keeps the number of ledger lines the remote lacks, and writes it out when it changes. */
+function noteBehind(ctx: DaemonContext, behind: number): void {
+  const { st } = ctx;
+  if (behind === st.watch.githubBehind) return;
+  // A ledger that cannot be read now means nothing is written, as in a pass.
+  const lines = readLedger(ctx);
+  if (lines === null) return;
+  st.watch = { ...st.watch, githubBehind: behind };
+  saveWatch(ctx);
+  st.last = { lines };
+  writeOutputs(ctx, lines, ctx.now(), evaluate(ctx, lines, ctx.now()));
+}
+
 function startPush(ctx: DaemonContext, signed: boolean): void {
   const { st } = ctx;
   if (st.pushing !== null) {
     if (signed) st.pushAgain = true;
+    return;
+  }
+  // Right before each push, also the one that follows another: main is put right, or nothing is started.
+  const head = readLedger(ctx);
+  if (head === null) return;
+  const alarmed = st.forcedAlarm;
+  if (!reconcile(ctx, head, true)) {
+    // An alarm that this look raised came after the pass wrote its status: that one no longer holds.
+    if (!alarmed && st.forcedAlarm) {
+      const now = ctx.now();
+      writeOutputs(ctx, head, now, evaluate(ctx, head, now));
+    }
+    // No push, so nothing else would say that the remote is behind.
+    try {
+      noteBehind(ctx, unconfirmed(ctx.pins.work, head.length));
+    } catch (e) {
+      ctx.log(`the copy to the remote failed: ${message(e)}`);
+    }
     return;
   }
   const copyCtx: CopyContext = { target: ctx.pins.target, guardRepo: ctx.guardRepo, ledgerPath: ctx.ledgerPath, work: ctx.pins.work };
@@ -705,18 +895,20 @@ function startPush(ctx: DaemonContext, signed: boolean): void {
       const r = await ctx.push(copyCtx, ctx.tokenFn);
       if (st.dead) return;
       if (r.error !== undefined) ctx.log(`the copy to the remote did not complete: ${r.error}`);
-      if (r.behind !== st.watch.githubBehind) {
-        // A ledger that cannot be read now means nothing is written, as in a pass.
-        const lines = readLedger(ctx);
-        if (lines === null) return;
-        st.watch = { ...st.watch, githubBehind: r.behind };
-        saveWatch(ctx);
-        st.last = { lines };
-        writeOutputs(ctx, lines, ctx.now(), evaluate(ctx, lines, ctx.now()));
-      }
+      // main may be off in a way the look at the files does not show: the next push asks git again.
+      if (r.error === 'main-not-head' || r.error === 'push-failed') st.mark = null;
+      noteBehind(ctx, r.behind);
     } catch (e) {
-      // A failing copy never stops the signing.
-      ctx.log(`the copy to the remote failed: ${message(e)}`);
+      // A failing copy never stops the signing. A push that throws tells neither where main is nor what the remote has.
+      st.mark = null;
+      if (!st.dead) {
+        try {
+          noteBehind(ctx, unconfirmed(ctx.pins.work, head.length));
+        } catch (again) {
+          ctx.log(`the copy to the remote failed: ${gitWhy(again)}`);
+        }
+      }
+      ctx.log(`the copy to the remote failed: ${gitWhy(e)}`);
     }
   };
   st.pushing = run().finally(() => {
@@ -827,19 +1019,24 @@ export async function runForever(ctx: DaemonContext, signal: AbortSignal): Promi
     }
   };
   try {
+    // When the last tick pass ended, by a clock that does not jump: from its end, so that a pass longer than a tick is
+    // not followed by the next at once.
     await once('tick');
+    let ticked = performance.now();
     while (!signal.aborted) {
-      if (!pending) await waitFor(ctx.tickMs, true);
+      if (!pending) await waitFor(Math.max(0, ticked + ctx.tickMs - performance.now()), true);
       if (signal.aborted) break;
-      let reason: 'tick' | 'event' = 'tick';
-      if (pending) {
+      const woken = pending;
+      if (woken) {
         // Events come in bursts (git writes several files): one pass after they settle. The tick is not delayed.
-        reason = 'event';
         await waitFor(DEBOUNCE_MS, false);
         if (signal.aborted) break;
       }
       pending = false;
+      // A pass an event woke is a tick pass too once one is due, or events that keep coming would leave none.
+      const reason = woken && performance.now() - ticked < ctx.tickMs ? 'event' : 'tick';
       await once(reason);
+      if (reason === 'tick') ticked = performance.now();
     }
   } finally {
     signal.removeEventListener('abort', onAbort);

@@ -89,13 +89,15 @@ function keepShape(node, copy) {
       const v = from.getPropertyValue(p);
       if (v !== '') copy.style.setProperty(p, v);
     }
-    const line = node.querySelector(':scope > p');
-    const copyLine = /** @type {HTMLElement | null} */ (copy.querySelector(':scope > p'));
-    if (line === null || copyLine === null) return;
-    const lineFrom = getComputedStyle(line);
-    for (const p of ['flex-wrap', 'justify-content', 'gap']) {
-      const v = lineFrom.getPropertyValue(p);
-      if (v !== '') copyLine.style.setProperty(p, v);
+    for (const part of [':scope > p', ':scope > .hold-more']) {
+      const line = node.querySelector(part);
+      const copyLine = /** @type {HTMLElement | null} */ (copy.querySelector(part));
+      if (line === null || copyLine === null) continue;
+      const lineFrom = getComputedStyle(line);
+      for (const p of ['flex-wrap', 'justify-content', 'gap', 'padding-right', 'text-align']) {
+        const v = lineFrom.getPropertyValue(p);
+        if (v !== '') copyLine.style.setProperty(p, v);
+      }
     }
   } catch {
     // never throws

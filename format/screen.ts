@@ -8,10 +8,15 @@ export const EMAIL_RE = /(?<![^\s@])[^\s@]+@[^\s@]+\.[^\s@]+/;
 export const DATE_RE = /(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g;
 export const PHONE_RE = /\+?\(?\d(?:[\s\-\u2010-\u2015()]{0,3}\d){7,}/;
 
+// A whole sha256 hash as the records write it. Four in ten hold eight digits in a row, which are no phone number.
+const HASH_RE = /sha256:[0-9a-f]{64}(?![\p{L}\p{N}\p{M}])/gu;
+
 export function screenText(raw: string): 'email' | 'phone' | null {
   const text = raw.normalize('NFKC');
   if (EMAIL_RE.test(text)) return 'email';
-  if (PHONE_RE.test(text.replace(DATE_RE, ' '))) return 'phone';
+  // Taken out of the text as it was written, and for a word, so that the digits on its two sides do not run together.
+  const numbers = raw.replace(HASH_RE, 'hash').normalize('NFKC');
+  if (PHONE_RE.test(numbers.replace(DATE_RE, ' '))) return 'phone';
   return null;
 }
 

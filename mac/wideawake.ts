@@ -239,6 +239,7 @@ async function command(argv: string[]): Promise<number> {
     const out = await runBuild({ project: name, repo, now, projectsDir: join(homedir(), '.claude', 'projects') });
     if ('sha256' in out) {
       process.stdout.write(`display.json sha256 ${out.sha256}\n`);
+      for (const note of out.notes ?? []) process.stderr.write(`${note}\n`);
       return 0;
     }
     if ('findings' in out) {

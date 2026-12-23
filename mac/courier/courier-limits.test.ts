@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exampleDisplay } from '../../format/example-display.ts';
+import { SLOW_TABLE_PLUTIL } from './fake-site.ts';
 import { fakeBin, runZsh, testCopy } from './harness.ts';
 import type { Stops } from './harness.ts';
 
@@ -69,7 +70,8 @@ function world() {
   mkdirSync(logs);
   for (const d of ['spool/outbox', 'state', 'log']) mkdirSync(join(base, d), { recursive: true, mode: 0o700 });
   const fast = fakeBin(join(root, 'fast'), { curl: FAKE_CURL(logs), security: FAKE_SECURITY });
-  const slow = fakeBin(join(root, 'slow'), { curl: FAKE_CURL(logs), security: FAKE_SECURITY, plutil: SLEEPING_PLUTIL });
+  // A body's check never makes the table's start, so for an outbox file every start sleeps 0.2 s.
+  const slow = fakeBin(join(root, 'slow'), { curl: FAKE_CURL(logs), security: FAKE_SECURITY, plutil: SLOW_TABLE_PLUTIL });
   const w = {
     root, home, base, logs,
     spool: join(base, 'spool'),
@@ -120,7 +122,8 @@ describe('the clock says late, in every check', () => {
 
   it('the clock says late in a display', () => {
     const t0 = Date.now();
-    const r = check({ display: 2, body: 2 }, 'display', file('d.json', JSON.stringify(exampleDisplay)));
+    const table = fakeBin(join(dir, 'slow-table'), { plutil: SLOW_TABLE_PLUTIL });
+    const r = check({ display: 2, body: 2 }, 'display', file('d.json', JSON.stringify(exampleDisplay)), table);
     expect(Date.now() - t0).toBeLessThan(7_000);
     expect(r.out).toMatch(/^refused \S+ late\n$/);
     expect(r.code).toBe(1);

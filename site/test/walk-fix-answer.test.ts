@@ -76,9 +76,10 @@ const asks = () => net.calls.filter((c) => c.url === ASKED);
 const askedIds = () => asks().map((c) => c.body.ids);
 const isW31 = (item: string) => lineFor(item)?.line.textContent === W31_TEXT;
 const entries = () => heldEntriesForTests().map((e) => [e.id, e.state]);
-/** Waits on a condition in at most 50 rounds, and ends in a labelled expect. */
-const until = async (label: string, cond: () => boolean) => {
-  for (let rounds = 0; rounds < 50 && !cond(); rounds++) {
+/** Waits on a condition in at most 50 rounds, or for `ms` of real time, and ends in a labelled expect. */
+const until = async (label: string, cond: () => boolean, ms?: number) => {
+  const limit = performance.now() + (ms ?? 0);
+  for (let rounds = 0; !cond() && (ms === undefined ? rounds < 50 : performance.now() < limit); rounds++) {
     await vi.advanceTimersByTimeAsync(0);
     await new Promise((res) => setImmediate(res));
   }
@@ -295,7 +296,7 @@ describe.each(MODES)('walk fixes on the page, $mode', (m: Mode) => {
       await advance(600);
       expect(confirm()?.disabled).toBe(false);
       press(confirm());
-      await until('W36 is drawn', () => text(app()).includes(W36));
+      await until('W36 is drawn', () => text(app()).includes(W36), 5000);
       await advance(0);
       expect(confirm()).not.toBeNull();
       expect(confirm()!.disabled).toBe(true);

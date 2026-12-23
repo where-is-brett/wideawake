@@ -292,7 +292,7 @@ describe('the display', () => {
     expect(w.field('display')).toBe('sent');
     expect(w.calls().filter((c) => c.includes('-X PUT')).length).toBe(1);
     expect(readFileSync(join(w.state, 'sent-display.json'), 'utf8')).toBe(JSON.stringify(exampleDisplay));
-    expect(w.logFile('bodies.log')).toContain(JSON.stringify(exampleDisplay));
+    expect(JSON.parse(w.logFile('bodies.log').split('\n---\n')[0]!)).toEqual(exampleDisplay);
     w.run();
     expect(w.field('display')).toBe('same');
     expect(w.calls().filter((c) => c.includes('-X PUT')).length).toBe(1);
@@ -341,7 +341,7 @@ describe('the display', () => {
     expect(w.field('display')).toBe('same');
   }, 240_000);
 
-  it('non-ASCII text survives the copy byte for byte', () => {
+  it('non-ASCII text survives the copy byte for byte, and arrives character for character', () => {
     const w = world();
     const d = structuredClone(exampleDisplay);
     d.project.name = 'Café 日本 \u{1F600}';
@@ -349,7 +349,9 @@ describe('the display', () => {
     w.run();
     expect(w.field('display')).toBe('sent');
     expect(readFileSync(join(w.state, 'sent-display.json'), 'utf8')).toBe(JSON.stringify(d));
-    expect(w.logFile('bodies.log')).toContain(JSON.stringify(d));
+    const arrived = JSON.parse(w.logFile('bodies.log').split('\n---\n')[0]!);
+    expect(arrived).toEqual(d);
+    expect(arrived.project.name).toBe('Café 日本 \u{1F600}');
   }, 240_000);
 });
 

@@ -7,7 +7,11 @@ Before `main` moves it tries the result in a temporary repository, which takes a
 A project's check must not run `scripts/status --check`, and must not be one of the three scripts.
 On 0.1.0, the move itself runs 0.1.0's `land upgrade`, which runs no trial and carries no script: if the new scripts differ, settle afterwards.
 The preview of a project folder reads the branch `main` by its exact name. With no such branch, a tag called `refs/heads/main` is no longer taken for it. A second branch `Main`, and a `main` that only points at another branch or tag, are refused in one line.
-The guard takes `main` the same way before it pushes or restores. An installed guard has this once you install it again.
+The guard takes `main` the same way before it pushes or restores. It pushes `main` only when it is the last landing in its signed list, and puts its own copy right by itself.
+A branch that is `main` in other letters, such as `Main`, puts the guard in alarm. `restore` keeps its commit on a stray branch and moves the name aside.
+`restore` says that it is done only when every file of the signed commit stands in the checkout as it was signed. A file that is in no commit is not looked at. It does not run filters such as Git LFS: with a file that needs one, it names the file and does not say so.
+An installed guard has this once you install it again.
+The courier of 0.1.0 looked for the wake job in the wrong folder, so the page could say that the lead is not told of new items although it was. An installed courier has the cure once you install it again.
 
 ## 0.1.0 (2026-12-22)
 Hash: sha256:b2808f828fe9429eb4354e635a05350418660ecd300e9612fa1ab77de3485c6a

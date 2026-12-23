@@ -21,7 +21,7 @@ export interface Runner {
   (args: string[], env: Record<string, string>): { status: number; stdout: string; stderr: string };
 }
 
-export type Plan = { statements: string[]; sha256: string; items: number };
+export type Plan = { statements: string[]; sha256: string; items: number; notes?: string[] };
 // exit 1: refused or differs; exit 2: a bad argument or a source that cannot be read.
 export type PlanError = { error: string; exit: 1 | 2; status?: number; findings?: Finding[]; reason?: string; shown?: string };
 
@@ -81,7 +81,7 @@ export async function planPush(src: Source): Promise<Plan | PlanError> {
   });
   if ('findings' in built) return { error: 'refused: display holds an email address or phone number', exit: 1, status: built.status, findings: built.findings };
   if ('error' in built) return { ...built, exit: 1 };
-  return { statements: built.prepared.statements, sha256: built.prepared.sha256, items: built.prepared.display.items.length };
+  return { statements: built.prepared.statements, sha256: built.prepared.sha256, items: built.prepared.display.items.length, ...(built.notes === undefined ? {} : { notes: built.notes }) };
 }
 
 const lastLine = (text: string): string => text.split('\n').map((l) => l.trim()).filter((l) => l !== '').pop() ?? '';
@@ -111,6 +111,7 @@ export async function runPush(src: Source, opts: { database: string; config: str
     }
     return plan.exit;
   }
+  for (const note of plan.notes ?? []) err(`${note}\n`);
   const file = join(process.env['TMPDIR'] || tmpdir(), `wideawake-push-${randomBytes(8).toString('hex')}.sql`);
   try {
     writeFileSync(file, plan.statements.map((s) => `${s};\n`).join(''), { mode: 0o600, flag: 'wx' });

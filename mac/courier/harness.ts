@@ -1,17 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
-// The one program-table line at the top of an installed script. A test copy rewrites this line, the path=() line and, when asked, the courier's stops line, and nothing else.
+// The one program-table line at the top of an installed script. A test copy rewrites this line, the path=() line, the courier's line that names the folder of the wake job and, when asked, its stops line, and nothing else.
 const TABLE_LINE = 'readonly CURL=/usr/bin/curl SECURITY=/usr/bin/security PLUTIL=/usr/bin/plutil ID=/usr/bin/id LAUNCHCTL=/bin/launchctl';
 const BARE_LINE = 'readonly CURL=curl SECURITY=security PLUTIL=plutil ID=id LAUNCHCTL=launchctl';
 // The courier's one stops line, as shipped. A test copy keeps it unless the test asks for a lifted clock or for stops of its own.
 export const STOPS_LINE = 'readonly STOP_DISPLAY=20 STOP_BODY=20';
+// The courier's line for the folder of the wake job, as shipped. A test copy never looks into the Mac's own folder.
+const AGENTS_LINE = 'readonly WAKE_AGENTS=/Library/LaunchAgents';
 export const LIFTED_SECONDS = 600;
 export type Stops = 'lifted' | 'real' | { display: number; body: number };
 
-/** Copies the script into `dir`, with its program-table line bare, its path=() line taking the test PATH, and its stops line as `stops` asks (as shipped by default). Returns the copy's path. */
-export function testCopy(script: string, dir: string, stops: Stops = 'real'): string {
+/** Copies the script into `dir`, with its program-table line bare, its path=() line taking the test PATH, its stops line as `stops` asks (as shipped by default) and, for the courier, `agents` as the folder of the wake job (by default a folder beside `dir`). Returns the copy's path. */
+export function testCopy(script: string, dir: string, stops: Stops = 'real', agents = join(dirname(dir), 'agents')): string {
   const lines = readFileSync(script, 'utf8').split('\n');
   const at = lines.flatMap((l, i) => (l === TABLE_LINE ? [i] : []));
   if (at.length !== 1) throw new Error(`${script}: expected exactly one program-table line, found ${at.length}`);
@@ -20,6 +22,11 @@ export function testCopy(script: string, dir: string, stops: Stops = 'real'): st
   const empty = lines.flatMap((l, i) => (l === "path=()" ? [i] : []));
   if (empty.length !== 1) throw new Error(`${script}: expected exactly one path=() line, found ${empty.length}`);
   lines[empty[0]!] = "path=(${(s.:.)PATH})";
+  if (basename(script) === 'courier') {
+    const a = lines.flatMap((l, i) => (l === AGENTS_LINE ? [i] : []));
+    if (a.length !== 1) throw new Error(`${script}: expected exactly one wake folder line, found ${a.length}`);
+    lines[a[0]!] = `readonly WAKE_AGENTS='${agents}'`;
+  }
   if (stops !== 'real') {
     const s = lines.flatMap((l, i) => (l === STOPS_LINE ? [i] : []));
     if (s.length !== 1) throw new Error(`${script}: expected exactly one stops line, found ${s.length}`);

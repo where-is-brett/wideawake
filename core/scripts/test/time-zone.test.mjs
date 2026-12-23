@@ -18,6 +18,7 @@ import {
   makeRepo, pieceRepo, prdBranchRepo, write, sh, head, porcelain, lockDir, refuses, succeeds, landYaml, brief, turn, stream, row, mkTmp, BRIEF, PRD,
 } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const CLOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'land-clock.mjs');
 const YAML = 'wideawake.yaml';
@@ -61,7 +62,7 @@ test('zone 1: land install with an unknown zone in the project file is refused',
   const copy = versionCopy(home, '0.1.0');
   const from = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({});
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers({})], { cwd: repo, env, encoding: 'utf8' });
   assert.equal(init.status, 0, init.stderr);
   const yaml = `${fs.readFileSync(path.join(repo, YAML), 'utf8')}time_zone: ${BAD}\n`;

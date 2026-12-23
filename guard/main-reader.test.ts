@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readMain } from './main-reader.ts';
+import { isSecond, looseRef, readMain, secondNames } from './main-reader.ts';
 import type { Pins } from './pins.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
 
@@ -17,6 +17,7 @@ const GIT_ENV = {
   GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
   GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
 };
+const REF = 'refs/heads/main';
 const git = (cwd: string, ...args: string[]) => execFileSync('/usr/bin/git', args, { cwd, env: GIT_ENV, encoding: 'utf8' }).trim();
 
 let repo: string;
@@ -363,4 +364,142 @@ describe('readMain', () => {
     truncateSync(gitPath('config'), 1024 * 1024 + 1);
     expect(readMain(p)).toEqual({ seen: 'unreadable', signs: ['unreadable'] });
   });
+});
+
+// Where the disk heeds case, a loose Main beside main is not seen: git does not mix the two up there.
+describe('a second name of main', () => {
+  const head = (...p: string[]) => gitPath('refs', 'heads', ...p);
+  const MAIN = 'refs/heads/main';
+  const OTHER = 'refs/heads/Main';
+  /** packed-refs written by hand, with no header, and no loose main left. */
+  const packedOnly = (...lines: [string, string][]) => {
+    rmSync(head('main'), { force: true });
+    writeFileSync(gitPath('packed-refs'), lines.map(([sha, ref]) => `${sha} ${ref}\n`).join(''));
+  };
+  const sign = (seen: string, second: string[] = [OTHER]) => ({ seen, signs: ['second-main'], second });
+
+  it('sees a loose Main beside a packed main at another commit', () => {
+    packedOnly([b, MAIN]);
+    writeFileSync(head('Main'), `${a}\n`);
+    expect(readMain(pins())).toEqual(sign(b));
+  });
+  it('does not take Main alone for main', () => {
+    rmSync(head('main'));
+    writeFileSync(head('Main'), `${b}\n`);
+    expect(readMain(pins())).toEqual({ seen: 'unreadable', signs: ['second-main', 'unreadable'], second: [OTHER] });
+  });
+  it('sees a packed Main beside a loose main', () => {
+    writeFileSync(gitPath('packed-refs'), `${a} ${OTHER}\n`);
+    expect(readMain(pins())).toEqual(sign(b));
+  });
+  it('sees a packed Main beside a packed main', () => {
+    packedOnly([a, OTHER], [b, MAIN]);
+    expect(readMain(pins())).toEqual(sign(b));
+  });
+  it('lists MAIN and Main sorted, each once', () => {
+    packedOnly([a, OTHER], [a, 'refs/heads/MAIN'], [b, MAIN]);
+    writeFileSync(head('Main'), `${a}\n`);
+    expect(readMain(pins())).toEqual(sign(b, ['refs/heads/MAIN', OTHER]));
+  });
+  it('sees a folder Main beside a packed main', () => {
+    packedOnly([b, MAIN]);
+    mkdirSync(head('Main'));
+    writeFileSync(head('Main', 'x'), `${a}\n`);
+    expect(readMain(pins())).toEqual(sign(b));
+  });
+  it('a link named Main is unreadable, as before', () => {
+    packedOnly([b, MAIN]);
+    writeFileSync(join(repo, 'target'), `${a}\n`);
+    symlinkSync(join(repo, 'target'), head('Main'));
+    expect(readMain(pins())).toEqual({ seen: 'unreadable', signs: ['unreadable'] });
+  });
+  it('gives no sign for names that only begin like main', () => {
+    for (const n of ['mainline', 'main2', 'Mainz']) writeFileSync(head(n), `${a}\n`);
+    writeFileSync(gitPath('packed-refs'), `${a} refs/heads/main/x\n`);
+    const r = readMain(pins());
+    expect(r).toEqual({ seen: b, signs: [] });
+    expect('second' in r).toBe(false);
+  });
+  it('has no second key in an ordinary reading', () => {
+    const r = readMain(pins());
+    expect(r).toEqual({ seen: b, signs: [] });
+    expect('second' in r).toBe(false);
+  });
+  it('still reads main when refs/heads is a link to a folder', () => {
+    renameSync(head(), join(repo, 'heads-moved'));
+    symlinkSync(join(repo, 'heads-moved'), head());
+    expect(readMain(pins())).toEqual({ seen: b, signs: [] });
+  });
+  it('takes a missing refs/heads as holding no names', () => {
+    rmSync(head(), { recursive: true });
+    expect(readMain(pins())).toEqual({ seen: 'unreadable', signs: ['unreadable'] });
+    writeFileSync(gitPath('packed-refs'), `${b} ${MAIN}\n`);
+    expect(readMain(pins())).toEqual({ seen: b, signs: [] });
+  });
+  it('takes refs/heads under another spelling for a second name', () => {
+    renameSync(head(), gitPath('refs', 'Heads'));
+    expect(readMain(pins())).toEqual({ seen: 'unreadable', signs: ['second-main', 'unreadable'], second: ['refs/Heads/main'] });
+  });
+  it.each([
+    ['a symbolic ref', 'ref: refs/heads/x\n'],
+    ['junk', 'junk\n'],
+  ])('does not read a loose Main that holds %s', (_name, text) => {
+    packedOnly([b, MAIN]);
+    writeFileSync(head('Main'), text);
+    expect(readMain(pins())).toEqual(sign(b));
+  });
+  it('takes from the real path only a spelling of main', () => {
+    const at = (real: string, linked = false) => looseRef(() => real, linked);
+    expect(at('/r/.git/refs/heads/main')).toBe('main');
+    expect(at('/r/.git/refs/heads/Main')).toBe(OTHER);
+    expect(at('/r/.git/refs/Heads/main')).toBe('refs/Heads/main');
+    // the target of a linked refs/heads has its own names: only the last one says anything
+    expect(at('/elsewhere/main', true)).toBe('main');
+    expect(at('/elsewhere/Main', true)).toBe(OTHER);
+    for (const linked of [false, true]) expect(() => at('/r/.git/refs/heads/x\nforged log line', linked)).toThrow();
+    expect(() => at('/elsewhere/main')).toThrow();
+  });
+  it('takes a main that is gone before its path is asked as no loose name', () => {
+    const failing = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    expect(looseRef(failing('ENOENT'), false)).toBeNull();
+    expect(() => looseRef(failing('EACCES'), false)).toThrow('EACCES');
+  });
+  it('names three second names at most', () => {
+    const names = ['MAIN', 'MAin', 'MaIN', 'Main'].map((n) => `refs/heads/${n}`);
+    expect(secondNames(names.slice(0, 3))).toContain(': refs/heads/MAIN, refs/heads/MAin, refs/heads/MaIN; landings');
+    expect(secondNames(names)).toContain(': refs/heads/MAIN, refs/heads/MAin, refs/heads/MaIN and 1 more; landings');
+  });
+  // The installed guard may search these folders and not list them.
+  it('sees main and Main also when refs/heads may only be searched', () => {
+    const searchOnly = () => {
+      const p = pins();
+      chmodSync(head(), 0o100);
+      chmodSync(gitPath('refs'), 0o100);
+      try {
+        return readMain(p);
+      } finally {
+        chmodSync(gitPath('refs'), 0o755);
+        chmodSync(head(), 0o755);
+      }
+    };
+    expect(searchOnly()).toEqual({ seen: b, signs: [] });
+    packedOnly([b, MAIN]);
+    writeFileSync(head('Main'), `${a}\n`);
+    expect(searchOnly()).toEqual(sign(b));
+  });
+});
+
+it('a second name is main in plain letters only, so what is printed of one can hide nothing', () => {
+  const found = new Set<string>();
+  for (let i = 0; i < REF.length; i++) {
+    for (let c = 0; c <= 0x10ffff; c++) {
+      if (c >= 0xd800 && c <= 0xdfff) continue;
+      const letter = String.fromCodePoint(c);
+      if (isSecond(REF.slice(0, i) + letter + REF.slice(i + 1))) found.add(letter);
+    }
+  }
+  expect([...found].sort().join('')).toBe('ADEFHIMNRS');
+  expect(isSecond(`${REF}\u200b`)).toBe(false);
 });

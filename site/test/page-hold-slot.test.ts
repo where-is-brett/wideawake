@@ -286,7 +286,7 @@ describe.each(MODES)('the hold slot, $mode', (m) => {
     await advance(0);
     expect(strips()).toHaveLength(1);
     const strip = strips()[0]!;
-    expect(strip.textContent).toBe('Sending "Green" for "Which colour for the submit button?" in 60 sUndo');
+    expect(strip.textContent).toBe('Sending "Green" for "Which colour for the submit button?" in 60 sUndo1 more can still be undone');
     await go('#/run/v2-tap');
     expect(app().querySelector('.run-card')!.getAttribute('data-item')).toBe(ITEM);
     expect(strips()).toEqual([strip]);

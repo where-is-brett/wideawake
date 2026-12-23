@@ -5,8 +5,10 @@ import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitGuard, gitGuardAsync, type GitOptions } from './git.ts';
+import { chainOf } from './ledger.ts';
 import { commitOfMain } from './main-commit.ts';
 import type { Pins } from './pins.ts';
+import { headLine } from './watch.ts';
 
 export const GITHUB_API = 'https://api.github.com';
 const LOCAL_API = /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/;
@@ -99,7 +101,7 @@ export type CopyContext = {
   runAsync?: GitRunnerAsync;
 };
 
-export type CopyResult = { pushed: boolean; behind: number; error?: 'ledger-branch-diverged' | 'token' | 'push-failed' };
+export type CopyResult = { pushed: boolean; behind: number; error?: 'ledger-branch-diverged' | 'main-not-head' | 'token' | 'push-failed' };
 
 const AUTHOR = 'guard <guard@localhost>';
 const STATE = 'copy-state.json';
@@ -131,6 +133,11 @@ function writeConfirmed(work: string, n: number): void {
   }
 }
 
+/** How many of a ledger's `total` lines the remote has not been seen to take. */
+export function unconfirmed(work: string, total: number): number {
+  return Math.max(0, total - readConfirmed(work));
+}
+
 /** The byte offsets just after each newline of a ledger file. */
 function lineEnds(buf: Buffer): number[] {
   const ends: number[] = [];
@@ -146,14 +153,14 @@ function lineTime(buf: Buffer): number {
 }
 
 /**
- * Brings the local guard/ledger branch up to date: one commit per ledger line not yet on it, each holding
- * ledger.jsonl up to that line, byte for byte. Fixed author, committer and date, so the same ledger gives the same
- * commits. Returns the line count, or 'diverged' when the branch tip is not a byte prefix of the ledger file.
+ * Brings the local guard/ledger branch up to date with `file`, the ledger's bytes: one commit per ledger line not yet
+ * on it, each holding ledger.jsonl up to that line, byte for byte. Fixed author, committer and date, so the same ledger
+ * gives the same commits. Returns the line count, or 'diverged' when the branch tip is not a byte prefix of `file`.
+ * With `add` false nothing is written: a ledger that does not read never lands on the branch.
  */
-function updateLedgerBranch(c: CopyContext, ref: string): number | 'diverged' {
+function updateLedgerBranch(c: CopyContext, ref: string, file: Buffer, add: boolean): number | 'diverged' {
   const run = c.run ?? gitGuard;
   const g = (args: string[], input?: Buffer | string) => run(c.guardRepo, args, { work: c.work, input }).trim();
-  const file = readFileSync(c.ledgerPath);
   const ends = lineEnds(file);
   const total = ends.length;
   let tip = '';
@@ -165,6 +172,7 @@ function updateLedgerBranch(c: CopyContext, ref: string): number | 'diverged' {
     const complete = have === 0 ? onBranch.length === 0 : onBranch.length === ends[have - 1];
     if (have > total || !complete || !file.subarray(0, onBranch.length).equals(onBranch)) return 'diverged';
   }
+  if (!add) return total;
   const first = tip;
   for (let i = have; i < total; i++) {
     const start = i === 0 ? 0 : ends[i - 1]!;
@@ -180,19 +188,23 @@ function updateLedgerBranch(c: CopyContext, ref: string): number | 'diverged' {
 }
 
 /**
- * Commits any new ledger lines to guard/ledger, then pushes main and guard/ledger together, fast-forward only.
- * The token comes from `tokenFn` and goes to git only through the environment. A network failure never throws:
- * it returns pushed false, and `behind` is the number of ledger lines not yet confirmed on the remote.
+ * Commits any new ledger lines to guard/ledger, then pushes main and guard/ledger together, fast-forward only, and only
+ * when main is the commit the ledger ends at. The token comes from `tokenFn` and goes to git only through the
+ * environment. A network failure never throws: it returns pushed false, and `behind` is the number of ledger lines not
+ * yet confirmed on the remote.
  */
 export async function pushSigned(c: CopyContext, tokenFn: () => Promise<string>): Promise<CopyResult> {
   const runAsync = c.runAsync ?? gitGuardAsync;
   mkdirSync(c.work, { recursive: true });
   const confirmed = readConfirmed(c.work);
-  const total = updateLedgerBranch(c, c.target.ledgerRef);
-  if (total === 'diverged') return { pushed: false, behind: Math.max(0, lineEnds(readFileSync(c.ledgerPath)).length - confirmed), error: 'ledger-branch-diverged' };
+  // One read: the branch and the comparison below speak of the same lines.
+  const file = readFileSync(c.ledgerPath);
+  const chain = chainOf(file.toString('utf8'));
+  const total = updateLedgerBranch(c, c.target.ledgerRef, file, chain.ok);
+  if (total === 'diverged') return { pushed: false, behind: Math.max(0, lineEnds(file).length - confirmed), error: 'ledger-branch-diverged' };
   const behind = Math.max(0, total - confirmed);
-  // The guard main is read in the same synchronous step as the ledger snapshot above, and that very commit is pushed:
-  // the pair on the remote is one the guard held at one moment, whatever happens to main while the token is fetched.
+  // The guard main is read in the same synchronous step as the ledger snapshot above. main goes by the hash that was
+  // compared, the ledger branch by its name: a line added in between would go along with it, and the next push mends that.
   // The pins allow no other mainRef than refs/heads/main.
   let main: string;
   try {
@@ -203,6 +215,8 @@ export async function pushSigned(c: CopyContext, tokenFn: () => Promise<string>)
   } catch {
     return { pushed: false, behind, error: 'push-failed' };
   }
+  // Only what the ledger's last landing names goes out: main anywhere else was never signed for.
+  if (!chain.ok || chain.lines.length === 0 || headLine(chain.lines).new !== main) return { pushed: false, behind, error: 'main-not-head' };
   let token: string;
   try {
     token = await tokenFn();

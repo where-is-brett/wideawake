@@ -5,14 +5,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { main } from './cli.ts';
-import type { CopyResult } from './copy.ts';
+import { pushSigned, type CopyResult } from './copy.ts';
 import { createDaemon, GuardFatal, idle, loadWatch, runForever, runOnce, type DaemonContext, type DaemonOptions } from './daemon.ts';
+import { gitGuard } from './git.ts';
 import { appendLine, GENESIS_PREV, headOf, readChain, type LedgerLine } from './ledger.ts';
 import { loadPins } from './pins.ts';
 import { restore } from './restore.ts';
 import { GuardCwdLost, takeFile } from './safe-path.ts';
 import { fingerprint, signBytes, testKeyPair, verifyBytes } from './sign.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
+import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
 
 const startCwd = process.cwd();
 const running: { ac: AbortController; done: Promise<unknown> }[] = [];
@@ -31,7 +33,7 @@ const git = (cwd: string, ...args: string[]): string =>
   execFileSync('/usr/bin/git', args, {
     cwd,
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin', HOME: cwd, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT },
+    env: { PATH: '/usr/bin:/bin', HOME: cwd, ...DEV_TOOLS, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...IDENT },
   }).trim();
 
 type World = {
@@ -1077,5 +1079,779 @@ describe('the way back writes a returned line', () => {
     await pass(d, w, 1000, 'event');
     expect(readFileSync(target, 'utf8')).toBe('keep');
     expect(chain(w)).toHaveLength(1);
+  });
+});
+
+describe('main of the guard repository before a push', () => {
+  const MENDED = 'main of the guard repository was put back to the ledger head';
+  const PUT_BACK = (stood: string) => `${MENDED}; it stood at ${stood}`;
+  const MADE = `${MENDED}; there was none`;
+  const CANNOT = (cause = '') => `the guard repository could not be reconciled: refs/heads/main cannot be put back${cause}; alarm until the guard is started again`;
+  const NO_HEAD = 'the ledger head commit is not in the guard repository; alarm until the guard is started again, nothing is appended';
+
+  /** main of the guard repository with its form: name, the ref it points at if it is symbolic, commit. '' when gone. */
+  const mainRef = (w: World) => git(w.g, 'for-each-ref', '--format=%(refname) %(symref) %(objectname)', 'refs/heads/main');
+  const plain = (c: string) => `refs/heads/main  ${c}`;
+  const commitOf = (w: World, ref: string) => git(w.g, 'for-each-ref', '--format=%(objectname)', ref);
+  /** A commit of the guard repository that the ledger does not name. */
+  const beside = (w: World) => git(w.g, 'commit-tree', `${w.c0}^{tree}`, '-p', w.c0, '-m', 'beside');
+  /** A push that only notes what main looks like when it starts. */
+  const watched = (w: World) => {
+    const saw: string[] = [];
+    const push = async (): Promise<CopyResult> => {
+      // The call is noted even while the repository is away and there is no main to look at.
+      saw.push(existsSync(w.g) ? mainRef(w) : 'no repository');
+      return { pushed: true, behind: 0 };
+    };
+    return { saw, push };
+  };
+
+  test.each([
+    ['at the head', false],
+    ['elsewhere', true],
+  ])('main symbolic to a branch %s: plain again at the head, and that branch does not move', async (_name, elsewhere) => {
+    const w = world();
+    const other = elsewhere ? beside(w) : w.c0;
+    git(w.g, 'update-ref', 'refs/heads/other', other);
+    git(w.g, 'symbolic-ref', 'refs/heads/main', 'refs/heads/other');
+    const p = watched(w);
+    await pass(start(w, { push: p.push }), w);
+    expect(mainRef(w)).toBe(plain(w.c0));
+    expect(commitOf(w, 'refs/heads/other')).toBe(other);
+    expect(p.saw).toEqual([plain(w.c0)]);
+    expect(w.logs).toEqual([PUT_BACK(other)]);
+    expect(latest(w)[STATE]).toBe('ok');
+  });
+
+  test('main moved while the daemon runs is back at the head before the push, and the log says so once', async () => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    const off = beside(w);
+    git(w.g, 'update-ref', 'refs/heads/main', off);
+    await pass(d, w);
+    await pass(d, w);
+    expect(p.saw).toEqual([plain(w.c0), plain(w.c0), plain(w.c0)]);
+    expect(w.logs).toEqual([PUT_BACK(off)]);
+  });
+
+  test('main gone while the daemon runs is made again before the push', async () => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    git(w.g, 'update-ref', '-d', 'refs/heads/main');
+    await pass(d, w);
+    expect(p.saw).toEqual([plain(w.c0), plain(w.c0)]);
+    expect(w.logs).toEqual([MADE]);
+  });
+
+  // As in copy.test.ts, on any disk: where case counts, the two names are two branches and the rule refuses them too.
+  test('a branch Main beside a packed main: alarm, nothing is pushed, and one log line', async () => {
+    const w = world();
+    const other = beside(w);
+    git(w.g, 'pack-refs', '--all');
+    git(w.g, 'update-ref', 'refs/heads/Main', other);
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    /** packed-refs and every file under refs/heads, as their bytes. */
+    const branches = () => [
+      readFileSync(join(w.g, 'packed-refs'), 'latin1'),
+      ...readdirSync(join(w.g, 'refs', 'heads'), { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => [e.name, readFileSync(join(e.parentPath, e.name), 'latin1')]),
+    ];
+    const before = branches();
+    for (let i = 0; i < 3; i++) await pass(d, w);
+    expect(p.saw).toEqual([]);
+    expect(w.logs).toEqual([CANNOT('; it lists refs/heads/Main as well')]);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(branches()).toEqual(before);
+  });
+
+  const UNANSWERED_ALARM = /^the guard repository could not be reconciled: .*ENOENT.*; alarm until the guard is started again$/;
+
+  test('git gives no answer at start-up: an alarm that stays, and nothing is pushed', async () => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    renameSync(w.g, `${w.g}.away`);
+    await pass(d, w);
+    renameSync(`${w.g}.away`, w.g);
+    await pass(d, w);
+    await pass(d, w);
+    expect(p.saw).toEqual([]);
+    expect(w.logs).toEqual([expect.stringMatching(/^start-up: temporary refs could not be removed: /), expect.stringMatching(UNANSWERED_ALARM)]);
+    expect(latest(w)[STATE]).toBe('alarm');
+  });
+
+  // The same call of reconcile as after an io refusal; a request that fails is the way a test can reach it.
+  test('git gives no answer after a request failed: an alarm that stays, and nothing more is pushed', async () => {
+    const w = world();
+    const p = watched(w);
+    let fail = true;
+    const d = start(w, {
+      push: p.push,
+      takeFile: (...a) => {
+        if (fail && a[2] === 'r1.bundle') {
+          fail = false;
+          renameSync(w.g, `${w.g}.away`);
+          throw new Error('boom');
+        }
+        return takeFile(...a);
+      },
+    });
+    await pass(d, w);
+    ask(w, w.c0, 'r1');
+    await pass(d, w);
+    renameSync(`${w.g}.away`, w.g);
+    await pass(d, w);
+    expect(p.saw).toEqual([plain(w.c0)]);
+    expect(w.logs).toEqual(['a request could not be handled: boom', expect.stringMatching(UNANSWERED_ALARM)]);
+    expect(latest(w)[STATE]).toBe('alarm');
+  });
+
+  test.each([
+    ['at start-up', false],
+    ['while the daemon runs', true],
+  ])('a head commit the guard repository does not have, %s: alarm, no push, one log line', async (_name, running) => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    if (running) await pass(d, w);
+    const before = [...p.saw];
+    const c1 = branchCommit(w, w.c0, 'r1');
+    appendLine(w.ledger, w.keys.privateKey, { seq: 1, prev: headOf(chain(w)), project: 'acme-shop', kind: 'landing', old: w.c0, new: c1, ids: [], time: 2000 });
+    git(w.s, 'update-ref', 'refs/heads/main', c1);
+    for (let i = 0; i < 3; i++) await pass(d, w);
+    expect(p.saw).toEqual(before);
+    expect(w.logs).toEqual([NO_HEAD]);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(mainRef(w)).toBe(plain(w.c0));
+  });
+
+  // The count of lines the remote lacks does not change in either row: a change would write the status again by itself.
+  test('the head commit found missing by the look before a push: the status of that same pass says alarm', async () => {
+    const w = world();
+    const d = start(w, { push: async () => ({ pushed: false, behind: 2 }) });
+    await pass(d, w);
+    const c1 = branchCommit(w, w.c0, 'r1');
+    appendLine(w.ledger, w.keys.privateKey, { seq: 1, prev: headOf(chain(w)), project: 'acme-shop', kind: 'landing', old: w.c0, new: c1, ids: [], time: 2000 });
+    git(w.s, 'update-ref', 'refs/heads/main', c1);
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(latest(w)[EXC]).toBe(1);
+  });
+
+  test('a branch Main made while the daemon runs: the status of that same pass says alarm', async () => {
+    const w = world();
+    const d = start(w);
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('ok');
+    git(w.g, 'pack-refs', '--all');
+    git(w.g, 'update-ref', 'refs/heads/Main', beside(w));
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(latest(w)[EXC]).toBe(1);
+  });
+
+  test('git gives no answer before a push: no push and no alarm, one line, a second after ten minutes, and again after an answer', async () => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    // With its folder gone git cannot be started at all: there is no exit status, so there is no verdict.
+    const away = `${w.g}.away`;
+    const silence = () => renameSync(w.g, away);
+    const answer = () => renameSync(away, w.g);
+    /** A pass whose clock reads `at`. */
+    const passAt = (at: number) => pass(d, w, at - w.clock.t);
+    const FIRST = /^main of the guard repository could not be read before the push: .*ENOENT.*; nothing is pushed$/;
+    const since = (at: number) => `main of the guard repository could not be read since ${new Date(at).toISOString()}; nothing was pushed in that time`;
+
+    silence();
+    const first = w.clock.t + 1000;
+    await passAt(first);
+    await passAt(first + 1000);
+    expect(p.saw).toHaveLength(1);
+    expect(w.logs).toEqual([expect.stringMatching(FIRST)]);
+    await passAt(first + 599_999);
+    expect(w.logs).toHaveLength(1);
+    await passAt(first + 600_000);
+    expect(w.logs).toEqual([expect.stringMatching(FIRST), since(first)]);
+    await passAt(first + 660_000);
+    await passAt(first + 1_800_000);
+    expect(w.logs).toHaveLength(2);
+    expect(p.saw).toHaveLength(1);
+    expect(latest(w)[STATE]).toBe('ok');
+    expect(latest(w)[EXC]).toBe(0);
+
+    answer();
+    await passAt(first + 1_801_000);
+    expect(p.saw).toEqual([plain(w.c0), plain(w.c0)]);
+    expect(w.logs).toHaveLength(2);
+
+    silence();
+    const second = first + 1_802_000;
+    await passAt(second);
+    expect(w.logs).toHaveLength(3);
+    expect(w.logs[2]).toMatch(FIRST);
+    await passAt(second + 599_999);
+    expect(w.logs).toHaveLength(3);
+    await passAt(second + 600_000);
+    expect(w.logs.slice(3)).toEqual([since(second)]);
+    expect(p.saw).toHaveLength(2);
+    expect(latest(w)[STATE]).toBe('ok');
+  });
+
+  test('after a landing the push starts with main at the new head', async () => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    const c1 = ask(w, w.c0, 'r1');
+    await pass(d, w, 1000, 'event');
+    expect(p.saw).toEqual([plain(w.c0), plain(c1)]);
+    expect(w.logs).toEqual([]);
+  });
+
+  test('the push that follows one in flight puts main at the head first too', async () => {
+    const w = world();
+    const saw: string[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const push = async (): Promise<CopyResult> => {
+      saw.push(mainRef(w));
+      await gate;
+      return { pushed: true, behind: 0 };
+    };
+    const d = start(w, { push });
+    w.clock.t += 1000;
+    await runOnce(d);
+    const c1 = ask(w, w.c0, 'r1');
+    w.clock.t += 1000;
+    await runOnce(d, 'event');
+    git(w.g, 'update-ref', 'refs/heads/main', w.c0);
+    release();
+    await idle(d);
+    expect(saw).toEqual([plain(w.c0), plain(c1)]);
+    expect(w.logs).toEqual([PUT_BACK(w.c0)]);
+  });
+
+  /** The daemon's git, run for real unless `instead` answers or throws for it. `lists` counts the looks at main. */
+  const seam = (instead: (args: string[]) => string | undefined = () => undefined) => {
+    const calls = { lists: 0 };
+    const run: typeof gitGuard = (repo, args, o) => {
+      if (args[0] === 'for-each-ref') calls.lists++;
+      return instead(args) ?? gitGuard(repo, args, o);
+    };
+    return { calls, run };
+  };
+  const timeout = () => Object.assign(new Error('spawnSync /usr/bin/git ETIMEDOUT'), { code: 'ETIMEDOUT', status: null, signal: 'SIGTERM' });
+  const failed = () => Object.assign(new Error('Command failed: /usr/bin/git'), { status: 128, stderr: 'fatal: made up\nmore\n' });
+  const silent = (why: string) => `main of the guard repository could not be read before the push: ${why}; nothing is pushed`;
+  const MISSING = `${'f'.repeat(40)}\n`;
+
+  test('nothing changed since main was found right: git is not asked again', async () => {
+    const w = world();
+    const p = watched(w);
+    const g = seam();
+    const d = start(w, { push: p.push, git: g.run });
+    await pass(d, w);
+    await pass(d, w);
+    expect(p.saw).toHaveLength(2);
+    expect(g.calls.lists).toBe(1);
+  });
+
+  test.each(['main-not-head', 'push-failed'] as const)('after a push that answers %s git is asked again', async (error) => {
+    const w = world();
+    const g = seam();
+    const d = start(w, { git: g.run, push: async () => ({ pushed: false, behind: 0, error }) });
+    await pass(d, w);
+    await pass(d, w);
+    expect(g.calls.lists).toBe(2);
+  });
+
+  test.each([
+    ['main moved', (w: World) => void git(w.g, 'update-ref', 'refs/heads/main', beside(w))],
+    ['a loose Main made beside a packed main', (w: World) => writeFileSync(join(w.g, 'refs', 'heads', 'Main'), `${w.c0}\n`)],
+    ['packed-refs rewritten', (w: World) => void git(w.g, 'pack-refs', '--all')],
+  ])('%s: git is asked again', async (name, change) => {
+    const w = world();
+    if (name.startsWith('a loose')) git(w.g, 'pack-refs', '--all');
+    const g = seam();
+    const d = start(w, { push: watched(w).push, git: g.run });
+    await pass(d, w);
+    const before = g.calls.lists;
+    change(w);
+    await pass(d, w);
+    expect(g.calls.lists).toBeGreaterThan(before);
+  });
+
+  test('a landing with git silent: the status says one line is not on the remote', async () => {
+    const w = world();
+    let quiet = false;
+    const g = seam(() => {
+      if (quiet) throw timeout();
+      return undefined;
+    });
+    const d = start(w, { git: g.run });
+    await pass(d, w);
+    expect(latest(w)[BEHIND]).toBe(0);
+    quiet = true;
+    const c1 = ask(w, w.c0, 'r1');
+    await pass(d, w, 1000, 'event');
+    expect(latest(w)[BEHIND]).toBe(1);
+    expect(latest(w)[STATE]).toBe('behind');
+    expect(latest(w)[EXC]).toBe(0);
+    expect(JSON.parse(readFileSync(join(w.work, 'watch.json'), 'utf8')).githubBehind).toBe(1);
+    expect(w.logs).toEqual([silent('ETIMEDOUT')]);
+    quiet = false;
+    await pass(d, w);
+    expect(latest(w)[BEHIND]).toBe(0);
+    expect(git(w.gh, 'rev-parse', 'refs/heads/main')).toBe(c1);
+  });
+
+  test('main at an object that is not there is put back and pushed', async () => {
+    const w = world();
+    writeFileSync(join(w.g, 'refs', 'heads', 'main'), MISSING);
+    const p = watched(w);
+    await pass(start(w, { push: p.push }), w);
+    expect(p.saw).toEqual([plain(w.c0)]);
+    expect(w.logs).toEqual([PUT_BACK(MISSING.trim())]);
+    expect(latest(w)[STATE]).toBe('ok');
+  });
+
+  test('a loose Main at an object that is not there, beside a packed main: alarm, and nothing is written', async () => {
+    const w = world();
+    git(w.g, 'pack-refs', '--all');
+    const loose = join(w.g, 'refs', 'heads', 'Main');
+    writeFileSync(loose, MISSING);
+    const packed = readFileSync(join(w.g, 'packed-refs'), 'utf8');
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    await pass(d, w);
+    expect(p.saw).toEqual([]);
+    expect(w.logs).toEqual([CANNOT()]);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(readFileSync(loose, 'utf8')).toBe(MISSING);
+    expect(readFileSync(join(w.g, 'packed-refs'), 'utf8')).toBe(packed);
+  });
+
+  test('every look at main failing before a push is no answer, not an alarm', async () => {
+    const w = world();
+    let broken = false;
+    const g = seam((args) => {
+      if (broken && args[0] === 'for-each-ref') throw failed();
+      return undefined;
+    });
+    const p = watched(w);
+    const d = start(w, { push: p.push, git: g.run });
+    await pass(d, w);
+    broken = true;
+    git(w.g, 'update-ref', 'refs/heads/main', beside(w));
+    await pass(d, w);
+    expect(p.saw).toHaveLength(1);
+    expect(w.logs).toEqual([silent('exit 128: fatal: made up')]);
+    expect(latest(w)[STATE]).toBe('ok');
+    broken = false;
+    await pass(d, w);
+    expect(p.saw).toEqual([plain(w.c0), plain(w.c0)]);
+  });
+
+  test('every look at main failing at start-up is an alarm', async () => {
+    const w = world();
+    const g = seam((args) => {
+      if (args[0] === 'for-each-ref') throw failed();
+      return undefined;
+    });
+    const p = watched(w);
+    await pass(start(w, { push: p.push, git: g.run }), w);
+    expect(p.saw).toEqual([]);
+    expect(w.logs).toEqual(['the guard repository could not be reconciled: exit 128: fatal: made up; alarm until the guard is started again']);
+    expect(latest(w)[STATE]).toBe('alarm');
+  });
+
+  test('main moved and its lock left there: alarm, one line, nothing pushed', async () => {
+    const w = world();
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    git(w.g, 'update-ref', 'refs/heads/main', beside(w));
+    writeFileSync(join(w.g, 'refs', 'heads', 'main.lock'), '');
+    await pass(d, w);
+    await pass(d, w);
+    expect(p.saw).toHaveLength(1);
+    expect(w.logs).toEqual([expect.stringMatching(/^the guard repository could not be reconciled: exit \d+.*; alarm until the guard is started again$/)]);
+    expect(latest(w)[STATE]).toBe('alarm');
+  });
+
+  test.each([
+    ['at the look for the head commit', 'cat-file', false],
+    ['at the look after the write', 'update-ref', true],
+  ])('a timeout %s is no verdict', async (_name, at, mended) => {
+    const w = world();
+    let armed = false;
+    let written = false;
+    const g = seam((args) => {
+      if (!armed) return undefined;
+      if (at === 'cat-file' && args[0] === 'cat-file') throw timeout();
+      if (at === 'update-ref' && args[0] === 'update-ref') written = true;
+      else if (written && args[0] === 'for-each-ref') throw timeout();
+      return undefined;
+    });
+    const p = watched(w);
+    const d = start(w, { push: p.push, git: g.run });
+    await pass(d, w);
+    armed = true;
+    const off = beside(w);
+    git(w.g, 'update-ref', 'refs/heads/main', off);
+    await pass(d, w);
+    expect(p.saw).toHaveLength(1);
+    expect(w.logs).toEqual([...(mended ? [PUT_BACK(off)] : []), silent('ETIMEDOUT')]);
+    expect(latest(w)[STATE]).toBe('ok');
+    armed = false;
+    await pass(d, w);
+    expect(p.saw).toEqual([plain(w.c0), plain(w.c0)]);
+  });
+
+  test('a look-up that disagrees is main not at the head', async () => {
+    const w = world();
+    let first = true;
+    const g = seam((args) => {
+      if (!first || args[0] !== 'show-ref') return undefined;
+      first = false;
+      return `${'0'.repeat(40)} refs/heads/main\n`;
+    });
+    const p = watched(w);
+    await pass(start(w, { push: p.push, git: g.run }), w);
+    expect(p.saw).toEqual([plain(w.c0)]);
+    expect(w.logs).toEqual([PUT_BACK(w.c0)]);
+    expect(latest(w)[STATE]).toBe('ok');
+  });
+
+  test('a write that ends well and leaves main elsewhere: alarm', async () => {
+    const w = world();
+    const g = seam((args) => (args[0] === 'update-ref' ? '' : undefined));
+    const p = watched(w);
+    const d = start(w, { push: p.push, git: g.run });
+    await pass(d, w);
+    const off = beside(w);
+    git(w.g, 'update-ref', 'refs/heads/main', off);
+    await pass(d, w);
+    await pass(d, w);
+    expect(p.saw).toHaveLength(1);
+    expect(w.logs).toEqual([PUT_BACK(off), CANNOT()]);
+    expect(latest(w)[STATE]).toBe('alarm');
+  });
+
+  test('a clock that goes back during a silence: the ten minutes count from the new time', async () => {
+    const w = world();
+    let quiet = false;
+    const g = seam(() => {
+      if (quiet) throw timeout();
+      return undefined;
+    });
+    const d = start(w, { push: watched(w).push, git: g.run });
+    await pass(d, w);
+    quiet = true;
+    git(w.g, 'update-ref', 'refs/heads/main', beside(w));
+    const passAt = (at: number) => pass(d, w, at - w.clock.t);
+    await passAt(1_000_000);
+    await passAt(100_000);
+    await passAt(699_999);
+    expect(w.logs).toEqual([silent('ETIMEDOUT')]);
+    await passAt(700_000);
+    expect(w.logs.slice(1)).toEqual([`main of the guard repository could not be read since ${new Date(100_000).toISOString()}; nothing was pushed in that time`]);
+  });
+
+  test('events that keep coming do not keep the tick away', async () => {
+    const w = world();
+    const fw = fakeWatch();
+    let calls = 0;
+    const d = start(w, {
+      tickMs: 1000,
+      watch: fw.watch,
+      push: async () => {
+        calls++;
+        return { pushed: true, behind: 0 };
+      },
+    });
+    const ac = new AbortController();
+    const done = runForever(d, ac.signal);
+    running.push({ ac, done });
+    const events = setInterval(() => {
+      for (const l of fw.listeners) l();
+    }, 50);
+    try {
+      for (let i = 0; i < 750 && calls < 3; i++) await sleep(20);
+    } finally {
+      clearInterval(events);
+    }
+    expect(calls).toBeGreaterThanOrEqual(3);
+  }, 30_000);
+
+  test('a push that throws drops the mark: git is asked again, and its silence is told', async () => {
+    const w = world();
+    let quiet = false;
+    let calls = 0;
+    const g = seam(() => {
+      if (quiet) throw timeout();
+      return undefined;
+    });
+    const d = start(w, {
+      git: g.run,
+      push: async () => {
+        calls++;
+        if (quiet) throw timeout();
+        return { pushed: true, behind: 0 };
+      },
+    });
+    await pass(d, w);
+    quiet = true;
+    calls = 0;
+    await pass(d, w);
+    await pass(d, w);
+    // the second of the three ticks is the first that asks git
+    const since = w.clock.t;
+    await pass(d, w);
+    expect(calls).toBe(1);
+    expect(w.logs).toEqual(['the copy to the remote failed: ETIMEDOUT', silent('ETIMEDOUT')]);
+    await pass(d, w, since + 600_000 - w.clock.t);
+    expect(w.logs.slice(2)).toEqual([`main of the guard repository could not be read since ${new Date(since).toISOString()}; nothing was pushed in that time`]);
+    expect(calls).toBe(1);
+  });
+
+  test('a landing, then a push that throws: the status says one line is not on the remote', async () => {
+    const w = world();
+    let boom = false;
+    const d = start(w, {
+      push: async (c, token) => {
+        if (boom) throw new Error('boom');
+        return pushSigned(c, token);
+      },
+    });
+    await pass(d, w);
+    expect(latest(w)[BEHIND]).toBe(0);
+    boom = true;
+    ask(w, w.c0, 'r1');
+    await pass(d, w, 1000, 'event');
+    expect(latest(w)[BEHIND]).toBe(1);
+    expect(w.logs).toEqual(['the copy to the remote failed: boom']);
+  });
+
+  test('a tick pass longer than the tick is not followed by the next at once', async () => {
+    const w = world();
+    const fw = fakeWatch();
+    const starts: number[] = [];
+    const ends: number[] = [];
+    const d = start(w, {
+      tickMs: 1000,
+      watch: fw.watch,
+      // The part of push before its first await runs inside the pass, which this holds up for longer than a tick.
+      push: async () => {
+        starts.push(performance.now());
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+        ends.push(performance.now());
+        return { pushed: true, behind: 0 };
+      },
+    });
+    const ac = new AbortController();
+    const done = runForever(d, ac.signal);
+    running.push({ ac, done });
+    for (let i = 0; i < 750 && starts.length < 3; i++) await sleep(20);
+    ac.abort();
+    await done;
+    expect(starts.length).toBeGreaterThanOrEqual(3);
+    // after the first pass, and after a pass of the loop
+    expect(starts[1]! - ends[0]!).toBeGreaterThan(900);
+    expect(starts[2]! - ends[1]!).toBeGreaterThan(900);
+  }, 30_000);
+
+  // The mark's third part, refs/heads, has no row of its own: on this disk every change to what stands under it that
+  // main can feel also changes what the look at refs/heads/main gives.
+  test('only the commit of main inside packed-refs changes: git is asked again, and main is put back', async () => {
+    const w = world();
+    git(w.g, 'pack-refs', '--all');
+    const p = watched(w);
+    const d = start(w, { push: p.push });
+    await pass(d, w);
+    const packed = join(w.g, 'packed-refs');
+    const off = beside(w);
+    writeFileSync(packed, readFileSync(packed, 'utf8').replace(w.c0, off));
+    await pass(d, w);
+    expect(p.saw).toEqual([plain(w.c0), plain(w.c0)]);
+    expect(w.logs).toEqual([PUT_BACK(off)]);
+  });
+
+  test('after a mend the next push looks again, and the one after that does not', async () => {
+    const w = world();
+    const g = seam();
+    const d = start(w, { push: watched(w).push, git: g.run });
+    await pass(d, w);
+    git(w.g, 'update-ref', 'refs/heads/main', beside(w));
+    await pass(d, w);
+    const mended = g.calls.lists;
+    await pass(d, w);
+    expect(g.calls.lists).toBe(mended + 1);
+    await pass(d, w);
+    expect(g.calls.lists).toBe(mended + 1);
+  });
+});
+
+describe('a second name of main', () => {
+  const line = (names: string) =>
+    `a second name of main in the project's repository: ${names}; landings are refused until it is gone. Run restore: it keeps the commit on a stray branch and moves the name aside. Do not delete it with git branch -D: on this disk that can delete main as well`;
+  const second = (w: World) => join(w.s, '.git', 'refs', 'heads', 'Main');
+  // main is packed first, so that the file Main is its own branch also on a disk that ignores case. It stands at the
+  // head, so that only the sign can raise the alarm.
+  const addSecond = (w: World) => {
+    git(w.s, 'pack-refs', '--all');
+    writeFileSync(second(w), `${w.c0}\n`);
+  };
+
+  test('alarm, a refused landing, one log line over three passes, and ok once the name is gone', async () => {
+    const w = world();
+    const d = start(w);
+    await pass(d, w);
+    const c1 = ask(w, w.c0, 'r1');
+    addSecond(w);
+    for (let i = 0; i < 3; i++) await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(latest(w)[SIGNS]).toEqual(['second-main']);
+    expect(latest(w)[SEEN]).toBe(w.c0);
+    expect(refusal(w, c1)).toEqual(['guard-refused', 'acme-shop', w.c0, c1, 'alarm']);
+    expect(chain(w)).toHaveLength(1);
+    expect(w.logs).toEqual([line('refs/heads/Main')]);
+
+    rmSync(second(w));
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('ok');
+    expect(latest(w)[SIGNS]).toEqual([]);
+
+    addSecond(w);
+    await pass(d, w, 60_000);
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(w.logs).toEqual([line('refs/heads/Main'), line('refs/heads/Main')]);
+  });
+
+  /** packed-refs written by hand: main at the head, and these names beside it. */
+  const packed = (w: World, ...names: string[]) => writeFileSync(join(w.s, '.git', 'packed-refs'), [...names, 'main'].map((n) => `${w.c0} refs/heads/${n}\n`).join(''));
+
+  test('the line comes again when the names change, several names joined', async () => {
+    const w = world();
+    const d = start(w);
+    addSecond(w);
+    await pass(d, w);
+    packed(w, 'MAIN');
+    await pass(d, w, 60_000);
+    await pass(d, w);
+    expect(w.logs).toEqual([line('refs/heads/Main'), line('refs/heads/MAIN, refs/heads/Main')]);
+  });
+
+  test('a name that goes and comes back three times within a minute gives one line', async () => {
+    const w = world();
+    const d = start(w);
+    for (let i = 0; i < 3; i++) {
+      addSecond(w);
+      await pass(d, w);
+      rmSync(second(w));
+      await pass(d, w);
+    }
+    expect(w.logs).toEqual([line('refs/heads/Main')]);
+  });
+
+  test('a clock set back does not hold a changed line', async () => {
+    const w = world();
+    const d = start(w);
+    addSecond(w);
+    await pass(d, w);
+    packed(w, 'MAIN');
+    await pass(d, w, -5000);
+    expect(w.logs).toEqual([line('refs/heads/Main'), line('refs/heads/MAIN, refs/heads/Main')]);
+  });
+
+  test('names that keep changing are said at most once a minute, also after the name was gone', async () => {
+    const w = world();
+    const d = start(w);
+    addSecond(w);
+    await pass(d, w);
+    const first = w.clock.t;
+    /** A pass whose clock reads `at` after the first line. */
+    const passAt = (at: number) => pass(d, w, first + at - w.clock.t);
+    packed(w, 'MAIN');
+    await passAt(1000);
+    packed(w, 'MAin');
+    await passAt(59_999);
+    expect(w.logs).toEqual([line('refs/heads/Main')]);
+    await passAt(60_000);
+    expect(w.logs).toEqual([line('refs/heads/Main'), line('refs/heads/MAin, refs/heads/Main')]);
+    packed(w, 'MAIN');
+    await passAt(61_000);
+    expect(w.logs).toHaveLength(2);
+
+    rmSync(second(w));
+    packed(w);
+    await passAt(62_000);
+    addSecond(w);
+    await passAt(63_000);
+    expect(w.logs).toHaveLength(2);
+    await passAt(120_000);
+    expect(w.logs.slice(2)).toEqual([line('refs/heads/Main')]);
+  });
+
+  test('a Main with a hand commit, then restore: the next pass is ok, with one returned line from the head', async () => {
+    const w = world();
+    const d = start(w);
+    await pass(d, w);
+    git(w.s, 'pack-refs', '--all');
+    git(w.s, 'checkout', '-q', '-b', 'Main');
+    hand(w);
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(latest(w)[SIGNS]).toEqual(['second-main']);
+    expect(restore(loadPins(w.pinsDir, { strict: false }))).toMatchObject({ ok: true });
+    await pass(d, w, 1000, 'event');
+    expect(latest(w)[STATE]).toBe('ok');
+    expect(latest(w)[SIGNS]).toEqual([]);
+    // The guard read main at the head all along, so the notice is from the head to the head; the hand commit on the
+    // second name is in no ledger line.
+    expect(chain(w).slice(1).map((l) => [l.kind, l.old, l.new])).toEqual([['returned', w.c0, w.c0]]);
+    expect(readdirSync(w.inbox).filter((n) => n.endsWith('.notice'))).toEqual([]);
+    expect(w.logs).toEqual([line('refs/heads/Main')]);
+  });
+
+  // With no main there the guard never reads the hand commit, so a notice that named it would be thrown away.
+  test('main renamed to Main with a hand commit, then restore: the next pass is ok, with one returned line from the head', async () => {
+    const w = world();
+    const d = start(w);
+    await pass(d, w);
+    git(w.s, 'branch', '-M', 'main', 'Main');
+    hand(w);
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(latest(w)[SEEN]).toBe('unreadable');
+    expect(restore(loadPins(w.pinsDir, { strict: false }))).toMatchObject({ ok: true });
+    await pass(d, w, 1000, 'event');
+    expect(latest(w)[STATE]).toBe('ok');
+    expect(chain(w).slice(1).map((l) => [l.kind, l.old, l.new])).toEqual([['returned', w.c0, w.c0]]);
+    expect(readdirSync(w.inbox).filter((n) => n.endsWith('.notice'))).toEqual([]);
+    expect(w.logs.filter((l) => l.includes('notice'))).toEqual([]);
+  });
+
+  test('a second name beside a main off the head: alarm with the sign, and main as it stands', async () => {
+    const w = world();
+    const d = start(w);
+    await pass(d, w);
+    const other = branchCommit(w, w.c0, 'r1');
+    git(w.s, 'update-ref', 'refs/heads/main', other);
+    addSecond(w);
+    await pass(d, w);
+    expect(latest(w)[STATE]).toBe('alarm');
+    expect(latest(w)[SIGNS]).toEqual(['second-main']);
+    expect(latest(w)[SEEN]).toBe(other);
   });
 });

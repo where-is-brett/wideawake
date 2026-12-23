@@ -1,5 +1,5 @@
-# Makes the release page of a version: the git bundle to install from, its SHA-256 and the change log's section.
-# Only a pushed tag v* starts it, and a rule on GitHub lets only the owner create tags.
+# Makes the release page of a version: the git bundle to install from and the dashboard's package, with their SHA-256.
+# Only a pushed tag v* starts it, and a rule on GitHub keeps every tag closed until the owner opens one.
 # The token that can write is in the job page alone, which checks nothing out and runs no code from this repository.
 name: release
 
@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      id: ${{ steps.hand.outputs.artifact-id }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,24 +31,84 @@ jobs:
       - name: Make the bundle and the notes
         run: scripts/release-files "$GITHUB_REF_NAME" out
       - name: Hand them to the next job
+        id: hand
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: out
           if-no-files-found: error
           retention-days: 1
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      id: ${{ steps.hand.outputs.artifact-id }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      - name: Make the package
+        run: scripts/release-package "$GITHUB_REF_NAME" out
+      - name: Hand them to the next job
+        id: hand
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: out
+          if-no-files-found: error
+          retention-days: 1
   page:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: files
+    needs: [files, package]
     permissions:
       contents: write
     steps:
+      - name: Check the numbers of the two artifacts
+        env:
+          FILES_ID: ${{ needs.files.outputs.id }}
+          PACKAGE_ID: ${{ needs.package.outputs.id }}
+        run: |
+          [[ $FILES_ID =~ ^[0-9]+$ ]] || { echo 'the job files gave no artifact number' >&2; exit 1; }
+          [[ $PACKAGE_ID =~ ^[0-9]+$ ]] || { echo 'the job package gave no artifact number' >&2; exit 1; }
       - name: Fetch the bundle and the notes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          artifact-ids: ${{ needs.files.outputs.id }}
+          path: release
+      - name: Fetch the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.id }}
+          path: package
       - name: Make the release page
-        run: gh release create "$GITHUB_REF_NAME" "wideawake-${GITHUB_REF_NAME#v}.bundle" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Wideawake ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          bundle=wideawake-$version.bundle
+          file=wideawake-$version.tgz
+          test -s release/notes.md
+          test -s "release/$bundle"
+          test "$(ls -A package)" = "$file"
+          test -f "package/$file"
+          test ! -L "package/$file"
+          test -s "package/$file"
+          sum=$(sha256sum "package/$file")
+          cat release/notes.md > page.md
+          echo >> page.md
+          echo "**The dashboard's package:** \`$file\`, for a dashboard in a project of your own. [The guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/guide/dashboard.md) says how." >> page.md
+          echo >> page.md
+          echo "SHA-256 of \`$file\`, which shows that you have the file made here, not that its contents are safe: \`${sum%% *}\`" >> page.md
+          gh release create "$GITHUB_REF_NAME" "release/$bundle" "package/$file" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Wideawake $version" --notes-file page.md
         env:
           GH_TOKEN: ${{ github.token }}

@@ -51,17 +51,15 @@ function check(kind: string, content: Buffer | string, edits: Edit[] = []): stri
 type Plant = 'a FIFO' | 'a link' | 'a folder';
 const PLANTS: Plant[] = ['a FIFO', 'a link', 'a folder'];
 
-// A plutil stand-in that puts the plant at .send on its first call that names .send (after check_open has read the file and put_file has written it).
+// A plutil stand-in that puts the plant at .send at its first start while .send is there as a plain file (after put_file has written it, during the check).
 const standIn = (root: string, plant: Plant): string => {
   const make = plant === 'a FIFO' ? 'mkfifo .send' : plant === 'a link' ? `ln -s '${join(root, 'victim')}' .send` : 'mkdir .send';
   return `#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = .send ] && [ ! -e '${join(root, 'planted')}' ]; then
-    : > '${join(root, 'planted')}'
-    rm -rf .send
-    ${make}
-  fi
-done
+if [ -f .send ] && [ ! -L .send ] && [ ! -e '${join(root, 'planted')}' ]; then
+  : > '${join(root, 'planted')}'
+  rm -rf .send
+  ${make}
+fi
 exec /usr/bin/plutil "$@"
 `;
 };

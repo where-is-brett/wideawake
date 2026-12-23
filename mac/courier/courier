@@ -15,6 +15,7 @@ zmodload zsh/datetime zsh/files zsh/stat zsh/system zsh/zselect
 #
 # The public functions set no output but REFUSAL (and REPLY): they return 0 when the file is
 # fine, and 1 with REFUSAL = "refused <keypath> <email|phone|shape|size|link|too-long|too-large|late>" when it is not.
+# A display is also refused as plutil-layout when plutil no longer writes the layout the courier reads.
 
 # ---- settings ---------------------------------------------------------------------------
 
@@ -217,7 +218,8 @@ read_list() {
 
 REFUSAL=
 JF=
-# JB holds the bytes of a body read once into memory: every read of it is a read of these bytes, and the delivery writes these same bytes. JF is - while they are held.
+# JB holds the bytes of a body read once into memory: every read of it is a read of these bytes, and the delivery writes these same bytes. JF is - while they are held. For a
+# body that leaves the Mac they are what plutil writes for the file's bytes (rewrite).
 JB=
 
 # refuse <keypath> <rule>: the key path is dotted with numbers for array places (items.0.fields.2.text)
@@ -317,7 +319,7 @@ json_expect() {
 }
 
 # expected_type <kp>: REPLY is string, dictionary, array or empty, from the key path alone (numbers count as N).
-# Empty for a number or anything else: the walk then asks for the type.
+# Empty for a number or any other place.
 expected_type() {
   local -a seg
   local s
@@ -396,14 +398,56 @@ build_map() {
 }
 build_map
 
-# screen_into <text>: REPLY is email, phone or empty. The text is the decoded string.
-screen_into() {
+# fold_into <text>: REPLY is the text read through the table.
+fold_into() {
   local t=$1 i
   if [[ $t == *[^[:ascii:]]* ]]; then
     for ((i = 1; i <= ${#MAP_FROM}; i++)); do t=${t//"${MAP_FROM[i]}"/"${MAP_TO[i]}"}; done
   fi
+  REPLY=$t
+}
+
+# unhash_into <text>: REPLY is the text with each whole sha256 hash written as the word hash, or `late`, status 1, past the
+# clock. A hash is `sha256:` and 64 of 0-9a-f with no letter or digit after it, nor a combining mark (printable, no width).
+# The characters are judged as the system's locale knows them.
+unhash_into() {
+  setopt local_options multibyte extendedglob
+  local -a parts
+  local out p next
+  local -i i n
+  parts=("${(@s.sha256:.)1}")
+  n=${#parts}
+  out=${parts[1]}
+  for ((i = 2; i <= n; i++)); do
+    if (( DEADLINE > 0 && EPOCHREALTIME > DEADLINE )); then REPLY=late; return 1; fi
+    p=${parts[i]}
+    next=${p[65]}
+    # at the end of a part that is not the last, what follows is the s of the next name
+    if [[ ${p[1,64]} == [0-9a-f](#c64) ]] && { (( ${#p} > 64 )) || (( i == n )) } &&
+      [[ $next != [[:alnum:]] ]] && ! { [[ $next == [[:print:]] ]] && (( ${(m)#next} == 0 )) }; then
+      out+=hash${p[65,-1]}
+    else
+      out+=sha256:$p
+    fi
+  done
+  REPLY=$out
+}
+
+# screen_into <text>: REPLY is email, phone or empty, or late. The text is the decoded string. An address is looked for in
+# the whole of it; dates and phone numbers in what is left once the whole hashes are out.
+screen_into() {
+  local t
+  fold_into "$1"
+  t=$REPLY
   REPLY=
   if [[ $t =~ $EMAIL_RE ]]; then REPLY=email; return 0; fi
+  # the hashes are taken out of the text as it was written, before the table
+  if [[ $1 == *sha256:* ]]; then
+    unhash_into "$1" || return 0
+    fold_into "$REPLY"
+    t=$REPLY
+    REPLY=
+  fi
   # dates of the form YYYY-MM-DD that touch no digit are set aside, in one pass: the text
   # before each date is kept and the tail after it is matched again, the rest never rebuilt
   local rest=$t kept=
@@ -440,6 +484,28 @@ place_of() {
   esac
 }
 
+# number_place <kp>: true for a place that holds a number.
+number_place() {
+  case $1 in
+    groups.(0|[1-9][0-9](#c0,3)).(place|track.current)|items.(0|[1-9][0-9](#c0,3)).(order|waiting)|usage.allowance.usedPercent|usage.(byModel|byPlace).(0|[1-9][0-9](#c0,3)).(input|cachedRead|cacheWrite|output)|usage.outputByDay.(0|[1-9][0-9](#c0,3)).output|plan.now.(done|total)) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# number_fits <kp> <number as plutil writes it>: for a place that holds a number, true when the number is within that
+# place's bounds. The token counts have none. A number outside them could carry digits out unscreened.
+number_fits() {
+  case $1 in
+    groups.*.place) [[ $2 == ([0-9]|[1-3][0-9]) ]] ;;
+    groups.*.track.current) [[ $2 == (-1|0|[1-9][0-9](#c0,2)) ]] ;;
+    plan.now.(done|total)) [[ $2 == (0|[1-9][0-9](#c0,3)|10000) ]] ;;
+    items.*.(order|waiting)) [[ $2 == (0|[1-9][0-9](#c0,3)) ]] ;;
+    # from 0, at most three digits before the point: plutil writes a small fraction with a negative power of ten
+    usage.allowance.usedPercent) [[ $2 == (0|[1-9][0-9](#c0,2))(|.[0-9]##) || $2 == [1-9](|.[0-9]##)e-[0-9]## ]] ;;
+    *) return 0 ;;
+  esac
+}
+
 # shape_ok <kind> <value>: ident, commit, time, day, msgid, answerid, fingerprint, hex64, commit40, reason, pubkey,
 # rawsig, spki or certtime; the rules of ID_RE, COMMIT_RE, TIME_RE, DAY_RE, MESSAGE_ID_RE and the answering contract's
 # shapes, with explicit ASCII ranges. A public key is 87 characters beginning B and then A to P (a first byte of exactly 0x04, an uncompressed point), a raw signature 86, an spki 122: the 26 bytes of the P-256 header and a first point byte of exactly 0x04, then 86 more, the last of them canonical (91 bytes leave four zero bits: A, Q, g or w).
@@ -464,9 +530,9 @@ shape_ok() {
   esac
 }
 
-# check_open <file> <kind> <max-bytes>: opens the file without following a link, and checks it is a
-# plain file of no more than max bytes, holding JSON text: optional whitespace and then `{`, and no NUL (a property list, UTF-16 and
-# the like are refused). The bytes are read from the descriptor that was checked; a NUL in them stays in the string and is found by the
+# check_open <file> <kind> <max-bytes>: opens the file without following a link, reads it once into JB, and checks it is a
+# plain file of no more than max bytes, beginning with optional whitespace and then `{`, and with no NUL (an XML or binary property list,
+# UTF-16 and the like are refused). An old property list in braces passes here: rewrite makes it JSON, and that is checked and sent. The bytes are read from the descriptor that was checked; a NUL in them stays in the string and is found by the
 # pattern, as in check_read.
 check_open() {
   emulate -L zsh
@@ -493,6 +559,7 @@ check_open() {
   exec {fd}<&-
   if (( ${#acc} > max )); then refuse $kind size; return 1; fi
   if [[ $acc != [$' \t\n\r']#'{'* || $acc == *$'\0'* ]]; then refuse $kind shape; return 1; fi
+  JB=$acc
   return 0
 }
 
@@ -518,34 +585,291 @@ check_read() {
   return 0
 }
 
+# ---- what is checked is what is sent ----------------------------------------------------
+
+# SENT is the text of a body that passed: the one that was checked, and the one to send. Its caller empties it.
+typeset -g SENT=
+readonly FEFF=$'\xef\xbb\xbf'
+
+# marked_key <JSON as plutil writes it>: true when a key begins with U+FEFF. It splits and joins and uses no pattern
+# over the whole text, so that 1 MiB takes a second or two at the worst.
+marked_key() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local text=$1 x sep=\"$FEFF
+  local -a part
+  [[ $text == *$sep* ]] || return 1
+  # Without the escapes \\ and \" every quote left opens or closes a text.
+  part=("${(@ps:\\\\:)text}")
+  text=${(j::)part}
+  part=("${(@ps:\\\":)text}")
+  text=${(j::)part}
+  part=("${(@ps:$sep:)text}")
+  # Each piece after the first begins inside a text that begins with U+FEFF; a colon after its closing quote makes it a key.
+  for x in "${(@)part[2,-1]}"; do
+    part=("${(@ps:\":)x}")
+    [[ ${part[2]-} != :* ]] || return 0
+  done
+  return 1
+}
+
+# rewrite <kind> <max-bytes>: JB holds a file's bytes. plutil writes them again as JSON, and JB is then that text, with
+# JF = -: every later read is of it, and it is what is sent. What plutil does not read, a comment or the first of two
+# equal keys, is not in it. Refused: bytes plutil cannot write as JSON, a text over max bytes, and a key that still begins
+# with U+FEFF (plutil drops one at each read, so a later read could take two keys for one and see one value of the two).
+rewrite() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local kind=$1 max=$2 out rc
+  out=$(print -rn -- $JB | $PLUTIL -convert json -o - - 2>&- && print -rn -- X)
+  rc=$?
+  # A rewriting that failed may be the clock's; after one that succeeded, the next look at the clock names its place.
+  if (( rc != 0 )); then late_at $kind || return 1; refuse $kind shape; return 1; fi
+  out=${out%X}
+  if (( ${#out} > max )); then refuse $kind size; return 1; fi
+  if marked_key "$out"; then refuse $kind shape; return 1; fi
+  JB=$out
+  JF=-
+}
+
+# ---- the display's table ----------------------------------------------------------------
+
+# `plutil` stays the only judge of what is JSON; this reads a fixed layout and refuses what does not fit. One start,
+# `-convert json -r`, writes the whole display one element a line, two spaces a level, and table_read makes of these
+# lines a table of places for walk. DT holds a place's type; DV its text, its number as written, its count (a list) or
+# its keys (a dictionary).
+typeset -gA DT DV
+
+# A sample with every kind of element, and what plutil writes for it.
+readonly LAYOUT_SAMPLE='{"a":["\" \\ \/ \n \t",12,0.5,1e22,1e-7,true,false,null,{},[],{"b":{"c":[1]}}]}'
+readonly LAYOUT_WRITTEN='{
+  "a" : [
+    "\" \\ \/ \n \t",
+    12,
+    0.5,
+    1e+22,
+    9.9999999999999995e-08,
+    true,
+    false,
+    null,
+    {
+
+    },
+    [
+
+    ],
+    {
+      "b" : {
+        "c" : [
+          1
+        ]
+      }
+    }
+  ]
+}'
+
+# layout_same: true when plutil writes the sample as the reader expects. The sample goes by a pipe, so nothing is written.
+layout_same() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  unsetopt err_return
+  local out
+  out=$(print -rn -- $LAYOUT_SAMPLE | $PLUTIL -convert json -r -o - - 2>&-) || return 1
+  [[ $out == "$LAYOUT_WRITTEN" ]]
+}
+
+# plain_text <text as plutil writes it, without its quotes>: REPLY is the text, with the escapes \" \\ \/ \n \t turned
+# back. Returns 1 for a text over 2,000 characters, with another escape or with a bare quote.
+plain_text() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  unsetopt err_return
+  (( ${#1} <= 2000 )) || return 1
+  local nl=$'\n' tab=$'\t'
+  local -i x
+  local -a part
+  # Read from the left, two backslashes are always one escape, so what lies between them holds none.
+  part=("${(@ps:\\\\:)1}")
+  for ((x = 1; x <= ${#part}; x++)); do
+    [[ ${part[x]//\\(\"|\/|n|t)/} != *[\\\"]* ]] || return 1
+    part[x]=${${${${part[x]//\\\"/\"}//\\\//\/}//\\n/$nl}//\\t/$tab}
+  done
+  REPLY=${(pj:\\:)part}
+}
+
+# The most text plutil may write for a display. The largest that passes is under 1,300,000 bytes: the held text, at most
+# 1,048,576, and the indents and spaces of its lines.
+readonly TABLE_BYTES=4000000
+
+# table_text: REPLY is what plutil writes for the held text, read in pieces through a pipe, as bytes. Returns 0; 1 when
+# plutil fails; 2 past the deadline; 3 past TABLE_BYTES. A plutil still writing is stopped.
+table_text() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte no_multios
+  unsetopt err_return
+  local fd pid chunk left
+  local -a parts
+  local -i size=0 n rc why=0
+  REPLY=
+  # The text goes in by a pipe, and plutil is the coproc, so that stopping it stops the program itself.
+  coproc $PLUTIL -convert json -r -o - - < <(print -rn -- $JB) 2>&-
+  pid=$!
+  exec {fd}<&p
+  while true; do
+    (( left = (DEADLINE - EPOCHREALTIME) * 100 ))
+    if (( left < 1 )) || ! zselect -t ${left%.*} -r $fd; then why=2; break; fi
+    sysread -c n -i $fd chunk
+    rc=$?
+    (( rc == 5 )) && break
+    if (( rc != 0 )); then why=1; break; fi
+    (( size += n ))
+    if (( size > TABLE_BYTES )); then why=3; break; fi
+    parts+=("$chunk")
+  done
+  (( why )) && kill -KILL $pid 2>/dev/null
+  exec {fd}<&-
+  wait $pid
+  rc=$?
+  (( why )) && return $why
+  (( rc == 0 )) || return 1
+  REPLY=${(j::)parts}
+  REPLY=${REPLY%$'\n'}
+}
+
+# table_read: fills DT and DV from one start. A place is named as walk names it. A value that is none of the
+# layout's gets the type bad, and a text plain_text does not decode gets string-asked: walk asks plutil for it.
+# A key that is not 1 to 40 letters is listed as -, so that walk refuses its dictionary, and the lines down to the end
+# of that dictionary are passed over. Returns 0; 1 for a line outside the layout; 2 past the deadline; 3 for more text
+# than TABLE_BYTES or more lines than 5,000 places can fill (three for an empty list, two for the root, one for format).
+table_read() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  unsetopt err_return
+  local out line rest key p ind= skip= v
+  local -a lines pth kind held
+  # after: what the line before leaves to come: open (an element or the end), comma (an element), last (the end).
+  local after=open
+  local -i d=1 i=0 comma
+  DT=() DV=()
+  table_text || return $?
+  out=$REPLY
+  lines=("${(@f)out}")
+  (( ${#lines} <= 15003 )) || return 3
+  [[ ${lines[1]-} == '{' ]] || return 1
+  # One entry a level still open: its place, whether it is a list, and the count or the keys so far.
+  pth=('') kind=(dictionary) held=('') ind='  '
+  for line in "${(@)lines[2,-1]}"; do
+    if (( ++i % 256 == 0 && EPOCHREALTIME > DEADLINE )); then return 2; fi
+    if [[ -n $skip ]]; then
+      [[ $line == ${skip}'}'(|,) ]] || continue
+      skip= after=last
+    fi
+    (( d > 0 )) || return 1
+    # an empty list or dictionary has one empty line
+    if [[ -z $line ]]; then
+      [[ $after == open ]] || return 1
+      after=last
+      continue
+    fi
+    comma=0
+    if [[ $line == *, ]]; then comma=1 line=${line%,}; fi
+    if [[ $line == ${ind[3,-1]}[\]\}] ]]; then
+      # after the last element, or the empty line of an empty one
+      [[ $after == last ]] || return 1
+      if [[ ${kind[d]} == array ]]; then [[ $line == *']' ]] || return 1; else [[ $line == *'}' ]] || return 1; fi
+      if (( d > 1 )); then
+        if [[ ${kind[d]} == array ]]; then DV[${pth[d]}]=${held[d]:-0}; else DV[${pth[d]}]=${held[d]}; fi
+      else
+        (( ! comma )) || return 1
+      fi
+      shift -p pth kind held
+      (( d-- ))
+      ind=${ind[3,-1]}
+      after=last
+      (( ! comma )) || after=comma
+      continue
+    fi
+    [[ $after != last && $line == ${ind}[^\ ]* ]] || return 1
+    rest=${line#$ind}
+    if [[ ${kind[d]} == dictionary ]]; then
+      if [[ $rest == '"'[A-Za-z](#c1,40)'" : '* ]]; then
+        key=${${rest#\"}%%\"*}
+        rest=${rest#*\" : }
+        held[d]+=" $key"
+        if (( d == 1 )); then p=$key; (( ! ${+DT[$p]} )) || return 1; else p=${pth[d]}.$key; fi
+      else
+        # the root's keys are held by name before this, so another one there is not the file that was held
+        [[ $rest == '"'*'" : '* ]] && (( d > 1 )) || return 1
+        held[d]+=' -'
+        skip=${ind[3,-1]}
+        continue
+      fi
+    else
+      p=${pth[d]}.${held[d]:-0}
+      held[d]=$(( ${held[d]:-0} + 1 ))
+    fi
+    after=last
+    (( ! comma )) || after=comma
+    DV[$p]=
+    case $rest in
+      '{'|'[')
+        (( ! comma )) || return 1
+        if [[ $rest == '{' ]]; then DT[$p]=dictionary; else DT[$p]=array; fi
+        pth+=("$p") kind+=(${DT[$p]}) held+=('')
+        (( d++ ))
+        ind+='  '
+        after=open ;;
+      '"'*'"')
+        v=${${rest#\"}%\"}
+        DT[$p]=string
+        if [[ $v == *\\* ]]; then
+          if plain_text "$v"; then v=$REPLY; else DT[$p]=string-asked v=; fi
+        elif [[ $v == *\"* ]]; then
+          DT[$p]=bad
+        fi
+        DV[$p]=$v ;;
+      null) DT[$p]='(any)' ;;
+      true|false) DT[$p]=bool ;;
+      *)
+        if [[ $rest == (|-)(0|[1-9][0-9]#)(|.[0-9]##)(|e[+-][0-9]##) ]]; then
+          DT[$p]=number
+          DV[$p]=$rest
+        else
+          DT[$p]=bad
+        fi ;;
+    esac
+  done
+  (( d == 0 ))
+}
+
 # ---- the display ------------------------------------------------------------------------
 
-# walk <kp> <depth>: one place in the display. A place is held by shape; every other string is screened.
+# walk <kp> <depth>: one place in the display, read from the table. A place is held by shape; every other string is
+# screened. A number passes where one belongs, is refused where a text, a list or a dictionary belongs, and elsewhere is
+# screened as text.
 walk() {
-  local kp=$1 depth=$2 ty pk s n i k have=0
+  local kp=$1 depth=$2 ty want pk s n i k
   local -a keys uniq
   if (( ++NODES > 5000 )); then refuse $kp too-large; return 1; fi
   if (( EPOCHREALTIME > DEADLINE )); then refuse $kp late; return 1; fi
+  ty=${DT[$kp]-}
+  case $ty in
+    string) s=${DV[$kp]} ;;
+    string-asked)
+      json_expect $JF $kp string || { refuse $kp shape; return 1 }
+      s=$REPLY ty=string ;;
+    '') refuse $kp shape; return 1 ;;
+  esac
   expected_type $kp
-  ty=$REPLY
-  if [[ -n $ty ]] && json_expect $JF $kp $ty; then
-    have=1
-    case $ty in
-      string) s=$REPLY ;;
-      array) n=$REPLY ;;
-      dictionary) keys=("${reply[@]}") ;;
-    esac
-  else
-    json_type $JF $kp || { refuse $kp shape; return 1 }
-    ty=$REPLY
-  fi
+  want=$REPLY
   place_of $kp
   pk=$REPLY
   if [[ -n $pk ]]; then
     case $ty in
       '(any)') [[ $pk == ident ]] || { refuse $kp shape; return 1 } ;;
       string)
-        if (( ! have )); then json_string $JF $kp || { refuse $kp shape; return 1 }; s=$REPLY; fi
         shape_ok $pk "$s" || { refuse $kp shape; return 1 }
         ;;
       *) refuse $kp shape; return 1 ;;
@@ -554,15 +878,24 @@ walk() {
   fi
   case $ty in
     string)
-      if (( ! have )); then json_string $JF $kp || { refuse $kp shape; return 1 }; s=$REPLY; fi
       (( ${#s} <= 8000 )) || { refuse $kp too-long; return 1 }
       screen_into "$s"
       [[ -z $REPLY ]] || { refuse $kp $REPLY; return 1 }
       ;;
-    integer|float|'(any)') ;;
+    number)
+      if number_place $kp; then
+        number_fits $kp ${DV[$kp]} || { refuse $kp shape; return 1 }
+      else
+        # expected_type named a type for this place, so a number does not belong here.
+        [[ -z $want ]] || { refuse $kp shape; return 1 }
+        screen_into "${DV[$kp]}"
+        [[ -z $REPLY ]] || { refuse $kp $REPLY; return 1 }
+      fi
+      ;;
+    '(any)') ;;
     dictionary)
       (( depth + 1 <= 6 )) || { refuse $kp shape; return 1 }
-      if (( ! have )); then json_keys $JF $kp || { refuse $kp shape; return 1 }; keys=("${reply[@]}"); fi
+      keys=(${=DV[$kp]})
       uniq=(${(u)keys})
       (( ${#uniq} == ${#keys} )) || { refuse $kp shape; return 1 }
       for k in "${keys[@]}"; do
@@ -574,7 +907,7 @@ walk() {
       ;;
     array)
       (( depth + 1 <= 6 )) || { refuse $kp shape; return 1 }
-      if (( ! have )); then json_count $JF $kp || { refuse $kp shape; return 1 }; n=$REPLY; fi
+      n=${DV[$kp]}
       (( n <= 1000 )) || { refuse $kp shape; return 1 }
       if (( NODES + n > 5000 )); then refuse $kp.$(( 5000 - NODES )) too-large; return 1; fi
       for ((i = 0; i < n; i++)); do walk $kp.$i $((depth + 1)) || return 1; done
@@ -584,15 +917,18 @@ walk() {
   return 0
 }
 
-# check_display <file>: runs the check with its own REPLY and reply, and leaves JF empty.
+# check_display <file>: runs the check with its own REPLY and reply, and leaves JF empty, and SENT set when it passed.
 check_display() {
   emulate -L zsh
   unsetopt err_return
   local REPLY
   local -a reply
+  SENT=
   check_display_run $@
   local rc=$?
-  JF=
+  (( rc )) || SENT=$JB
+  JF= JB=
+  DT=() DV=()
   DEADLINE=0
   return $rc
 }
@@ -604,22 +940,36 @@ check_display_run() {
   emulate -L zsh
   setopt no_unset pipe_fail extendedglob
   unsetopt err_return
-  local k
+  local k format=
   REFUSAL=
   NODES=0
   (( DEADLINE = EPOCHREALTIME + STOP_DISPLAY ))
   check_open $1 display 1048576 || return 1
-  JF=$1
+  # format is read from the file's own bytes: plutil writes 1.0 as 1. It is judged below.
+  JF=-
+  json_type $JF format && [[ $REPLY == integer ]] && json_string $JF format && format=$REPLY
+  rewrite display 1048576 || return 1
   local hasplan=0
   if root_exact $JF format project built vocab groups items decided usage; then
     :
   elif root_exact $JF format project built vocab groups items decided usage plan; then
     hasplan=1
-    json_type $JF format && [[ $REPLY == integer ]] && json_string $JF format && [[ $REPLY == 2 ]] || { refuse display shape; return 1 }
+    [[ $format == 2 ]] || { refuse display shape; return 1 }
   else
     refuse display shape; return 1
   fi
-  json_type $JF format && [[ $REPLY == integer ]] && json_string $JF format && [[ $REPLY == (1|2) ]] || { refuse format shape; return 1 }
+  [[ $format == (1|2) ]] || { refuse format shape; return 1 }
+  table_read
+  # Before the display is blamed for what the table holds, or does not, plutil is asked whether it still writes the
+  # sample as expected.
+  case $? in
+    0) if [[ ${DT[(r)bad]-} == bad ]] && ! layout_same; then refuse display plutil-layout; return 1; fi ;;
+    2) refuse display late; return 1 ;;
+    3) if layout_same; then refuse display too-large; else refuse display plutil-layout; fi
+      return 1 ;;
+    *) if layout_same; then refuse display shape; else refuse display plutil-layout; fi
+      return 1 ;;
+  esac
   for k in project built vocab groups items decided usage; do walk $k 1 || return 1; done
   (( hasplan )) && { walk plan 1 || return 1 }
   return 0
@@ -633,14 +983,21 @@ body_string() {
   json_expect $JF $1 string && shape_ok $2 "$REPLY" || { refuse $1 shape; return 1 }
 }
 
-# check_body <file> <reply|settle|receipt|messages|waiting|pending|outcome>
+# check_body <file> <reply|settle|receipt|messages|waiting|pending|outcome>: for the four that are sent, SENT is set when
+# the body passed.
 check_body() {
   emulate -L zsh
   unsetopt err_return
   local REPLY
   local -a reply
+  SENT=
   check_body_run $@
   local rc=$?
+  # A body that came in stays in JB: it is what is delivered.
+  if [[ $2 == (reply|settle|receipt|outcome) ]]; then
+    (( rc )) || SENT=$JB
+    JB=
+  fi
   JF=
   DEADLINE=0
   return $rc
@@ -662,7 +1019,7 @@ check_body_run() {
     *) refuse $kind shape; return 1 ;;
   esac
   check_open $1 $kind 16384 || return 1
-  JF=$1
+  rewrite $kind 16384 || return 1
   case $kind in
     reply)
       root_exact $JF item text || { refuse $kind shape; return 1 }
@@ -856,7 +1213,7 @@ check_outcome_run() {
   REFUSAL=
   (( DEADLINE = EPOCHREALTIME + STOP_BODY ))
   check_open $1 outcome 16384 || return 1
-  JF=$1
+  rewrite outcome 16384 || return 1
   root_exact $JF receipts || { late_at outcome || return 1; refuse outcome shape; return 1 }
   json_type $JF receipts && [[ $REPLY == array ]] && json_count $JF receipts || { refuse receipts shape; return 1 }
   n=$REPLY
@@ -1219,6 +1576,8 @@ dir_ok() {
 }
 
 readonly WAKE_LABEL=local.wideawake.wake WAKE_READ_LIMIT=5
+# The folder the installer writes the wake job's file to (mac/install/wideawake-install, AGENTS).
+readonly WAKE_AGENTS=/Library/LaunchAgents
 
 # lc_run <keep|drop> <deadline> <launchctl args>: runs the launchctl program, read-only, with its output reaching the shell only
 # through a pipe. REPLY is the output when keep (at most 65536 bytes). Returns the program's exit status, or 124 when the
@@ -1279,7 +1638,7 @@ wake_state() {
   local out line rc first second
   local -F deadline
   local -A off
-  local plist=$S_HOME/Library/LaunchAgents/$WAKE_LABEL.plist
+  local plist=$WAKE_AGENTS/$WAKE_LABEL.plist
   WAKE=unknown
   (( deadline = EPOCHREALTIME + WAKE_READ_LIMIT ))
   lc_run keep $deadline print-disabled gui/$S_UID
@@ -1416,15 +1775,15 @@ deliver_bytes() {
   return 0
 }
 
-# display_is_mine: in the list form, the checked copy (.send, in the state folder) names this project: its project.id is LIST_ID. A display
+# display_is_mine: in the list form, the checked text (SENT) names this project: its project.id is LIST_ID. A display
 # naming another project is refused, as a display whose project.id is out of shape is. In the single form it is always so.
 display_is_mine() {
   emulate -L zsh
   setopt no_unset extendedglob no_multibyte
   unsetopt err_return
-  local REPLY
+  local REPLY JB=$SENT
   [[ -z $LIST_ID ]] && return 0
-  if json_expect .send project.id string && [[ $REPLY == "$LIST_ID" ]]; then return 0; fi
+  if json_expect - project.id string && [[ $REPLY == "$LIST_ID" ]]; then return 0; fi
   refuse project.id shape
   return 1
 }
@@ -1447,11 +1806,14 @@ do_display() {
   slurp refused-display.json 1048577 && [[ $REPLY == "$cur" ]] && { DISPLAY_LOG=same; return 0 }
   put_file .send $cur || { DISPLAY_LOG=refused:display:link; return 0 }
   if ! check_display .send || ! display_is_mine; then
+    SENT=
     DISPLAY_LOG=refused:$(refusal_text)
     # A refusal the file itself caused (.send is now a link or not a plain file) says nothing about the display: nothing is recorded.
     if [[ -L .send || ! -f .send ]]; then return 0; fi
     w=(${=REFUSAL})
     rule=${w[3]-shape}
+    # A changed layout says nothing about the display either: the same one goes out once the reader fits.
+    [[ $rule == plutil-layout ]] && return 0
     if [[ $rule == late ]]; then
       # A display the clock stopped is tried again; the third run in a row that it stops is remembered.
       count=1
@@ -1470,6 +1832,9 @@ do_display() {
     fi
     return 0
   fi
+  # What is sent is the text that was checked; sent-display.json and refused-display.json keep the file's own bytes.
+  if ! put_file .send $SENT; then SENT=; DISPLAY_LOG=refused:display:link; return 0; fi
+  SENT=
   OUT=.resp
   call PUT display .send
   enter state || { WAITING_LOG=error:link; return 1 }
@@ -1539,6 +1904,9 @@ do_outbox() {
       (( dropped++ ))
       continue
     fi
+    # What is sent is the text that was checked. A .send that cannot be written is as above.
+    if ! put_file .send $SENT; then SENT=; (( kept++ )); stopped=1; halted=1; continue; fi
+    SENT=
     OUT=.resp
     call POST $route .send
     case $CODE in 2??|400|404|409|413|422) clear_late_outbox $f ;; esac
@@ -2285,7 +2653,7 @@ run_project() {
   rm -f wait-seq
   # A same-user session could swap .send between the check and the send. That gains it nothing it
   # does not already have: any session can read the key and send to the site itself.
-  # The copy is made new, without following a link, then checked, then sent.
+  # The copy is made new, without following a link, and checked; the checked text is then written there and sent.
   snap_local
   if do_display && do_outbox; then do_waits; fi
   write_log
@@ -2326,6 +2694,7 @@ if [[ ${1-} == --check ]]; then
     reply|settle|receipt|messages|waiting|pending|outcome) if check_body $check_file $4; then ok=1; else ok=0; fi ;;
     *) exit 2 ;;
   esac
+  SENT=
   if (( ok )); then print ok; exit 0; fi
   print -r -- $REFUSAL
   exit 1

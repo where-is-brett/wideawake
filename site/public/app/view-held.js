@@ -1,6 +1,7 @@
 // @ts-check
-// The lines of a held answer. Text as text, built with h(). The only state is the strip last placed (`placed`), the
-// call made when it moves (`stripMoved`), and the call made when something else above the answer buttons moves (`aboveFn`).
+// The lines of a held answer. Text as text, built with h(). The only state is the strip last placed (`placed`), whether
+// it carries the count of the others (`lined`, and `alone` when it holds nothing else), the call made when it moves
+// (`stripMoved`), and the calls made when something else above the answer buttons moves (`aboveFn`, `heavyFn`).
 
 import { h } from './h.js';
 import { move } from './motion.js';
@@ -221,24 +222,65 @@ export function aboveMoved() {
 /** The strip the last `placeStrip` was given, or null. @type {Node | null} */
 let placed = null;
 
+/** @param {number} n @returns {string} */
+export function moreText(n) {
+  return `${n} more can still be undone`;
+}
+
+/** The strip that holds the line alone, made when first needed. @type {Element | null} */
+let alone = null;
+
+/** Whether the strip last placed carries the line. */
+let lined = false;
+
+/**
+ * Keeps the line in a strip as its last child, or takes it out with 0. The same link stays: only its words change. Never
+ * throws.
+ * @param {Node} strip
+ * @param {number} n
+ */
+function keepLine(strip, n) {
+  try {
+    const el = /** @type {Element} */ (strip);
+    let link = el.querySelector(':scope > .hold-more');
+    if (n === 0) {
+      link?.remove();
+      return;
+    }
+    if (link === null) link = h('a', { class: 'hold-more', href: '#/answers' });
+    const words = moreText(n);
+    if (link.textContent !== words) link.textContent = words;
+    if (el.lastChild !== link) el.appendChild(link);
+  } catch {
+    // never throws
+  }
+}
+
 /**
  * Keeps at most one strip in the page, `node` itself: every other one goes. The node is the first child of the first
- * answer bar in the page, or of the page itself when there is none; null takes every strip away.
+ * answer bar in the page, or of the page itself when there is none; null takes every strip away. With `more` above 0 the
+ * strip ends with the line of the other answers that can still be undone, and with null it holds that line alone.
  * @param {Node | null} node
+ * @param {number} [more]
  * @returns {void}
  */
-export function placeStrip(node) {
+export function placeStrip(node, more = 0) {
   const app = document.getElementById('app');
   if (app === null) return;
+  const strip = node ?? (more > 0 ? (alone ??= h('div', { class: 'hold-strip' })) : null);
   // The strip comes and goes with motion only from nothing and to nothing: a swap for another strip, or the same strip
   // put back after a draw, is instant.
-  const appeared = node !== null && placed === null;
-  const leaving = node === null && placed !== null;
-  const swapped = node !== null && placed !== null && node !== placed;
-  placed = node;
+  const appeared = strip !== null && placed === null;
+  const leaving = strip === null && placed !== null;
+  const swapped = strip !== null && placed !== null && strip !== placed;
+  const lineMoved = more > 0 !== lined;
+  placed = strip;
+  lined = more > 0;
+  if (strip !== null) keepLine(strip, more);
   // The bar changes under the principal's finger: the guard starts again, the confirm view's and the heavy card's, each in
-  // its own try. Not on the per-second restrip, which gives the same node.
-  if (appeared || leaving || swapped) {
+  // its own try, once however much of it changed. Not on the per-second restrip, which gives the same node, nor when the
+  // line's number alone changes.
+  if (appeared || leaving || swapped || lineMoved) {
     try {
       if (stripMoved !== null) stripMoved();
     } catch {
@@ -251,12 +293,12 @@ export function placeStrip(node) {
     }
   }
   for (const s of [...app.querySelectorAll('.hold-strip')]) {
-    if (s === node) continue;
+    if (s === strip) continue;
     if (leaving) move('strip-out', s);
     s.remove();
   }
-  if (node === null) return;
+  if (strip === null) return;
   const at = app.querySelector('.answer-bar') ?? app;
-  if (at.firstChild !== node) at.prepend(node);
-  if (appeared) move('strip-in', /** @type {Element} */ (node));
+  if (at.firstChild !== strip) at.prepend(strip);
+  if (appeared) move('strip-in', /** @type {Element} */ (strip));
 }

@@ -24,6 +24,8 @@ function makeRepo(files) {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'tree-'));
   made.push(dir);
   sh(dir, 'init', '-q', '-b', 'main');
+  sh(dir, 'config', 'gc.auto', '0');
+  sh(dir, 'config', 'maintenance.auto', 'false');
   sh(dir, 'config', 'core.hooksPath', path.join(dir, '.git', 'hooks'));
   sh(dir, 'config', 'user.email', 't@example.test');
   sh(dir, 'config', 'user.name', 't');

@@ -129,6 +129,12 @@ sleep 0.2
 exec /usr/bin/plutil "$@"
 `;
 
+/** For a display the clock stops: 3 s on the one start that reads the table, 0.2 s on each other. */
+export const SLOW_TABLE_PLUTIL = `#!/bin/sh
+if [ "$1" = -convert ] && [ "$3" = -r ]; then sleep 3; else sleep 0.2; fi
+exec /usr/bin/plutil "$@"
+`;
+
 export interface Stage1Opts {
   /** The courier's clock: 'real' (as shipped, the default), 'lifted', or stops of the test's own. */
   stops?: Stops;
@@ -151,9 +157,12 @@ export function stage1World(o: Stage1Opts = {}) {
   const base = join(home, 'wideawake');
   const canned = join(root, 'canned');
   const logs = join(root, 'logs');
+  // The folder the copies look for the wake job in, in place of the Mac's own.
+  const agents = join(root, 'agents');
   mkdirSync(home);
   mkdirSync(canned);
   mkdirSync(logs);
+  mkdirSync(agents);
   const settingsLines = [
     `uid=${process.getuid!()}`,
     'user=tester',
@@ -165,7 +174,7 @@ export function stage1World(o: Stage1Opts = {}) {
   ];
   const makeCopy = (stops: Stops) => {
     const dir = join(root, `bin${copies++}`);
-    const copy = testCopy(script, dir, stops);
+    const copy = testCopy(script, dir, stops, agents);
     const settingsFile = join(dir, 'settings');
     writeFileSync(settingsFile, `${settingsLines.join('\n')}\n`);
     chmodSync(settingsFile, 0o644);
@@ -175,7 +184,7 @@ export function stage1World(o: Stage1Opts = {}) {
   const path = fakeBin(root, { ...baseFakes, ...o.fakes });
   const copy = makeCopy(o.stops ?? 'real');
   const w = {
-    root, home, base, canned, logs, copy, path,
+    root, home, base, canned, logs, agents, copy, path,
     spool: join(base, 'spool'),
     state: join(base, 'state'),
     log: join(base, 'log', 'courier.log'),

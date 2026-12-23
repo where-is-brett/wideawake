@@ -17,6 +17,7 @@ import { placeRuleBlock } from '../lib/pages.mjs';
 import { withFiltered } from '../status.mjs';
 import { mkTmp, sh, write, makeRepo, landYaml, turn, brief } from './land-kit.mjs';
 import { tmpHome, versionCopy, wideawakeRepo, kitGit, newRepo, initAnswers } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const CORE_SCRIPTS = fileURLToPath(new URL('..', import.meta.url));
 const RECORD = 'docs/product/briefs/order-form.md';
@@ -420,7 +421,7 @@ test('the hand-over\'s scripts/status in a repository with core.eol=foo prints o
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repoDir = newRepo('project-', BRANCH);
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repoDir, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   const file = path.join(tmp, 'message.txt');

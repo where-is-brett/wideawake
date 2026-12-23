@@ -72,12 +72,17 @@ const esc = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$
 const ROOT_ALLOWED = new RegExp(`${esc(SYSTEM_ROOT_LITERALS[0])}(?=\\/|$|[^A-Za-z0-9._@+-])`, 'g');
 const PARENT_ALLOWED = new RegExp(`${esc(SYSTEM_ROOT_LITERALS[1])}(?=$|['"\\s])`, 'g');
 
+// The command line tools' folder: Apple's fixed place, the same on every Mac, not a detail of one. It passes only
+// as that whole path or followed by /: before it the start, a quote, white space or =, after it /, the end, a
+// quote or white space. Case is exact.
+const TOOLS_ALLOWED = new RegExp(`(?<=^|['"\`\\s=])${esc('/Library/Developer/CommandLineTools')}(?=\\/|$|['"\`\\s])`, 'g');
+
 /** @param {string} path @param {string} text @returns {string[]} */
 export function findNames(path, text) {
   /** @type {string[]} */
   const bad = [];
   text.split('\n').forEach((line, i) => {
-    const rest = line.replace(ROOT_ALLOWED, '#').replace(PARENT_ALLOWED, '#');
+    const rest = line.replace(ROOT_ALLOWED, '#').replace(PARENT_ALLOWED, '#').replace(TOOLS_ALLOWED, '#');
     if (NAME_PATTERN.test(rest)) bad.push(`${path}:${i + 1}`);
   });
   return bad;

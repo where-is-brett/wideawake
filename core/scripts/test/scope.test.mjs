@@ -10,6 +10,7 @@ import * as V from '../lib/version.mjs';
 import { makeRepo, writeTree, gitIn } from './version-kit.mjs';
 import { FIXTURE_YAML } from './fixture.mjs';
 import { refetchLine } from '../lib/fetch-hint.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -308,7 +309,7 @@ test('install refuses an old whole-tree install and says to fetch again', async 
   const copy = versionCopy(home, '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: copy.hash }]);
   const repo = projectRepo({ files: { 'src/a.txt': 'a\n' } });
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmpdir };
+  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmpdir, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
   assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
   kitGit(repo, 'checkout', '-q', 'main');

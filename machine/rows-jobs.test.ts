@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MachineList } from './list.ts';
 import { memoryProbe, type MemoryEntry } from './memory-probe.ts';
@@ -289,6 +291,35 @@ describe('jobRows', () => {
     const list = { ...base, jobs: { ...base.jobs, courier: 'example.courier', wake: 'example.wake' } };
     const rows = jobRows(memoryProbe({}), list);
     expect(rows.map((r) => r.part)).toEqual(['Branch copy', 'Runner', 'Courier', 'Wake']);
+  });
+
+  // The folder the installer writes the courier's and the wake job's files to, read from the installer's own text.
+  const installerText = readFileSync(join(import.meta.dirname, '..', 'mac', 'install', 'wideawake-install'), 'utf8');
+  const installedIn = /^readonly AGENTS=(\S+)$/m.exec(installerText)![1]!;
+  const all: MachineList = {
+    ...base,
+    runner: { kind: 'launchd', label: 'example.runner' },
+    jobs: { ...base.jobs, courier: 'example.courier', wake: 'example.wake' },
+  };
+
+  it.each([
+    ['Courier', 'example.courier'],
+    ['Wake', 'example.wake'],
+  ])('sends a missing %s job to the installer, which alone puts its file there', (part, label) => {
+    const row = jobRows(memoryProbe({}), all).find((r) => r.part === part);
+    expect(row).toMatchObject({ status: 'missing', detail: [label] });
+    expect(row!.you).toEqual([
+      `You: run the installer again at the admin login, and only then, at this login: launchctl bootstrap gui/501 '${installedIn}/${label}.plist'`,
+    ]);
+  });
+
+  it('keeps the advice for a missing branch copy and runner', () => {
+    const rows = jobRows(memoryProbe({}), all);
+    for (const [part, label] of [['Branch copy', 'example.branch-copy'], ['Runner', 'example.runner']]) {
+      expect(rows.find((r) => r.part === part)!.you).toEqual([
+        `You: install the job, then launchctl bootstrap gui/501 '${HOME}/Library/LaunchAgents/${label}.plist'`,
+      ]);
+    }
   });
 
   it('marks an app runner cannot tell', () => {

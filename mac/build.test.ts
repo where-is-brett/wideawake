@@ -2,9 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validateDisplay } from '../format/display.ts';
+import { validateDisplay, type Display } from '../format/display.ts';
+import { exampleDisplay } from '../format/example-display.ts';
 import { runBuild } from './build.ts';
 import { runAllowance } from './allowance.ts';
+import { fakeBin, runZsh, testCopy } from './courier/harness.ts';
+import { mapStatus, type StatusRecord } from '../examples/adapters/tea-stand/map.ts';
 
 const root = join(import.meta.dirname, '..');
 const adaptersDir = join(root, 'examples', 'adapters');
@@ -126,4 +129,108 @@ test('usage that cannot be read gives usage: null', async () => {
   const out = await runBuild({ ...opts(repo), projectsDir: notADir });
   expect('sha256' in out).toBe(true);
   expect(JSON.parse(readFileSync(join(spool, 'display.json'), 'utf8')).usage).toBeNull();
+});
+
+// The courier is stricter than the site at three numbers, and its reader drops one U+FEFF from the start of a text.
+// A made-up adapter gives the display these rows need.
+async function buildOf(display: Display) {
+  const folder = mkdtempSync(join(tmpdir(), 'wideawake-adapters-'));
+  mkdirSync(join(folder, 'made-up'));
+  writeFileSync(join(folder, 'made-up', 'index.ts'), `export const timeZone = 'UTC';\nexport const build = () => ({ display: ${JSON.stringify(display)} });\n`);
+  process.env['WIDEAWAKE_ADAPTERS'] = folder;
+  try {
+    return await runBuild({ ...opts('/made/up/repo'), project: 'made-up' });
+  } finally {
+    process.env['WIDEAWAKE_ADAPTERS'] = adaptersDir;
+  }
+}
+
+function courierVerdict(display: Display): string {
+  const dir = mkdtempSync(join(tmpdir(), 'wideawake-bounds-'));
+  mkdirSync(join(dir, 'home'));
+  writeFileSync(join(dir, 'display.json'), JSON.stringify(display));
+  const copy = testCopy(join(root, 'mac', 'courier', 'courier'), join(dir, 'bin'));
+  const r = runZsh(copy, ['--check', join(dir, 'display.json'), '--kind', 'display'], { path: fakeBin(dir, {}), home: join(dir, 'home'), cwd: dir });
+  return `${r.code} ${r.out.trimEnd()}`;
+}
+
+const made = (change: (d: Display) => void): Display => {
+  const d = structuredClone(exampleDisplay);
+  d.usage!.allowance = { usedPercent: 41.5, at: '2026-12-02T08:00:00Z' };
+  change(d);
+  return d;
+};
+const writtenNow = () => (existsSync(join(spool, 'display.json')) ? readFileSync(join(spool, 'display.json'), 'utf8') : null);
+const WHOLE = 'must be a whole number from 0 to 9999';
+
+test.each([
+  ['order', (d: Display) => { d.items[0]!.order = 9999; }],
+  ['waiting', (d: Display) => { d.items[0]!.waiting = 9999; }],
+  ['usedPercent', (d: Display) => { d.usage!.allowance!.usedPercent = 999.9; }],
+])('%s at its highest is written, and the courier takes it', async (_name, change) => {
+  const d = made(change);
+  expect(await buildOf(d)).toEqual({ sha256: expect.any(String) as string, path: join(spool, 'display.json') });
+  expect(courierVerdict(d)).toBe('0 ok');
+});
+
+test.each([
+  ['order one beyond', (d: Display) => { d.items[0]!.order = 10_000; }, `items[0].order: ${WHOLE}`, 'items[0].order'],
+  ['waiting one beyond', (d: Display) => { d.items[1]!.waiting = 10_000; }, `items[1].waiting: ${WHOLE}`, 'items[1].waiting'],
+  ['a broken waiting', (d: Display) => { d.items[0]!.waiting = 2.5; }, `items[0].waiting: ${WHOLE}`, 'items[0].waiting'],
+  ['usedPercent one beyond', (d: Display) => { d.usage!.allowance!.usedPercent = 1000; }, 'usage.allowance.usedPercent: must be below 1000', 'usage.allowance.usedPercent'],
+])('%s: nothing is written, the place is named, and the courier refuses it too', async (_name, change, says, place) => {
+  writeFileSync(join(spool, 'display.json'), 'before');
+  const d = made(change);
+  expect(await buildOf(d)).toEqual({ error: `display refused (422): ${says}` });
+  expect(writtenNow()).toBe('before');
+  expect(existsSync(join(spool, 'news.json'))).toBe(false);
+  expect(courierVerdict(d)).toBe(`1 refused ${place} shape`);
+});
+
+test('every place out of bounds is named', async () => {
+  const d = made((x) => {
+    x.items[0]!.order = 1.5;
+    x.items[1]!.order = 10_000;
+    x.items[1]!.waiting = 10_000;
+    x.usage!.allowance!.usedPercent = 1000;
+  });
+  expect(await buildOf(d)).toEqual({
+    error: `display refused (422): items[0].order: ${WHOLE}; items[1].order: ${WHOLE}; items[1].waiting: ${WHOLE}; usage.allowance.usedPercent: must be below 1000`,
+  });
+  expect(writtenNow()).toBeNull();
+});
+
+test('a display the format refuses keeps its own message', async () => {
+  const d = made((x) => {
+    x.items[0]!.order = -1;
+    x.items[1]!.order = 10_000;
+  });
+  expect(await buildOf(d)).toEqual({ error: 'display refused (422): items[0].order: must not be negative' });
+});
+
+const STARTS = 'begins with an invisible character (U+FEFF).';
+
+test('a text that begins with U+FEFF is written and named by its place, never by its words', async () => {
+  // Format 2, for a plan with a line under Later.
+  const d = mapStatus(JSON.parse(fixtureText) as StatusRecord, { commit: 'a'.repeat(40), at: NOW.toISOString() });
+  d.items[0]!.fields[0]!.text = '\uFEFFZebra crossing?';
+  d.plan!.later = ['\uFEFFQuokka stand'];
+  d.groups[0]!.news = [{ day: '2026-12-01', text: '\uFEFFWalrus news' }];
+  const out = await buildOf(d);
+  expect(out).toEqual({
+    sha256: expect.any(String) as string,
+    path: join(spool, 'display.json'),
+    notes: [
+      `groups[0].news[0].text ${STARTS}`,
+      `items[0].fields[0].text ${STARTS} An answer to this item will be refused until that character is out of the record.`,
+      `plan.later[0] ${STARTS}`,
+    ],
+  });
+  expect(JSON.stringify(out)).not.toMatch(/Zebra|Quokka|Walrus/);
+  expect(JSON.parse(writtenNow()!).items[0].fields[0].text).toBe('\uFEFFZebra crossing?');
+});
+
+test('U+FEFF in the middle of a text says nothing', async () => {
+  const d = made((x) => { x.items[0]!.fields[0]!.text = 'Zebra\uFEFF crossing?'; });
+  expect(await buildOf(d)).toEqual({ sha256: expect.any(String) as string, path: join(spool, 'display.json') });
 });

@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fetchLine, refetchLine } from '../lib/fetch-hint.mjs';
 import { mkTmp } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 const HANDOVER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'handover');
 const CLONE = '<your Wideawake clone>';
@@ -69,7 +70,7 @@ function emptyHomeRefusal(version) {
 
 test('init run from a copy whose version folder is missing ends its refusal with the fetch line', () => {
   const s = emptyHomeRefusal('0.1.0');
-  const env = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir };
+  const env = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir, ...DEV_TOOLS };
   const r = spawnSync(process.execPath, [path.join(s.copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: s.repo, env, encoding: 'utf8', timeout: 120_000,
   });
@@ -83,7 +84,7 @@ test('init run from a copy whose version folder is missing ends its refusal with
 test('land install run from a copy whose version folder is missing ends its refusal with the fetch line', () => {
   const s = emptyHomeRefusal('0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: s.copy.hash }]);
-  const envA = { PATH: '/usr/bin:/bin', HOME: s.homeA, TMPDIR: s.tmpdir };
+  const envA = { PATH: '/usr/bin:/bin', HOME: s.homeA, TMPDIR: s.tmpdir, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(s.copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: s.repo, env: envA, encoding: 'utf8', timeout: 120_000,
   });
@@ -92,7 +93,7 @@ test('land install run from a copy whose version folder is missing ends its refu
   const yaml = kitGit(s.repo, 'show', 'piece/wideawake-install:wideawake.yaml');
   const file = path.join(s.tmpdir, 'message.txt');
   fs.writeFileSync(file, `Install Wideawake 0.1.0\n\n${yaml}\nPrincipal-words: "install it" (2026-12-01)\n`);
-  const envB = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir };
+  const envB = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir, ...DEV_TOOLS };
   const r = spawnSync(
     process.execPath,
     [path.join(s.copy.dir, 'core', 'scripts', 'test', 'land-at.mjs'), '2026-12-01', 'install', '--from', upstream, '-F', file],
@@ -110,7 +111,7 @@ test('init run from a copy that is not the installed folder ends its refusal wit
   const s = emptyHomeRefusal('0.1.0');
   const there = path.join(s.homeB, '.wideawake', 'versions', '0.1.0');
   fs.mkdirSync(there, { recursive: true });
-  const env = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir };
+  const env = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir, ...DEV_TOOLS };
   const r = spawnSync(process.execPath, [path.join(s.copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: s.repo, env, encoding: 'utf8', timeout: 120_000,
   });
@@ -127,7 +128,7 @@ test('land install run from a copy that is not the installed folder ends its ref
   const s = emptyHomeRefusal('0.1.0');
   const there = path.join(s.homeB, '.wideawake', 'versions', '0.1.0');
   const upstream = wideawakeRepo([{ version: '0.1.0', hash: s.copy.hash }]);
-  const envA = { PATH: '/usr/bin:/bin', HOME: s.homeA, TMPDIR: s.tmpdir };
+  const envA = { PATH: '/usr/bin:/bin', HOME: s.homeA, TMPDIR: s.tmpdir, ...DEV_TOOLS };
   const init = spawnSync(process.execPath, [path.join(s.copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers()], {
     cwd: s.repo, env: envA, encoding: 'utf8', timeout: 120_000,
   });
@@ -137,7 +138,7 @@ test('land install run from a copy that is not the installed folder ends its ref
   const file = path.join(s.tmpdir, 'message.txt');
   fs.writeFileSync(file, `Install Wideawake 0.1.0\n\n${yaml}\nPrincipal-words: "install it" (2026-12-01)\n`);
   fs.mkdirSync(there, { recursive: true });
-  const envB = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir };
+  const envB = { PATH: '/usr/bin:/bin', HOME: s.homeB, TMPDIR: s.tmpdir, ...DEV_TOOLS };
   const r = spawnSync(
     process.execPath,
     [path.join(s.copy.dir, 'core', 'scripts', 'test', 'land-at.mjs'), '2026-12-01', 'install', '--from', upstream, '-F', file],

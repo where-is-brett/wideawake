@@ -177,7 +177,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   }
 }
 
-/** `guard restore`: one line out; 0 restored, 1 refused. */
+/**
+ * `guard restore`: one line out, and one more for each thing that was moved besides main: a second name of it, HEAD,
+ * rules in .git/info/attributes; 0 restored, 1 refused.
+ */
 function runRestore(dir: string, deps: CliDeps, log: (l: string) => void): number {
   const out = deps.out ?? ((l: string) => console.log(l));
   let pins;
@@ -193,6 +196,7 @@ function runRestore(dir: string, deps: CliDeps, log: (l: string) => void): numbe
     return 1;
   }
   out(`restored: main is back at the signed head${r.stray === undefined ? '' : `; the stray commits are on ${r.stray}`}`);
+  for (const line of r.told ?? []) out(line);
   return 0;
 }
 
