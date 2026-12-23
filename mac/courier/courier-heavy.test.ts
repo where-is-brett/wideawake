@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { answerId } from './answers-body.ts';
-import { runZsh } from './harness.ts';
+import { passThroughPlutil, runZsh, writeStandIn } from './harness.ts';
+import type { Stops } from './harness.ts';
+import { exampleDisplay } from '../../format/example-display.ts';
 import { stage1World } from './fake-site.ts';
 
 // The courier fetches /mac/heavy: approvals the site holds become files in spool/heavy, and one receipt names them.
@@ -31,8 +33,8 @@ const waitingHeavy = (n: number | string) => `{"messages":0,"answers":0,"pending
 const names = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort() : []);
 
 /** A world with a display up (so the courier has a project), heavy on in the waiting body, and the given approvals served. */
-function withHeavy(list: Approval[] | string, count: number | string = Array.isArray(list) ? list.length : 1) {
-  const w = stage1World({ extraSettings: ['heavy=on'] });
+function withHeavy(list: Approval[] | string, count: number | string = Array.isArray(list) ? list.length : 1, stops: Stops = 'real') {
+  const w = stage1World({ extraSettings: ['heavy=on'], stops });
   w.display();
   w.can('GET_mac_waiting.body', waitingHeavy(count));
   w.can('GET_mac_heavy.body', typeof list === 'string' ? list : heavyBody(list));
@@ -40,9 +42,14 @@ function withHeavy(list: Approval[] | string, count: number | string = Array.isA
   return w;
 }
 
+// Every start of plutil in the one run of the 20 full approvals: the small display's check, the waiting reply,
+// the approvals' checks and their files, and the receipt.
+const PLUTIL_STARTS = 1_488;
+
 const heavyDir = (w: ReturnType<typeof stage1World>) => join(w.spool, 'heavy');
 
 describe('two approvals', { timeout: 120_000 }, () => {
+  // A usual delivery of a few approvals: this row keeps the courier's real clock.
   it('give two files, two flagged ids and one receipt naming both', () => {
     const list = [approval(1), approval(2)];
     const w = withHeavy(list);
@@ -106,7 +113,7 @@ describe('heavy off', { timeout: 120_000 }, () => {
 
   it('a waiting body without heavy gives no fetch and a log line without heavy=', () => {
     const w = stage1World();
-    w.display();
+    w.display(exampleDisplay);
     w.can('GET_mac_waiting.body', '{"messages":0,"answers":0,"pendingKey":0}');
     w.run();
     expect(w.sent()).toEqual(['PUT display', 'GET waiting']);
@@ -611,6 +618,8 @@ describe('later cases 1', { timeout: 280_000 }, () => {
     expect(w.lastLine()).not.toContain('heavy=');
   });
 
+  // The clock is lifted: how long this takes is the Mac's load as much as the courier. So this row does not show that
+  // such a body is checked within the courier's 20 seconds. The count of plutil starts holds its work instead.
   it('20 full approvals near 1 MiB are taken', () => {
     const full = (i: number) =>
       approval(i, {
@@ -621,11 +630,15 @@ describe('later cases 1', { timeout: 280_000 }, () => {
     const body = heavyBody(list);
     expect(body.length).toBeGreaterThan(1_000_000);
     expect(body.length).toBeLessThan(1_048_576);
-    const w = withHeavy(body, 20);
+    const w = withHeavy(body, 20, 'lifted');
+    const log = join(w.root, 'plutil.log');
+    writeStandIn(join(w.path, 'plutil'), passThroughPlutil(log));
     w.run();
     expect(w.field('heavy')).toBe('20');
     expect(names(heavyDir(w))).toHaveLength(20);
     expect(JSON.parse(readFileSync(join(heavyDir(w), `${answerId(7)}.json`), 'utf8'))).toEqual(list[7]);
+    const starts = readFileSync(log, 'utf8').split('\n').filter((l) => l !== '').length;
+    expect(starts).toBeLessThanOrEqual(PLUTIL_STARTS);
   });
 });
 

@@ -96,7 +96,7 @@ const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/
 const ODD_SPACE = /(?! )\p{Zs}|[\p{Co}\p{Cn}]/u;
 
 // A path is shown as itself only when it has no control or invisible character and the path scan finds nothing in it.
-function shown(p: string, lists: Lists): string {
+export function shown(p: string, lists: Lists): string {
   if (
     !p.startsWith('path-sha256:') &&
     !p.includes(': ') &&

@@ -1,4 +1,4 @@
-import { getMacAnswers, postAnswer, postHeld, postMacReceipts, postStop, postWithdraw } from '../answer-routes.ts';
+import { getMacAnswers, postAnswer, postHeld, postMacReceipts, postNow, postStop, postWithdraw } from '../answer-routes.ts';
 import type { Which } from '../pulse.ts';
 import type { RouteSlot } from './types.ts';
 
@@ -18,6 +18,13 @@ const afterWithdraw = async (res: Response): Promise<Which | null> => {
   return b !== null && b.state === 'withdrawn' ? 'page' : null;
 };
 
+// A let-go answer is news to the page and to the Mac.
+const afterNow = async (res: Response): Promise<Which | null> => {
+  if (res.status !== 200) return null;
+  const b = await bodyOf(res);
+  return b !== null && b.state === 'released' ? 'both' : null;
+};
+
 const afterReceipts = async (res: Response): Promise<Which | null> => {
   if (res.status !== 200) return null;
   const b = await bodyOf(res);
@@ -30,6 +37,7 @@ export const slot: RouteSlot = {
     { method: 'POST', path: /^\/api\/answers$/, setting: 'ANSWERS', handle: postAnswer, bumps: 'both' },
     { method: 'POST', path: /^\/api\/answers\/held$/, setting: 'ANSWERS', handle: postHeld },
     { method: 'POST', path: /^\/api\/answers\/withdraw$/, setting: 'ANSWERS', handle: postWithdraw, bumps: afterWithdraw },
+    { method: 'POST', path: /^\/api\/answers\/now$/, setting: 'ANSWERS', sendNow: true, handle: postNow, bumps: afterNow },
   ],
   mac: [
     { method: 'GET', path: /^\/mac\/answers$/, setting: 'ANSWERS', handle: getMacAnswers },

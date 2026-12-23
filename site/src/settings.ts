@@ -1,7 +1,7 @@
 import { ID_RE } from '../../format/display.ts';
 import { DEFAULT_DAY_TIME_ZONE, base64urlDecode, checkTimeZone, fingerprint, parseAnswerKey } from '../../format/contract.js';
 import type { AnswerKey, Sha256 } from '../../format/contract.js';
-import { LEAD_AUTHOR } from './store.ts';
+import { LEAD_AUTHOR, STAND_IN_AUTHOR } from './store.ts';
 export { notSetUp, withHeaders } from './headers.ts';
 
 export interface Reader {
@@ -33,6 +33,10 @@ export interface Settings {
   dayTimeZone: string | null;
   /** PLAN is exactly `on`; present only then. */
   plan?: true;
+  /** LIVE is exactly `on`, with chat and answering on and no reader labelled `stand-in`; present only then, and only from `readSettingsChecked`. */
+  live?: true;
+  /** SEND_NOW is exactly `on`, with answering on; present only then, and only from `readSettingsChecked`. */
+  sendNow?: true;
 }
 
 /** What a route that needs the day answers (500) when DAY_TIME_ZONE is there and is not a time zone. */
@@ -77,6 +81,8 @@ interface Read {
   settings: Settings;
   wantAnswers: boolean;
   wantCheckOff: boolean;
+  wantLive: boolean;
+  wantSendNow: boolean;
   rawKey: unknown;
 }
 
@@ -110,6 +116,9 @@ function readAll(env: Record<string, unknown>): Read {
     settings: { core, mac, project, chat, siteHost, registration, answers: null, checkOff: false, heavy: env.HEAVY === 'on', dayTimeZone: env.DAY_TIME_ZONE === undefined ? DEFAULT_DAY_TIME_ZONE : checkTimeZone(env.DAY_TIME_ZONE), ...(env.PLAN === 'on' ? { plan: true as const } : {}) },
     wantAnswers,
     wantCheckOff: checkOffOn,
+    // Off while a reader is labelled as a copy's replies are stored, so the two never carry one name.
+    wantLive: chat && env.LIVE === 'on' && !readers?.some((r) => r.label === STAND_IN_AUTHOR),
+    wantSendNow: env.SEND_NOW === 'on',
     rawKey,
   };
 }
@@ -155,6 +164,8 @@ export async function readSettingsChecked(env: Record<string, unknown>, sha256: 
       ...settings,
       answers: { key: { fingerprint: worked, spki: k.spki, from: k.from, until: null } },
       checkOff: read.wantCheckOff,
+      ...(read.wantLive ? { live: true as const } : {}),
+      ...(read.wantSendNow ? { sendNow: true as const } : {}),
     };
   } catch {
     return settings;

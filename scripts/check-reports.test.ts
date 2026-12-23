@@ -67,6 +67,12 @@ function nestedRun(reports: string | undefined) {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.CHECK_REPORTS;
   if (reports !== undefined) env.CHECK_REPORTS = reports;
+  // Plain text on every machine: colour codes would split the summary the rows look for.
+  delete env.FORCE_COLOR;
+  // Vitest prints differently, and without colour, when one of these says that a program runs it.
+  delete env.CLAUDECODE;
+  delete env.AI_AGENT;
+  env.NO_COLOR = '1';
   return spawnSync('npx', ['vitest', 'run', '--config', 'vitest.config.ts', smallFile], { cwd: repoRoot, encoding: 'utf8', env });
 }
 

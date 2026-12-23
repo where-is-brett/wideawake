@@ -413,4 +413,64 @@ describe('restore', () => {
     expect(r.ok).toBe(false);
     expect((r as { why: string }).why).toContain('symbolic ref');
   });
+
+  // ---- main taken by its exact name ----
+
+  test('main gone and a tag named refs/heads/main: refused with the reason, and nothing is made or moved', () => {
+    const w = world();
+    git(w.repo, 'update-ref', 'refs/tags/refs/heads/main', w.c0);
+    git(w.repo, 'update-ref', '-d', 'refs/heads/main');
+    const r = restore(w.p);
+    expect(r).toEqual({ ok: false, why: 'refs/heads/main is not a commit; the .git folder was cleaned and main is unchanged' });
+    expect(git(w.repo, 'for-each-ref', '--format=%(refname)')).toBe('refs/tags/refs/heads/main');
+  });
+
+  test('a branch Main beside a packed main: refused, and not told as restored', () => {
+    const w = world();
+    const hand = commit(w.repo, 'hand.txt', 'hand');
+    git(w.repo, 'pack-refs', '--all');
+    git(w.repo, 'update-ref', 'refs/heads/Main', w.c1);
+    // On a disk that ignores case, git now looks main up as Main: the checkout at that commit is clean.
+    git(w.repo, 'reset', '-q', '--hard', w.c1);
+    const r = restore(w.p);
+    expect(r.ok).toBe(false);
+    expect((r as { why: string }).why).toMatch(/^a branch has the name main in other letters: refs\/heads\/Main; .*main is unchanged$/);
+    expect(git(w.repo, 'branch', '--list', 'stray/*')).toBe('');
+    expect(readFileSync(join(w.repo, '.git', 'packed-refs'), 'utf8')).toContain(`${hand} refs/heads/main`);
+  });
+
+  test('only a branch Main, which a disk that ignores case also finds as main: refused in the same words', () => {
+    const w = world();
+    renameSync(join(w.repo, '.git', 'refs', 'heads', 'main'), join(w.repo, '.git', 'refs', 'heads', 'aside'));
+    renameSync(join(w.repo, '.git', 'refs', 'heads', 'aside'), join(w.repo, '.git', 'refs', 'heads', 'Main'));
+    const r = restore(w.p);
+    expect((r as { why: string }).why).toMatch(/^a branch has the name main in other letters: refs\/heads\/Main; /);
+    expect(git(w.repo, 'for-each-ref', '--format=%(objectname) %(refname)')).toBe(`${w.c1} refs/heads/Main`);
+  });
+
+  test.each([
+    ['the same commit: main moves, the commit is kept, and the duplicate is named', false],
+    ['two commits: refused, and nothing is moved', true],
+  ])('main packed twice, %s', (_name, differ) => {
+    const w = world();
+    const hand = commit(w.repo, 'hand.txt', 'hand');
+    git(w.repo, 'pack-refs', '--all');
+    const packed = join(w.repo, '.git', 'packed-refs');
+    const line = `${hand} refs/heads/main\n`;
+    const second = differ ? `${w.c0} refs/heads/main\n` : line;
+    // The hand commit is the one git looks up in both cases, so the checkout is clean.
+    writeFileSync(packed, readFileSync(packed, 'utf8').replace(line, second + line));
+    if (git(w.repo, 'rev-parse', 'refs/heads/main') !== hand) writeFileSync(packed, readFileSync(packed, 'utf8').replace(second + line, line + second));
+    expect(git(w.repo, 'rev-parse', 'refs/heads/main')).toBe(hand);
+    const r = restore(w.p);
+    expect(r.ok).toBe(false);
+    if (differ) {
+      expect((r as { why: string }).why).toMatch(/^refs\/heads\/main is not a commit; .*main is unchanged$/);
+      expect(git(w.repo, 'branch', '--list', 'stray/*')).toBe('');
+    } else {
+      expect((r as { why: string }).why).toMatch(/^signs left: packed-duplicate; .*main was moved to the head$/);
+      expect(readFileSync(join(w.repo, '.git', 'refs', 'heads', 'main'), 'utf8')).toBe(`${w.c1}\n`);
+      expect(git(w.repo, 'for-each-ref', '--format=%(objectname)', 'refs/heads/stray/')).toBe(hand);
+    }
+  });
 });

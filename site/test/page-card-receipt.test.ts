@@ -290,7 +290,7 @@ describe('a live mark past the budget', { timeout: 120_000 }, () => {
     await settle();
     expect(lines().some((l) => l!.startsWith(W30_START))).toBe(false);
     // A read-back is asked about as a 409 used is: the Worker does not hold it, so the site could not store it.
-    expect(lines().at(-1)).toBe('Not delivered: the site could not store it. Confirm again. Dismiss');
+    expect(lines().at(-1)).toBe('Not delivered: the site could not store it. Answer again. Dismiss');
     // The line says Confirm again, so Confirm is there.
     expect(confirms()).toHaveLength(1);
     // "Your answers" lists the 20 honest answers, each under the gone title, and one row for the refused one, "Not

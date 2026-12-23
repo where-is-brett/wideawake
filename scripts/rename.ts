@@ -21,6 +21,7 @@ export type ClassName =
   | 'camel'
   | 'display'
   | 'command'
+  | 'package'
   | 'installed'
   | 'record'
   | 'unsorted';
@@ -83,6 +84,14 @@ function isInstalledString(b: string, a: string, line: string): boolean {
   return /(?<![\w.])join\(/.test(line) || /\breaddirSync\(/.test(line) || /(['"`])courier\1/.test(line);
 }
 
+// The package that a project installs: its name in a manifest written in code, the word given to npx, and its import
+// path inside a regex, where the slash is escaped. An import path in plain code is sorted by its slash, as installed.
+function isPackageName(b: string, a: string): boolean {
+  if (/^\\\//.test(a)) return /['"|(]$/.test(b);
+  const quote = b.slice(-1);
+  return /^['"]$/.test(quote) && a.startsWith(quote) && /(?:\bname: |['"]--no-install['"], )['"]$/.test(b);
+}
+
 function classify(t: string, b: string, a: string, line: string, f: Forms, owner: Owner): ClassName {
   const keptOk = owner !== 'name';
   const renameOk = owner !== 'identifier';
@@ -108,7 +117,8 @@ function classify(t: string, b: string, a: string, line: string, f: Forms, owner
     if (t === f.pascal && !endsWord(b) && (/^([A-Za-z0-9]|-[A-Z])/.test(a) || f.pascal !== f.display)) return 'pascal';
     if (t === f.camel && !endsWord(b) && (/^[A-Z0-9]/.test(a) || f.camel !== f.slug)) return 'camel';
     if (t === f.display && !startsWord(a) && (!endsWord(b) || /\\[rnt]$/.test(b))) return 'display';
-    if (slug && !endsWord(b) && (/^ (\[--|(fetch|init|install|doctor|preview|build|allowance|chat|lead|selftest|push|answers|answer-key|heavy)\b)/.test(a) || (b.endsWith('`') && a.startsWith('`')) || /bin\/$/.test(b))) return 'command';
+    if (slug && alone && isPackageName(b, a)) return 'package';
+    if (slug && !endsWord(b) && (/^ (\[--|\(\[a-z|(fetch|init|install|doctor|preview|build|allowance|chat|lead|selftest|push|answers|answer-key|heavy)\b)/.test(a) || (b.endsWith('`') && a.startsWith('`')) || /bin\/$/.test(b))) return 'command';
     if (
       slug &&
       alone &&
@@ -187,6 +197,7 @@ export function rewriteText(path: string, text: string, cfg: RenameConfig, to: F
     camel: to.camel,
     display: to.display,
     command: to.slug,
+    package: to.slug,
     installed: to.slug,
   };
   let out = text;
@@ -321,7 +332,7 @@ export function planRename(root: string, newName: string, opts: RenameOpts): Pla
   const collisions: { label: string; re: RegExp }[] = [{ label: newName, re: new RegExp(patternOf(newName), 'i') }];
   if (opts.display !== undefined) collisions.push({ label: to.display, re: new RegExp(escapeRe(to.display), 'i') });
   // A hit inside a span that the scanner sorts as the current name, in a class that is renamed, goes away with the run.
-  const RENAMED = new Set<ClassName>(['environment', 'pascal', 'camel', 'display', 'command', 'installed']);
+  const RENAMED = new Set<ClassName>(['environment', 'pascal', 'camel', 'display', 'command', 'package', 'installed']);
   if (ids) for (const c of KEPT_CLASSES) RENAMED.add(c);
   const collide = (where: string, text: string, withLine: boolean, occurrences: Located[]): void => {
     const spans = occurrences.filter((o) => RENAMED.has(o.cls));

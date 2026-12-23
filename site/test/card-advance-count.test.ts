@@ -200,7 +200,7 @@ describe.each(MODES)('answers that need him again, $mode', (m: Mode) => {
       await refuse(1, ITEM, 'read-back');
       expect(askedHeld()).toEqual([[ID(1)]]);
       expect(heldEntriesForTests().map((e) => e.state)).toEqual(['refused']);
-      expect(lineFor(ITEM)?.line.textContent).toBe('Not delivered: the site could not store it. Confirm again. Dismiss');
+      expect(lineFor(ITEM)?.line.textContent).toBe('Not delivered: the site could not store it. Answer again. Dismiss');
       expect(lineFor(ITEM)?.confirm).toBe(true);
       expect(ids()).toEqual([ITEM]);
       // With no vocabulary to name the place, nothing differs: the same line, with Confirm, counted.
@@ -208,7 +208,7 @@ describe.each(MODES)('answers that need him again, $mode', (m: Mode) => {
       holdFakes();
       keepState(onState({ display: { ...exampleDisplayV2, vocab: { coordinator: 'the coordinator' } } }));
       await refuse(2, OTHER, 'read-back', 1);
-      expect(lineFor(OTHER)?.line.textContent).toBe('Not delivered: the site could not store it. Confirm again. Dismiss');
+      expect(lineFor(OTHER)?.line.textContent).toBe('Not delivered: the site could not store it. Answer again. Dismiss');
       expect(ids()).toEqual([OTHER]);
     });
 

@@ -178,11 +178,9 @@ function open(more, items) {
   };
   // The menu stays through a hashchange only while the hash, as read when the event is handled, is the one it opened
   // on, and it and More are both still in the page (events queued before More opened can arrive after it). Any other
-  // hashchange closes it. The rule leans on the router's hashchange listener (added once the router's first refresh
-  // has finished) running before this one (added at opening) and replacing More; the case "a hashchange reporting the
-  // opening hash closes the menu when the card was redrawn" pins it. The real router's draw replaces all of #app's
-  // children, the menu and its layer with them, so a menu opened before the router's listener was added is left
-  // orphaned only until their next event.
+  // hashchange closes it. The rule leans on the router's hashchange listener (added when `load` begins, so it is there
+  // before any menu can be opened) running before this one (added at opening) and replacing More; the case "a
+  // hashchange reporting the opening hash closes the menu when the card was redrawn" pins it.
   const openedAt = location.hash;
   const onHash = () => {
     if (location.hash === openedAt && menu.isConnected && more.isConnected) return;

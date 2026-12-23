@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { takesRunningNode } from './clean-node.mjs';
+import { nodeChainProblems } from '../lib/install-record.mjs';
 import { dirHash } from '../lib/version.mjs';
 import { mkTmp } from './land-kit.mjs';
 import { versionCopy } from './install-kit.mjs';
@@ -88,9 +90,9 @@ export function makeSource(version, { edit = {}, bulk = 0, parent } = {}) {
 }
 
 // A source folder holding this repository's own core/ and a VERSION, made by install-kit's
-// versionCopy, at its physical path, its folders 755.
-export function repoSource(version) {
-  const { dir: given } = versionCopy(mkTmp('home-'), version);
+// versionCopy (which `edit` is given to), at its physical path, its folders 755.
+export function repoSource(version, { edit } = {}) {
+  const { dir: given } = versionCopy(mkTmp('home-'), version, { edit });
   const dir = fs.realpathSync(given);
   dirs755(dir);
   const { hash, problems } = dirHash(dir, { scope: true });
@@ -146,10 +148,17 @@ export function printArgs(root, s, { session = SESSION, from = s.dir, version = 
 
 const baseEnv = (env = {}, pathValue = '/usr/bin:/bin') => ({ PATH: pathValue, TMPDIR: process.env.TMPDIR ?? '/tmp', ...env });
 
+// Every result goes through here: a refusal of the running Node's own chain leaves the row (clean-node.mjs).
+// A row that names another administrator than the chain's own asks for a refusal, so it is never left.
+function ran(args, r) {
+  if (args[args.indexOf('--test-admin') + 1] === String(ADMIN)) takesRunningNode(args, r, { problems: () => nodeChainProblems(process.execPath, { owners: [0, me, ADMIN] }) });
+  return r;
+}
+
 // The installer is run as `/bin/sh -p <file>`, which is what its first line makes of it.
 export function runInstaller(args, { input = '', env, pathValue } = {}) {
   const r = spawnSync('/bin/sh', ['-p', INSTALLER, ...args], { input, encoding: 'utf8', env: baseEnv(env, pathValue), timeout: 120_000 });
-  return { status: r.status, signal: r.signal, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  return ran(args, { status: r.status, signal: r.signal, stdout: r.stdout ?? '', stderr: r.stderr ?? '' });
 }
 
 function startInstaller(args, env) {
@@ -173,27 +182,31 @@ export async function runWithHook(args, input, hook, env) {
   }
   hook();
   child.stdin.end(input);
-  return done;
+  return ran(args, await done);
 }
 
-// Answers at once, polls lstat for `partial` (at most 60 s), sends `signal` (SIGTERM unless given)
+// Answers at once, polls lstat for `partial` (at most 60 s, or until the installer has ended), sends `signal` (SIGTERM unless given)
 // when it is there.
 export async function runThenTerm(args, input, partial, { signal = 'SIGTERM', env } = {}) {
   const { child, done } = startInstaller(args, env);
   child.stdin.end(input);
+  let ended = false;
+  done.then(() => (ended = true));
   const t0 = Date.now();
   let found = false;
   while (Date.now() - t0 < 60_000) {
+    const last = ended;
     try {
       fs.lstatSync(partial);
       found = true;
       break;
     } catch {
+      if (last) break;
       await sleep(5);
     }
   }
   if (found) child.kill(signal);
-  const r = await done;
+  const r = ran(args, await done);
   return { ...r, found };
 }
 

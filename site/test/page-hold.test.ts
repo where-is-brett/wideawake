@@ -483,7 +483,7 @@ describe.each(MODES)('the hold, $mode', (m) => {
       expect(got!.line.textContent).toBe('Waiting to send No, email only. Cancel');
     } else {
       expect(got!.confirm).toBe(true);
-      expect(got!.line.textContent).toBe((line === 'W11' ? W11 : line === 'UNSTORED' ? 'Not delivered: the site could not store it. Confirm again.' : ROW8[line as 'SIGNATURE' | 'OFF']) + ' Dismiss');
+      expect(got!.line.textContent).toBe((line === 'W11' ? W11 : line === 'UNSTORED' ? 'Not delivered: the site could not store it. Answer again.' : ROW8[line as 'SIGNATURE' | 'OFF']) + ' Dismiss');
     }
     expect(vk.drops).toEqual(want.error === 'ended' ? ['ended'] : []);
     // The drop of an ended visit is made before the last change call.

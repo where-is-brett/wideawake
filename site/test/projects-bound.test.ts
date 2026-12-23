@@ -145,6 +145,9 @@ const ANSWERS: Record<string, Case> = {
   putPendingKey: { arg: true, call: (s, p) => answersOf(s).putPendingKey(p, 'spki', 'fp', NOW) },
   pendingKey: { arg: true, call: (s, p) => answersOf(s).pendingKey(p) },
   pendingSince: { arg: true, call: (s, p) => answersOf(s).pendingSince('session', p, FROM) },
+  release: { arg: true, call: (s, p) => answersOf(s).release(p, ANSWER[0]!) },
+  releasedOf: { arg: true, call: (s, p) => answersOf(s).releasedOf(p, [ANSWER[0]!]) },
+  canRelease: { arg: true, call: (s, p) => answersOf(s).canRelease(p) },
 };
 
 const HEAVY: Record<string, Case> = {

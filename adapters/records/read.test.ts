@@ -209,6 +209,79 @@ describe('refusals, one line each', () => {
   });
 });
 
+describe('main by its exact name, and nothing in its place', () => {
+  // The five names git tries for refs/heads/main when main is gone.
+  const SIBLINGS = ['refs/refs/heads/main', 'refs/tags/refs/heads/main', 'refs/heads/refs/heads/main', 'refs/remotes/refs/heads/main', 'refs/remotes/refs/heads/main/HEAD'];
+  for (const sibling of SIBLINGS) {
+    it(`main renamed and ${sibling} there: no branch main`, () => {
+      const repo = project();
+      const commit = mainOf(repo);
+      git(repo, 'branch', '-m', 'main', 'trunk');
+      git(repo, 'update-ref', sibling, commit);
+      // An ordinary look-up takes the sibling for main.
+      expect(git(repo, 'rev-parse', '--verify', 'refs/heads/main^{commit}')).toBe(commit);
+      expect(refused(repo)).toBe(`${repo}: no branch main`);
+    });
+  }
+
+  it('a tag named refs/heads/main beside main, on another commit: main is read', () => {
+    const repo = project();
+    const first = mainOf(repo);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'later');
+    git(repo, 'tag', 'refs/heads/main', first);
+    expect(mainOf(repo)).not.toBe(first);
+    expect(readFolder(repo, NOW)).toEqual(expected(repo));
+  });
+
+  it('only a branch below the name, main/side: no branch main', () => {
+    const repo = project();
+    git(repo, 'branch', '-m', 'main', 'trunk');
+    git(repo, 'branch', 'main/side');
+    expect(refused(repo)).toBe(`${repo}: no branch main`);
+  });
+
+  it('main as a symbolic ref to another branch is refused, in words', () => {
+    const repo = project();
+    git(repo, 'branch', 'trunk', 'main');
+    expect(readFolder(repo, NOW)).toEqual(expected(repo));
+    git(repo, 'symbolic-ref', 'refs/heads/main', 'refs/heads/trunk');
+    expect(refused(repo)).toBe(`${repo}: main is a symbolic ref, not a branch of its own`);
+  });
+
+  // Skipped where the file system is case-sensitive.
+  const upper = scratch();
+  writeFileSync(join(upper, 'a'), '');
+  it.skipIf(!existsSync(join(upper, 'A')))('a main that git lists and cannot look up cannot be read', () => {
+    const repo = project();
+    git(repo, 'pack-refs', '--all');
+    expect(readFolder(repo, NOW)).toEqual(expected(repo));
+    writeFileSync(join(repo, '.git/refs/heads/MAIN'), 'not a commit\n');
+    expect(refused(repo)).toBe(`${repo}: main cannot be read`);
+  });
+
+  it('a second branch named Main beside a packed main is refused, and its commit is not shown', () => {
+    const repo = project();
+    git(repo, 'pack-refs', '--all');
+    git(repo, 'checkout', '-q', '-b', 'Main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'on the second branch');
+    expect(refused(repo)).toBe(`${repo}: a second branch stands beside main under nearly the same name`);
+  });
+
+  it('a main that holds a tag object is refused, in words', () => {
+    const repo = project();
+    git(repo, 'tag', '-a', '-m', 'note', 'note');
+    writeFileSync(join(repo, '.git/refs/heads/main'), `${git(repo, 'rev-parse', 'refs/tags/note')}\n`);
+    expect(refused(repo)).toBe(`${repo}: main does not hold a commit`);
+  });
+
+  it('a packed main, with another branch checked out, is read', () => {
+    const repo = project();
+    git(repo, 'checkout', '-q', '-b', 'other');
+    git(repo, 'pack-refs', '--all');
+    expect(readFolder(repo, NOW)).toEqual(expected(repo));
+  });
+});
+
 describe('the same folder by other names', () => {
   it('a symbolic link to the top folder', () => {
     const repo = project();
@@ -263,6 +336,12 @@ describe('a repository of another object format', () => {
   }
 
   it.skipIf(!made)('is refused with the SHA-1 line (skipped where git cannot make a sha256 repository)', () => {
+    expect(refused(repo)).toBe(`${repo}: main's commit is not 40 characters; the display takes a SHA-1 commit`);
+  });
+
+  it.skipIf(!made)('and so is one whose main is a symbolic ref (skipped likewise)', () => {
+    git(repo, 'branch', '-m', 'main', 'trunk');
+    git(repo, 'symbolic-ref', 'refs/heads/main', 'refs/heads/trunk');
     expect(refused(repo)).toBe(`${repo}: main's commit is not 40 characters; the display takes a SHA-1 commit`);
   });
 });

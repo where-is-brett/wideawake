@@ -104,6 +104,9 @@ export function requiredSettings(template: string): { deny: string[]; ask: strin
   return { deny: strings(dig(t, 'permissions.deny')), ask: strings(dig(t, 'permissions.ask')), flags };
 }
 
+// Ask entries that the template's deny list has replaced. Adding the new entries alone would leave them standing.
+const REPLACED_ASKS = ['Bash(git -c *)', 'Bash(git config *hooksPath*)'];
+
 function isPlain(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -167,6 +170,7 @@ export function managedSettingsRow(p: Probe, list: MachineList, template: string
   const ownership = new Set<string>(g.problems);
   let merged: unknown = {};
   let badJson = false;
+  const replaced: [entry: string, at: string][] = [];
 
   // The drop-in folder itself, even when empty: a session that can write it can add a file later.
   const dir = dropInFolder(file);
@@ -205,6 +209,8 @@ export function managedSettingsRow(p: Probe, list: MachineList, template: string
       continue;
     }
     merged = merge(merged, parsed);
+    const asks = dig(parsed, 'permissions.ask');
+    if (Array.isArray(asks)) for (const e of REPLACED_ASKS) if (asks.includes(e)) replaced.push([e, show(f)]);
   }
 
   for (const m of ownership) detail.push(m);
@@ -230,6 +236,10 @@ export function managedSettingsRow(p: Probe, list: MachineList, template: string
     detail.push(...entryProblems);
     if (entryProblems.length > 0) {
       you.push(`${ADMIN}add the missing entries to '${file}' from machine/templates/managed-settings.json`);
+    }
+    for (const [entry, at] of replaced) {
+      detail.push(`replaced ask entry still there: ${entry}`);
+      you.push(`${ADMIN}take ${entry} out of the ask list in '${at}'; the deny list covers it now`);
     }
   }
 

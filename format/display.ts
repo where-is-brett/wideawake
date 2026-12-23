@@ -10,10 +10,10 @@ export type FieldName = (typeof FIELD_ORDER)[number];
 export interface Field { name: FieldName; text: string }
 export interface NewsLine { day: string; text: string }
 export interface Track { stages: string[]; current: number }
-export interface Group { id: string; name: string; track: Track; working: string; waitsOn: string; news: NewsLine[] }
+export interface Group { id: string; name: string; track: Track; working: string; waitsOn: string; news: NewsLine[]; place?: number }
 export interface Item { id: string; group: string | null; order: number; answerAt: string; fields: Field[]; waiting: number; offersNone?: true; replaces?: string }
 export interface Reworked { id: string; group: string | null; text: string; day: string; replaces: string | null; replacedBy: string | null }
-export interface Decided { id: string; group: string | null; text: string; day: string }
+export interface Decided { id: string; group: string | null; text: string; day: string; by?: 'principal' | 'coordinator'; question?: string; why?: string }
 export interface UsageRow { label: string; input: number; cachedRead: number; cacheWrite: number; output: number }
 export interface Usage {
   weekStart: string;
@@ -27,9 +27,13 @@ export interface HeavyEntry { key: string; project: string; action: string; grou
 export const MAX_PLAN_LIST = 20;
 export const MAX_PLAN_TEXT = 200;
 export const MAX_PLAN_COUNT = 10_000;
-export interface PlanNow { id: string; title: string; done: number; total: number }
+export const MAX_PLAN_PIECES = 40, MAX_PLAN_SHORT = 28, MAX_PLAN_PAST = 20, MAX_WAITS = 10, MAX_PLACE = 39;
+export type PieceState = 'done' | 'building' | 'todo';
+export interface PlanPiece { id: string; title: string; group: string | null; state: PieceState; day: string | null; waits: string[] }
+export interface PlanPast { id: string; title: string; day: string }
+export interface PlanNow { id: string; title: string; done: number; total: number; short?: string; pieces?: PlanPiece[] }
 export interface PlanNext { id: string; title: string }
-export interface Plan { now: PlanNow | null; next: PlanNext[]; later: string[] }
+export interface Plan { now: PlanNow | null; next: PlanNext[]; later: string[]; past?: PlanPast[]; asks?: string[] }
 export interface Display {
   format: 1 | 2;
   project: { id: string; name: string };
@@ -208,10 +212,13 @@ function heavyList(v: unknown, projectId: string): HeavyEntry[] {
   });
 }
 
-function planText(v: unknown, path: string): string {
+const has = (o: Obj, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+const PIECE_STATES: readonly PieceState[] = ['done', 'building', 'todo'];
+
+function planText(v: unknown, path: string, max: number = MAX_PLAN_TEXT): string {
   const s = str(v, path);
   if (!/\S/.test(s)) return bad(path, 'must hold a visible character');
-  if (s.length > MAX_PLAN_TEXT) return bad(path, `longer than ${MAX_PLAN_TEXT} characters`);
+  if (s.length > max) return bad(path, `longer than ${max} characters`);
   return s;
 }
 function planCount(v: unknown, path: string): number {
@@ -220,24 +227,56 @@ function planCount(v: unknown, path: string): number {
   if (v > MAX_PLAN_COUNT) return bad(path, `more than ${MAX_PLAN_COUNT}`);
   return v;
 }
-function planBlock(v: unknown): Plan {
-  const o = obj(v, 'plan', ['now', 'next', 'later']);
+/** A function that takes each id once. */
+function idOnce(): (x: unknown, p: string) => string {
   const ids = new Set<string>();
-  const planId = (x: unknown, p: string): string => {
+  return (x, p) => {
     const id = matching(x, p, ID_RE);
     if (ids.has(id)) bad(p, 'duplicate id');
     ids.add(id);
     return id;
   };
+}
+/** Ids of items waited on; one that names no waiting item refuses nothing. */
+function waitList(v: unknown, path: string): string[] {
+  const raw = arr(v, path);
+  if (raw.length > MAX_WAITS) bad(path, `more than ${MAX_WAITS} entries`);
+  return list(raw, path, idOnce());
+}
+function planPieces(v: unknown, planId: (x: unknown, p: string) => string): PlanPiece[] {
+  const raw = arr(v, 'plan.now.pieces');
+  if (raw.length < 1 || raw.length > MAX_PLAN_PIECES) bad('plan.now.pieces', `must hold 1 to ${MAX_PLAN_PIECES}`);
+  return list(raw, 'plan.now.pieces', (x, p): PlanPiece => {
+    const e = obj(x, p, ['id', 'title', 'group', 'state', 'day', 'waits']);
+    const id = planId(e.id, `${p}.id`);
+    const title = planText(e.title, `${p}.title`);
+    const group = e.group === null ? null : matching(e.group, `${p}.group`, ID_RE);
+    const state = PIECE_STATES.find((s) => s === e.state);
+    if (state === undefined) return bad(`${p}.state`, 'must be done, building or todo');
+    if (state !== 'done' && e.day !== null) bad(`${p}.day`, 'must be null until it is done');
+    const when = e.day === null ? null : day(e.day, `${p}.day`);
+    return { id, title, group, state, day: when, waits: waitList(e.waits, `${p}.waits`) };
+  });
+}
+function planBlock(v: unknown): Plan {
+  const o = obj(v, 'plan', ['now', 'next', 'later'], ['past', 'asks']);
+  const planId = idOnce();
   let now: PlanNow | null = null;
   if (o.now !== null) {
-    const n = obj(o.now, 'plan.now', ['id', 'title', 'done', 'total']);
+    const n = obj(o.now, 'plan.now', ['id', 'title', 'done', 'total'], ['short', 'pieces']);
     const id = planId(n.id, 'plan.now.id');
     const title = planText(n.title, 'plan.now.title');
     const done = planCount(n.done, 'plan.now.done');
     const total = planCount(n.total, 'plan.now.total');
     if (done > total) bad('plan.now.done', 'is more than total');
     now = { id, title, done, total };
+    if (has(n, 'short')) now.short = planText(n.short, 'plan.now.short', MAX_PLAN_SHORT);
+    if (has(n, 'pieces')) {
+      const pieces = planPieces(n.pieces, planId);
+      if (pieces.length !== total) bad('plan.now.pieces', 'are not as many as total');
+      if (pieces.filter((x) => x.state === 'done').length !== done) bad('plan.now.pieces', 'are not as many done as done');
+      now.pieces = pieces;
+    }
   }
   const nextRaw = arr(o.next, 'plan.next');
   if (nextRaw.length > MAX_PLAN_LIST) bad('plan.next', `more than ${MAX_PLAN_LIST} entries`);
@@ -248,8 +287,25 @@ function planBlock(v: unknown): Plan {
   const laterRaw = arr(o.later, 'plan.later');
   if (laterRaw.length > MAX_PLAN_LIST) bad('plan.later', `more than ${MAX_PLAN_LIST} entries`);
   const later = list(laterRaw, 'plan.later', planText);
-  return { now, next, later };
+  const plan: Plan = { now, next, later };
+  if (has(o, 'past')) {
+    const pastRaw = arr(o.past, 'plan.past');
+    if (pastRaw.length > MAX_PLAN_PAST) bad('plan.past', `more than ${MAX_PLAN_PAST} entries`);
+    plan.past = list(pastRaw, 'plan.past', (x, p): PlanPast => {
+      const e = obj(x, p, ['id', 'title', 'day']);
+      return { id: planId(e.id, `${p}.id`), title: planText(e.title, `${p}.title`), day: day(e.day, `${p}.day`) };
+    });
+  }
+  if (has(o, 'asks')) plan.asks = waitList(o.asks, 'plan.asks');
+  return plan;
 }
+
+function decidedBy(v: unknown, path: string): NonNullable<Decided['by']> {
+  if (v !== 'principal' && v !== 'coordinator') return bad(path, 'must be principal or coordinator');
+  return v;
+}
+// These are a decided entry's own keys, not the contract's field names; display-v2.test.ts holds the latter.
+const DECIDED_MORE = { by: decidedBy, question: str, why: str };
 
 function check(value: unknown): { display: Display; version: 1 | 2 } {
   // On format 2, heavy is an optional key; on format 1 it stays an unexpected key.
@@ -300,8 +356,9 @@ function check(value: unknown): { display: Display; version: 1 | 2 } {
   if (Object.prototype.hasOwnProperty.call(vo, 'noneOption')) vocab.noneOption = str(vo.noneOption, 'vocab.noneOption');
 
   const groupIds = new Set<string>();
+  const places = new Set<number>();
   const groups = list(o.groups, 'groups', (x, p): Group => {
-    const g = obj(x, p, ['id', 'name', 'track', 'working', 'waitsOn', 'news']);
+    const g = obj(x, p, ['id', 'name', 'track', 'working', 'waitsOn', 'news'], version === 2 ? ['place'] : []);
     const id = matching(g.id, `${p}.id`, ID_RE);
     if (groupIds.has(id)) bad(`${p}.id`, 'duplicate id');
     groupIds.add(id);
@@ -310,7 +367,7 @@ function check(value: unknown): { display: Display; version: 1 | 2 } {
     if (typeof t.current !== 'number' || !Number.isInteger(t.current) || t.current < -1 || t.current > stages.length - 1) {
       bad(`${p}.track.current`, `must be an integer from -1 to ${stages.length - 1}`);
     }
-    return {
+    const group: Group = {
       id,
       name: str(g.name, `${p}.name`),
       track: { stages, current: t.current as number },
@@ -321,7 +378,18 @@ function check(value: unknown): { display: Display; version: 1 | 2 } {
         return { day: day(l.day, `${q}.day`), text: str(l.text, `${q}.text`) };
       }),
     };
+    if (has(g, 'place')) {
+      const place = g.place;
+      if (typeof place !== 'number' || !Number.isInteger(place) || place < 0 || place > MAX_PLACE) {
+        return bad(`${p}.place`, `must be a whole number from 0 to ${MAX_PLACE}`);
+      }
+      if (places.has(place)) bad(`${p}.place`, 'is used twice');
+      places.add(place);
+      group.place = place;
+    }
+    return group;
   });
+  if (places.size !== 0 && places.size !== groups.length) bad('groups', 'some have a place and some do not');
 
   const groupRef = (v: unknown, p: string): string | null => {
     if (v === null) return null;
@@ -406,11 +474,15 @@ function check(value: unknown): { display: Display; version: 1 | 2 } {
 
   const decidedIds = new Set<string>();
   const decided = list(o.decided, 'decided', (x, p): Decided => {
-    const d = obj(x, p, ['id', 'group', 'text', 'day']);
+    const d = obj(x, p, ['id', 'group', 'text', 'day'], version === 2 ? Object.keys(DECIDED_MORE) : []);
     const id = matching(d.id, `${p}.id`, ID_RE);
     if (decidedIds.has(id)) bad(`${p}.id`, 'duplicate id');
     decidedIds.add(id);
-    return { id, group: groupRef(d.group, `${p}.group`), text: str(d.text, `${p}.text`), day: day(d.day, `${p}.day`) };
+    const entry: Decided = { id, group: groupRef(d.group, `${p}.group`), text: str(d.text, `${p}.text`), day: day(d.day, `${p}.day`) };
+    for (const k of Object.keys(DECIDED_MORE) as (keyof typeof DECIDED_MORE)[]) {
+      if (has(d, k)) Object.assign(entry, { [k]: DECIDED_MORE[k](d[k], `${p}.${k}`) });
+    }
+    return entry;
   });
 
   const display: Display = { format: version, project, built, vocab, groups, items, decided, usage: usage(o.usage, 'usage') };

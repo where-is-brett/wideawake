@@ -83,6 +83,71 @@ describe("scripts/check names an adapter that has no deploy configuration", () =
   });
 });
 
+describe("scripts/check runs the origins check where there is one", () => {
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made) rmSync(d, { recursive: true, force: true });
+  });
+
+  // A copy of scripts/check with stubs for npm, node and npx. The node stub says what it was asked to run,
+  // and plays the extra check: a long list, and a flagged line when it is to fail.
+  function run(present: boolean, status: number, args: string[] = []) {
+    const tmp = mkdtempSync(join(tmpdir(), "check-origins-"));
+    made.push(tmp);
+    mkdirSync(join(tmp, "scripts"));
+    copyFileSync(join(root, "scripts", "check"), join(tmp, "scripts", "check"));
+    if (present) writeFileSync(join(tmp, "scripts", "origins.ts"), "");
+    const stubs = join(tmp, "stubs");
+    mkdirSync(stubs);
+    const origins = [
+      'if [ "$1" = scripts/origins.ts ]; then',
+      ...(status === 0 ? [] : ["  echo 'docs/made-up.md:3: notice: a made-up line'"]),
+      "  echo 'known: first.md (own: made up)'",
+      "  echo 'known: second.md (own: made up)'",
+      "  echo 'not scanned: 4 files'",
+      "  echo 'not read: 0 files'",
+      `  exit ${status}`,
+      "fi",
+    ].join("\n");
+    for (const name of ["npm", "node", "npx"]) {
+      writeFileSync(join(stubs, name), `#!/bin/sh\necho "ran ${name} $1"\n${name === "node" ? origins : ""}\nexit 0\n`);
+      chmodSync(join(stubs, name), 0o755);
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stubs}:${process.env.PATH ?? ""}`, TMPDIR: tmp };
+    delete env.CHECK_REPORTS;
+    const r = spawnSync("/bin/bash", [join(tmp, "scripts", "check"), ...args], { encoding: "utf8", env });
+    return { status: r.status, lines: `${r.stdout}${r.stderr}`.split("\n").filter((l) => l !== "") };
+  }
+
+  it("without the file, runs nothing of it", () => {
+    const r = run(false, 1);
+    expect(r.status).toBe(0);
+    expect(r.lines.join("\n")).not.toContain("origins");
+    expect(r.lines).toContain("ran node scripts/installed-files.ts");
+  });
+
+  it("with the file, runs it right after the names check and prints its last lines only", () => {
+    for (const args of [[], ["--part", "rest"]]) {
+      const r = run(true, 0, args);
+      expect(r.status).toBe(0);
+      const at = r.lines.indexOf("ran node scripts/no-project-names.ts");
+      expect(r.lines.slice(at + 1, at + 4), args.join(" ")).toEqual([
+        "not scanned: 4 files",
+        "not read: 0 files",
+        "ran node scripts/installed-files.ts",
+      ]);
+    }
+  });
+
+  it("when it fails, says what it flagged and stops", () => {
+    const r = run(true, 1);
+    expect(r.status).toBe(1);
+    expect(r.lines).toContain("docs/made-up.md:3: notice: a made-up line");
+    expect(r.lines.join("\n")).not.toContain("known:");
+    expect(r.lines.join("\n")).not.toContain("installed-files");
+  });
+});
+
 describe("scripts/preview", () => {
   it("exists, is executable by its owner and starts with the bash shebang", () => {
     const mode = statSync(previewPath).mode;

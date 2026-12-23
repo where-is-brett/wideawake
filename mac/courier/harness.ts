@@ -40,21 +40,40 @@ const DEFAULT_LAUNCHCTL = `case "$1" in
 esac
 exit 0`;
 
+// macOS holds the first start of a script whose text it has not seen for about 0.2 s, and most stand-ins hold the row's own folder.
+const AS_SH = '#!/bin/sh\n. "$0.body"\n';
+
+/** Writes one stand-in at `file`. A `/bin/sh` one is two files: its text in `<file>.body`, and `<file>` with the same bytes every time, which reads it in. A text with another first line is written as it is. */
+export function writeStandIn(file: string, text: string): void {
+  const whole = text.startsWith('#!') ? text : `#!/bin/sh\n${text}\n`;
+  if (whole.startsWith('#!/bin/sh\n')) writeFileSync(`${file}.body`, whole);
+  writeFileSync(file, whole.startsWith('#!/bin/sh\n') ? AS_SH : whole);
+  chmodSync(file, 0o755);
+}
+
 /** Writes executable fakes into `<dir>/fakes` (name -> script text) and returns that folder. A `launchctl` fake is always there; one given replaces the default. */
 export function fakeBin(dir: string, fakes: Record<string, string>): string {
   const bin = join(dir, 'fakes');
   mkdirSync(bin, { recursive: true });
-  for (const [name, text] of Object.entries({ launchctl: DEFAULT_LAUNCHCTL, ...fakes })) {
-    const file = join(bin, name);
-    writeFileSync(file, text.startsWith('#!') ? text : `#!/bin/sh\n${text}\n`);
-    chmodSync(file, 0o755);
-  }
+  for (const [name, text] of Object.entries({ launchctl: DEFAULT_LAUNCHCTL, ...fakes })) writeStandIn(join(bin, name), text);
   return bin;
 }
 
-/** A fake `plutil` that appends its arguments, one call a line, to `log` and runs the real one. */
+/** A fake `plutil` that appends its arguments, one call a line, to `log` and runs the real one. A line break inside an argument is logged as a space, so the lines count the starts. */
 export function passThroughPlutil(log: string): string {
-  return `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec /usr/bin/plutil "$@"\n`;
+  return `#!/bin/sh
+line="$*"
+nl='
+'
+while :; do
+  case $line in
+    *"$nl"*) line="\${line%%"$nl"*} \${line#*"$nl"}" ;;
+    *) break ;;
+  esac
+done
+printf '%s\\n' "$line" >> '${log}'
+exec /usr/bin/plutil "$@"
+`;
 }
 
 export interface RunOptions {

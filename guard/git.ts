@@ -23,6 +23,9 @@ const GLOBALS = [
   'gc.auto=0',
   '-c',
   'log.showSignature=false',
+  // No commit-graph: a changed one could give a commit other parents and so make it a step forward.
+  '-c',
+  'core.commitGraph=false',
   // Only bundles are fetched, by path; git's own guard against local-path transports is not wanted here.
   '-c',
   'protocol.file.allow=always',
@@ -46,6 +49,8 @@ export function gitGuardEnv(work: string): Record<string, string> {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: '1',
+    // Nor a grafts file, which changes the parents too. A path that cannot be there, because git warns about any file it can open.
+    GIT_GRAFT_FILE: '/dev/null/none',
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
     HOME: home,

@@ -9,7 +9,9 @@ import type { MadeUpKey } from '../../format/test-p256.ts';
 import type { KeySource } from '../src/access.ts';
 import { newReverifyCache } from '../src/answers-store.ts';
 import { heavyStore } from '../src/heavy-store.ts';
+import { liveStore } from '../src/live-store.ts';
 import { webcryptoSha256, webcryptoVerifyDer, webcryptoVerifyRaw } from '../src/passkey.ts';
+import type { RoomPort } from '../src/room-port.ts';
 import { makeHandler } from '../src/routes.ts';
 import { d1Store } from '../src/store.ts';
 import type { D1Like } from '../src/store.ts';
@@ -29,6 +31,7 @@ const EXP_S = 60_000_000_000;
 const iss = `https://${TEAM}`;
 const SCHEMA_PULSE = readFileSync(join(import.meta.dirname, '..', 'schema-pulse.sql'), 'utf8');
 const SCHEMA_HEAVY = readFileSync(join(import.meta.dirname, '..', 'schema-heavy.sql'), 'utf8');
+const SCHEMA_LIVE = readFileSync(join(import.meta.dirname, '..', 'schema-live.sql'), 'utf8');
 
 /** Each project's made-up machine key id. */
 export const MAC_KEY_ID: Record<Project, string> = { alpha: 'a1'.repeat(16) + '.access', beta: 'b2'.repeat(16) + '.access' };
@@ -47,8 +50,12 @@ export interface WorldOptions {
   pulse?: boolean;
   /** The heavy store and its tables, over the same database (the pulse table comes with it). */
   heavy?: boolean;
+  /** The live chat's store and tables, over the same database. */
+  live?: boolean;
   /** The handler's `unlockedForTests`: no lock gate. */
   unlocked?: boolean;
+  /** The rooms of the live lines; missing, the handler has none. */
+  rooms?: (project: string) => RoomPort;
   /** What a held read sleeps through; the clock moves only when the caller moves it with `advance`. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -91,6 +98,7 @@ export async function projectsWorld(opts: WorldOptions = {}) {
   const wired = opts.pulse === true || opts.heavy === true;
   if (wired) t.raw.exec(SCHEMA_PULSE);
   if (opts.heavy === true) t.raw.exec(SCHEMA_HEAVY);
+  if (opts.live === true) t.raw.exec(SCHEMA_LIVE);
   const handler = makeHandler({
     store,
     keys,
@@ -105,8 +113,10 @@ export async function projectsWorld(opts: WorldOptions = {}) {
     answering: { db, cache: newReverifyCache(), sha256: webcryptoSha256, verifyDer: webcryptoVerifyDer, verifyRaw: webcryptoVerifyRaw, newId: () => idOf(++n) },
     ...(wired ? { db } : {}),
     ...(opts.heavy === true ? { heavy: heavyStore(db) } : {}),
+    ...(opts.live === true ? { live: liveStore(db) } : {}),
     ...(opts.unlocked === true ? { unlockedForTests: true as const } : {}),
     ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
+    ...(opts.rooms !== undefined ? { rooms: opts.rooms } : {}),
   });
 
   const entries = [

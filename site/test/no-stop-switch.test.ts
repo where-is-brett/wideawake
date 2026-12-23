@@ -24,7 +24,7 @@ import { SLOTS, load } from '../public/app/router.js';
 const T0 = new Date('2026-12-03T10:00:00Z'); // a whole second: the Worker cuts its time to seconds
 const ITEM = 'v2-tap';
 const ANSWERS_PATH = '/api/answers';
-const W11_TEXT = 'Not delivered: answering had closed. Confirm again to open it.';
+const W11_TEXT = 'Not delivered: answering had closed. Answer again to open it.';
 const MODES = ['on', 'off'] as const;
 type Mode = (typeof MODES)[number];
 

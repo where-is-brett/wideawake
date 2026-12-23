@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { base64urlEncode, fingerprint } from '../../../format/contract.js';
+import type { Decided, Plan } from '../../../format/display.ts';
 import { madeUpKey } from '../../../format/test-p256.ts';
 import type { KeySource } from '../../src/access.ts';
 import type { D1Like } from '../../src/store.ts';
+import { lookAssets } from '../../src/look-assets.ts';
 import { newReverifyCache } from '../../src/answers-store.ts';
 import { newId, webcryptoSha256, webcryptoVerifyDer, webcryptoVerifyRaw } from '../../src/passkey.ts';
 import { makeHandler } from '../../src/routes.ts';
@@ -49,11 +51,11 @@ const TYPES: Record<string, string> = {
   svg: 'image/svg+xml',
 };
 
-/** A stand-in for the Worker's assets: only real files under site/public, and `/` as index.html. */
+/** A stand-in for the Worker's assets: only real files under site/public, and `/` and the look's two pages as their index.html. */
 async function assetsFetch(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
   if (path === '/index.html') return new Response(null, { status: 307, headers: { Location: '/' } });
-  const rel = path === '/' ? 'index.html' : path.slice(1);
+  const rel = path === '/' || path === '/look/' || path === '/look/list/' ? `${path.slice(1)}index.html` : path.slice(1);
   const notFound = () => new Response('Not found', { status: 404 });
   if (!/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(rel) || rel.split('/').some((p) => p === '.' || p === '..')) return notFound();
   try {
@@ -65,8 +67,65 @@ async function assetsFetch(req: Request): Promise<Response> {
   }
 }
 
-/** Without `locked: true` the handler is built with the lock's test seam on. */
-export async function makeWorld(o: { answering: Answering | boolean; now?: () => number; locked?: true }): Promise<World> {
+/** A made-up plan, so that the look's goal can be seen. */
+const HARNESS_PLAN: Plan = {
+  now: {
+    id: 'h-plan',
+    title: 'The welcome page',
+    short: 'Welcome page',
+    done: 3,
+    total: 5,
+    pieces: [
+      { id: 'h-piece-1', title: 'The greeting', group: 'h-tap-group', state: 'done', day: '2026-11-24', waits: [] },
+      { id: 'h-piece-2', title: 'The sample text', group: 'h-session-group', state: 'done', day: '2026-11-27', waits: [] },
+      { id: 'h-piece-3', title: 'The page frame', group: null, state: 'done', day: '2026-11-30', waits: [] },
+      { id: 'h-piece-4', title: 'The sample date', group: 'h-confirm-group', state: 'building', day: null, waits: ['h-confirm'] },
+      { id: 'h-piece-5', title: 'The closing line', group: 'h-barred-group', state: 'todo', day: null, waits: [] },
+    ],
+  },
+  next: [{ id: 'h-next', title: 'The sample reminders' }],
+  later: ['A second language'],
+  past: [{ id: 'h-past', title: 'The sample pictures', day: '2026-11-18' }],
+  asks: ['h-session'],
+};
+
+/** Who decided the display's own entries, and what was asked; one that is not named here is the coordinator's, with no more. */
+const HARNESS_DECIDED_BY: Record<string, Pick<Decided, 'by' | 'question' | 'why'>> = {
+  'd-1': { by: 'principal', question: 'One page or three steps?', why: 'Fewer taps on a phone.' },
+  'h-decided': { by: 'coordinator', question: 'What should the sample title say?', why: 'The short title fits on one line.' },
+};
+
+/** Made-up entries that join them, so that both lists of the look's Decided page have several. */
+const HARNESS_DECIDED_MORE: Decided[] = [
+  {
+    id: 'h-decided-2',
+    group: 'h-session-group',
+    text: 'The sample text stays in plain words.',
+    day: '2026-12-01',
+    by: 'principal',
+    question:
+      'Should the sample text on the welcome page keep its plain words for every reader, or should it change with the time of day, the season and the page the reader came from?',
+    why: 'One text is easier to keep right.',
+  },
+  {
+    id: 'h-decided-3',
+    group: 'h-tap-group',
+    text: 'The greeting comes before the picture.',
+    day: '2026-11-30',
+    by: 'coordinator',
+    question: 'What comes first on the welcome page?',
+    why: 'The greeting is **the first thing** a reader looks for, and `h1` belongs at the top.',
+  },
+];
+
+/** The harness's decided entries, each with who decided it: with one that does not say, the page draws a single list. */
+const harnessDecided = (own: Decided[]): Decided[] => [
+  ...own.map((d): Decided => ({ ...d, by: 'coordinator', ...HARNESS_DECIDED_BY[d.id] })),
+  ...HARNESS_DECIDED_MORE,
+];
+
+/** Without `locked: true` the handler is built with the lock's test seam on. With `look: true` the new look is on. */
+export async function makeWorld(o: { answering: Answering | boolean; now?: () => number; locked?: true; look?: true }): Promise<World> {
   const mode: Answering = o.answering === true ? 'on' : o.answering === false ? 'off' : o.answering;
   const now = o.now ?? Date.now;
   const team = await makeTeam();
@@ -97,13 +156,17 @@ export async function makeWorld(o: { answering: Answering | boolean; now?: () =>
   } else if (mode === 'register') {
     env.REGISTRATION = 'on';
   }
+  if (o.look === true) {
+    env.LOOK = 'on';
+    env.PLAN = 'on';
+  }
 
   const handler = makeHandler({
     store: d1Store(t.db),
     keys,
     now,
     newId: () => crypto.randomUUID(),
-    assets: { fetch: assetsFetch },
+    assets: lookAssets({ fetch: assetsFetch }, env),
     ...(mode !== 'off'
       ? {
           answering: {
@@ -159,7 +222,9 @@ export async function makeWorld(o: { answering: Answering | boolean; now?: () =>
     origin: (host) => `http://${host}`,
   };
 
-  const put = await macFetch('/mac/display', { method: 'PUT', body: JSON.stringify(harnessDisplay()) });
+  const base = harnessDisplay();
+  const display = o.look === true ? { ...base, plan: HARNESS_PLAN, decided: harnessDecided(base.decided) } : base;
+  const put = await macFetch('/mac/display', { method: 'PUT', body: JSON.stringify(display) });
   if (put.status !== 204) throw new Error(`display not stored: ${put.status}`);
   return world;
 }

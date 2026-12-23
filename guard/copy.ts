@@ -5,11 +5,15 @@ import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitGuard, gitGuardAsync, type GitOptions } from './git.ts';
+import { commitOfMain } from './main-commit.ts';
 import type { Pins } from './pins.ts';
 
 export const GITHUB_API = 'https://api.github.com';
 const LOCAL_API = /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/;
-const TOKEN_SHAPE = /^ghs_[A-Za-z0-9]{20,}$/;
+// GitHub's published pattern for an installation token, held to the whole string. It covers both forms: the short
+// opaque one, and ghs_APPID_JWT, which is about 520 characters long and varies. GitHub states no maximum; this one
+// is 2048 characters, prefix included.
+const TOKEN_SHAPE = /^ghs_[A-Za-z0-9._-]{36,2044}$/;
 const TOKEN_REFRESH_MARGIN_MS = 300_000;
 
 const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v), 'utf8').toString('base64url');
@@ -189,9 +193,13 @@ export async function pushSigned(c: CopyContext, tokenFn: () => Promise<string>)
   const behind = Math.max(0, total - confirmed);
   // The guard main is read in the same synchronous step as the ledger snapshot above, and that very commit is pushed:
   // the pair on the remote is one the guard held at one moment, whatever happens to main while the token is fetched.
+  // The pins allow no other mainRef than refs/heads/main.
   let main: string;
   try {
-    main = (c.run ?? gitGuard)(c.guardRepo, ['rev-parse', '--verify', `${c.target.mainRef}^{commit}`], { work: c.work }).trim();
+    const git = (args: string[]): string => (c.run ?? gitGuard)(c.guardRepo, args, { work: c.work });
+    main = commitOfMain(git);
+    // The rule reads only the object's type. This reads the commit whole, and git then holds it against its hash.
+    git(['rev-parse', '--verify', `${main}^{commit}`]);
   } catch {
     return { pushed: false, behind, error: 'push-failed' };
   }
@@ -210,7 +218,8 @@ export async function pushSigned(c: CopyContext, tokenFn: () => Promise<string>)
         extraEnv: {
           GIT_CONFIG_COUNT: '2',
           GIT_CONFIG_KEY_0: `http.${c.target.url}.extraHeader`,
-          GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
+          // GitHub's git address takes the token as a password, for the user name x-access-token.
+          GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
           GIT_CONFIG_KEY_1: 'http.followRedirects',
           GIT_CONFIG_VALUE_1: 'false',
         },

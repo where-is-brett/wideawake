@@ -191,7 +191,7 @@ describe('a display', () => {
 
   it('carries text as data, not code', () => {
     const marker = join(dir, 'MARKER-display');
-    const nasty = `$(touch ${marker}) \`touch ${marker}\` %s %d\n"q" \\n $MARKER \${HOME}`;
+    const nasty = `$(touch MARKER-display) \`touch MARKER-display\` %s %d\n"q" \\n $MARKER \${HOME}`; // no temp path here: its digits could read as a phone number
     const d = display();
     d.items[0]!.fields[0]!.text = nasty;
     expect(verdict('display', d)).toBe('0 ok');

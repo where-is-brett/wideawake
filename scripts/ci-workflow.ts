@@ -1,206 +1,216 @@
-// Checks the CI workflow file against a strict subset of YAML and refuses everything outside it.
-// No YAML library: any line this reader does not understand is itself a finding.
+// Holds each of the two workflow files to one exact text: check.yml, built here from the parts of scripts/check,
+// and release.yml. Any other text is refused: the first line that differs is named, and for check.yml what is
+// dangerous in it is named as well.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import { PARTS } from './check-parts.ts';
+
+const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+const SETUP_NODE = 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0';
+const UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2';
+const DOWNLOAD = 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2';
 const ACTIONS = ['actions/checkout', 'actions/setup-node'];
-const RUN_LINES = ['npm ci --ignore-scripts', 'scripts/check', 'node scripts/test-count.ts ${{ runner.temp }}/reports'];
-const EXPRESSIONS = ['runner.temp', 'github.workflow', 'github.ref'];
-const TOP_KEYS = ['name', 'on', 'permissions', 'concurrency', 'jobs'];
-const JOB_KEYS = ['runs-on', 'timeout-minutes', 'steps'];
-const STEP_KEYS = ['name', 'uses', 'with', 'run', 'env'];
-const WITH_KEYS = ['persist-credentials', 'fetch-depth', 'node-version', 'package-manager-cache'];
-const ENV_KEYS = ['WRANGLER_SEND_METRICS', 'CHECK_REPORTS'];
-const MAX_MINUTES = 360;
-const NODE_VERSION_LINE = "          node-version: '26'";
+// The core's installer tests need a Node that the account running them cannot write. This is the one use of sudo.
+const ROOT_NODE = 'sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node';
 
-interface Step {
-  keys: Record<string, string>;
-  with: Record<string, string>;
-  env: Record<string, string>;
+const HEADER = `# Runs scripts/check on hosted runners for every pull request and every push to main or to a piece branch:
+# seven macOS jobs side by side, one for each part in scripts/check-parts.ts, each with its test totals.
+# The job named check is the one result: it is green only if all seven succeeded.
+# It has no secret and no deploy step, and its token is read-only.
+# scripts/ci-workflow.ts builds this file and refuses any other text.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - piece/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: \${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: \${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+`;
+
+const partJob = (part: string): string => `  ${part}:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: ${CHECKOUT}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: ${SETUP_NODE}
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: ${ROOT_NODE}
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part ${part}
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: \${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts \${{ runner.temp }}/reports --part ${part}
+`;
+
+// GitHub counts a skipped job as passed, so this one runs always and looks at each result itself.
+const resultJob = (parts: string[]): string => `  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs:
+${parts.map((p) => `      - ${p}\n`).join('')}    if: \${{ always() }}
+    steps:
+      - name: Every part succeeded
+        run: test "\${{ join(needs.*.result, ' ') }}" = "${parts.map(() => 'success').join(' ')}"
+`;
+
+export function workflowText(): string {
+  const parts = PARTS.map((p) => p.name);
+  return HEADER + parts.map(partJob).join('') + resultJob(parts);
 }
 
-// The fixed step list, without the step names (a name is free text, but is still scanned).
-const PLAN_STEPS: Step[] = [
-  { keys: { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: '' }, with: { 'persist-credentials': 'false', 'fetch-depth': '0' }, env: {} },
-  { keys: { uses: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce', with: '' }, with: { 'node-version': "'26'", 'package-manager-cache': 'false' }, env: {} },
-  { keys: { run: 'npm ci --ignore-scripts' }, with: {}, env: {} },
-  { keys: { run: 'scripts/check', env: '' }, with: {}, env: { WRANGLER_SEND_METRICS: 'false', CHECK_REPORTS: '${{ runner.temp }}/reports' } },
-  { keys: { run: 'node scripts/test-count.ts ${{ runner.temp }}/reports' }, with: {}, env: {} },
-];
+// The job page holds the one token that can write, so it has no checkout and no code of this repository.
+const RELEASE = `# Makes the release page of a version: the git bundle to install from, its SHA-256 and the change log's section.
+# Only a pushed tag v* starts it, and a rule on GitHub lets only the owner create tags.
+# The token that can write is in the job page alone, which checks nothing out and runs no code from this repository.
+name: release
 
-function canon(s: Step): string {
-  const sorted = (o: Record<string, string>) => Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const { name: _name, ...keys } = s.keys;
-  return JSON.stringify([sorted(keys), sorted(s.with), sorted(s.env)]);
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+concurrency:
+  group: \${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: ${CHECKOUT}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Make the bundle and the notes
+        run: scripts/release-files "$GITHUB_REF_NAME" out
+      - name: Hand them to the next job
+        uses: ${UPLOAD}
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: files
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the bundle and the notes
+        uses: ${DOWNLOAD}
+        with:
+          name: release
+      - name: Make the release page
+        run: gh release create "$GITHUB_REF_NAME" "wideawake-\${GITHUB_REF_NAME#v}.bundle" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Wideawake \${GITHUB_REF_NAME#v}" --notes-file notes.md
+        env:
+          GH_TOKEN: \${{ github.token }}
+`;
+
+export function releaseText(): string {
+  return RELEASE;
 }
 
-interface Frame {
-  keyIndent: number;
-  key: string;
+// The finding for a text that is not the expected one: its first line that differs.
+function difference(text: string, expected: string): string[] {
+  if (text === expected) return [];
+  const got = text.split('\n');
+  const want = expected.split('\n');
+  let first = 0;
+  while (first < got.length && first < want.length && got[first] === want[first]) first += 1;
+  return [`line ${first + 1}: differs from the expected workflow`];
 }
 
 export function checkWorkflow(text: string): string[] {
+  const found = difference(text, workflowText());
+  return found.length === 0 ? [] : [...found, ...dangers(text)];
+}
+
+export function checkRelease(text: string): string[] {
+  return difference(text, releaseText());
+}
+
+// Names what is dangerous in a text that is already refused. It is not a YAML reader: it follows keys by indent.
+function dangers(text: string): string[] {
   const findings: string[] = [];
   const found = (n: number, msg: string) => findings.push(n > 0 ? `line ${n}: ${msg}` : msg);
+  const stack: Array<{ indent: number; key: string }> = [];
+  let contentsRead = false;
 
-  const seenTop = new Set<string>();
-  let sawPullRequest = false;
-  let sawPush = false;
-  const pushBranches: string[] = [];
-  let permissionsContents: string | undefined;
-  let jobCount = 0;
-  let sawRunsOn = false;
-  let timeout: number | undefined;
-  const stack: Frame[] = [];
-  const steps: Step[] = [];
-  const seenKeys = new Set<string>();
-  const scalarTops = new Set<string>();
-
-  const lines = text.split('\n');
-  lines.forEach((raw, i) => {
+  text.split('\n').forEach((raw, i) => {
     const n = i + 1;
-    if (raw.includes('\t')) { found(n, 'a tab'); return; }
-    // Only plain printable ASCII: no carriage return, no unusual line break, no NUL, no look-alike letter.
-    if ([...raw].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) > 0x7e)) { found(n, 'a character outside plain ASCII text'); return; }
-    if ((raw.includes("'") || raw.includes('"')) && raw !== NODE_VERSION_LINE) found(n, 'a quote');
     // Secrets and the token are refused anywhere, comments included.
-    if (/secrets|GITHUB_TOKEN/i.test(raw)) found(n, 'secrets or a token');
-    const trimmed = raw.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) return;
-    if (trimmed === '---' || trimmed === '...' || trimmed.startsWith('--- ')) { found(n, 'a document marker'); return; }
-
-    // Split off a trailing comment; only a `uses:` line may rely on it.
-    let body = raw.replace(/\s+$/, '');
+    if (/secrets|GITHUB_TOKEN|github\.token/i.test(raw)) found(n, 'secrets or a token');
+    let body = raw.trimEnd();
+    if (body.trimStart().startsWith('#')) return;
+    // Looked for before a comment is cut: a hash inside quotes starts none. The one allowed use of the tool's
+    // name is the line that switches its metrics off.
+    if (body.trim() !== 'WRANGLER_SEND_METRICS: false' && /wrangler|deploy|publish|git push|\bgh\b/i.test(body)) found(n, 'a deploy or publish word');
     let comment = '';
     const hash = body.search(/\s#/);
     if (hash >= 0) {
       comment = body.slice(hash).trim();
-      body = body.slice(0, hash).replace(/\s+$/, '');
+      body = body.slice(0, hash).trimEnd();
     }
-
     if (/self-hosted/i.test(body)) found(n, 'self-hosted');
-    // The one allowed use of the tool's name: the line that switches its metrics off.
-    if (body.trim() !== 'WRANGLER_SEND_METRICS: false' && /wrangler|deploy|publish|git push|\bgh\b/i.test(body)) found(n, 'a deploy or publish word');
-    const matches = [...body.matchAll(/\$\{\{(.*?)\}\}/g)];
-    for (const m of matches) {
-      if (!EXPRESSIONS.includes(m[1].trim())) found(n, `the expression ${m[0]} is not allowed`);
+
+    // A key may stand in quotes.
+    const key = /^( *)(- +)?(["']?)([A-Za-z0-9_.-]+)\3:(?: +(.*))?$/.exec(body);
+    if (!key) return;
+    const indent = key[1].length + (key[2] ?? '').length;
+    const k = key[4];
+    const value = (key[5] ?? '').trim();
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop();
+    const parents = stack.map((f) => f.key).join('.');
+    stack.push({ indent, key: k });
+
+    if (k === 'uses') checkUses(n, value, comment, found);
+    if (k === 'permissions') {
+      if (parents !== '') found(n, 'permissions outside the top level');
+      else if (value !== '') found(n, 'permissions must be a block with contents: read');
     }
-    if (body.split('${{').length - 1 !== matches.length) found(n, 'an unclosed expression');
-
-    const indent = body.length - body.trimStart().length;
-    const key = /^( *)(- +)?([A-Za-z0-9_.-]+):(?: +(.*))?$/.exec(body);
-    const item = /^( *)- +(.+)$/.exec(body);
-
-    if (!key) {
-      if (!item) { found(n, 'a line outside the subset'); return; }
-      while (stack.length > 0 && stack[stack.length - 1].keyIndent >= indent) stack.pop();
-      const path = stack.map((f) => f.key);
-      if (path.join('.') === 'on.push.branches') pushBranches.push(item[2].trim());
-      else found(n, 'a list item outside the push branches');
-      return;
+    if (parents === 'permissions') {
+      if (k === 'contents' && value === 'read') contentsRead = true;
+      else found(n, 'permissions must be exactly contents: read');
     }
-
-    const dash = key[2] ?? '';
-    const k = key[3];
-    const value = (key[4] ?? '').trim();
-    const keyIndent = indent + dash.length;
-    while (stack.length > 0 && stack[stack.length - 1].keyIndent >= keyIndent) stack.pop();
-    const path = [...stack.map((f) => f.key), k];
-    stack.push({ keyIndent, key: k });
-    const p = path.join('.');
-
-    if (path[0] === 'jobs' && path[2] === 'steps' && path.length === 4 && dash !== '') steps.push({ keys: {}, with: {}, env: {} });
-    const cur = steps[steps.length - 1];
-    const id = path[2] === 'steps' ? `${p}#${steps.length}` : p;
-    if (seenKeys.has(id)) found(n, `a duplicate key ${p}`);
-    seenKeys.add(id);
-    if (cur && path[0] === 'jobs' && path[2] === 'steps') {
-      if (path.length === 4) cur.keys[k] = value;
-      else if (path.length === 5 && (path[3] === 'with' || path[3] === 'env')) cur[path[3]][k] = value;
-    }
-
-    if (/^[|>][-+]?\d*$/.test(value)) found(n, 'a block scalar');
-    if (/^[&*!]/.test(value) || /\s[&*]\w/.test(` ${value}`)) found(n, 'an anchor, alias or tag');
-    if (/^[{[]/.test(value)) found(n, 'a flow collection');
-    if (/^[|>]/.test(value) && !/^[|>][-+]?\d*$/.test(value)) found(n, 'a block scalar');
-    if (k === 'permissions' && path.length !== 1) found(n, 'permissions outside the top level');
-
-    if (path.length === 1) {
-      if (!TOP_KEYS.includes(k)) found(n, `the top-level key ${k} is not allowed`);
-      seenTop.add(k);
-      if (value !== '') scalarTops.add(k);
-      if (k === 'permissions' && value !== '') found(n, 'permissions must be a block with contents: read');
-      if (k === 'on' && value !== '') found(n, 'on must be a block');
-      return;
-    }
-
-    if (scalarTops.has(path[0])) found(n, `a nested line under the scalar key ${path[0]}`);
-
-    switch (path[0]) {
-      case 'on':
-        if (path.length === 2) {
-          if (k === 'pull_request') { sawPullRequest = true; if (value !== '') found(n, 'pull_request takes no value'); }
-          else if (k === 'push') { sawPush = true; if (value !== '') found(n, 'push takes no value'); }
-          else found(n, `the trigger ${k} is not allowed`);
-        } else if (path[1] === 'push' && path.length === 3 && k === 'branches') {
-          if (value !== '') found(n, 'branches must be a block list');
-        } else {
-          found(n, `${p} is not allowed`);
-        }
-        break;
-      case 'permissions':
-        if (path.length === 2 && k === 'contents') permissionsContents = value;
-        else found(n, `${p} is not allowed`);
-        break;
-      case 'concurrency':
-        if (!(path.length === 2 && (k === 'group' || k === 'cancel-in-progress'))) found(n, `${p} is not allowed`);
-        break;
-      case 'jobs':
-        if (path.length === 2) {
-          jobCount += 1;
-          if (value !== '') found(n, 'a job must be a block');
-        } else if (path.length === 3) {
-          if (!JOB_KEYS.includes(k)) found(n, `the job key ${k} is not allowed`);
-          if (k === 'runs-on') {
-            sawRunsOn = true;
-            if (!/^macos-\d+$/.test(value)) found(n, 'runs-on must be a pinned macos-NN label');
-          }
-          if (k === 'timeout-minutes') {
-            if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > MAX_MINUTES) found(n, `timeout-minutes must be 1 to ${MAX_MINUTES}`);
-            else timeout = Number(value);
-          }
-          if (k === 'steps' && value !== '') found(n, 'steps must be a block list');
-        } else if (path[2] === 'steps' && path.length === 4) {
-          if (!STEP_KEYS.includes(k)) found(n, `the step key ${k} is not allowed`);
-          if (k === 'run' && !RUN_LINES.includes(value)) found(n, 'a run line that is not one of the three allowed');
-          if (k === 'uses') checkUses(n, value, comment, found);
-        } else if (path[2] === 'steps' && path.length === 5 && path[3] === 'with') {
-          if (!WITH_KEYS.includes(k)) found(n, `the with key ${k} is not allowed`);
-        } else if (path[2] === 'steps' && path.length === 5 && path[3] === 'env') {
-          if (!ENV_KEYS.includes(k)) found(n, `the env key ${k} is not allowed`);
-        } else {
-          found(n, `${p} is not allowed`);
-        }
-        break;
-      default:
-        break;
-    }
+    if (parents === '' && k === 'on' && value !== '') found(n, 'on must be a block of triggers');
+    if (parents === 'on' && k !== 'pull_request' && k !== 'push') found(n, `the trigger ${k} is not allowed`);
   });
 
-  if (steps.length !== PLAN_STEPS.length) found(0, `there must be exactly the ${PLAN_STEPS.length} steps of PLAN_STEPS`);
-  steps.forEach((s, i) => {
-    if (i < PLAN_STEPS.length && canon(s) !== canon(PLAN_STEPS[i])) found(0, `step ${i + 1} differs from PLAN_STEPS`);
-  });
-  if (!seenTop.has('on')) found(0, 'no on block');
-  if (!sawPullRequest) found(0, 'no pull_request trigger');
-  if (!sawPush) found(0, 'no push trigger');
-  else if (pushBranches.length !== 1 || pushBranches[0] !== 'main') found(0, 'push must list the branch main and no other');
-  if (!seenTop.has('permissions')) found(0, 'no top-level permissions');
-  else if (permissionsContents !== 'read') found(0, 'permissions must be exactly contents: read');
-  if (!seenTop.has('jobs') || jobCount !== 1) found(0, 'there must be exactly one job');
-  if (!sawRunsOn) found(0, 'the job has no runs-on');
-  if (timeout === undefined) found(0, 'the job has no valid timeout-minutes');
+  if (!contentsRead) found(0, 'permissions must be exactly contents: read');
   return findings;
 }
 

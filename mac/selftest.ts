@@ -473,7 +473,7 @@ function answerShapeOk(rel: string, raw: string): boolean {
   return runs === answers.length && decodedRuns === answers.length && literal.length === parsed.length && literal.every((x, i) => x === parsed[i]);
 }
 
-async function checkH4(o: Options): Promise<string> {
+export async function checkH4(o: Options): Promise<string> {
   const problems: string[] = [];
   const lp4 = logProblem(o);
   if (lp4 !== null) problems.push(lp4);

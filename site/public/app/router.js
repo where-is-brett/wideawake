@@ -239,15 +239,22 @@ export function startPulse(fetcher, refresh, now, sleep) {
 }
 
 /**
+ * @typedef {{ now: Date, arg: string | null, item: string | null, entries: Node[], rows: Node[], act: import('./write.js').Actions }} LookContext
+ * @typedef {{ node: Element, update: (state: State, ctx: LookContext) => void, leave: () => void }} Mounted
+ * @typedef {{ screens: Record<string, (state: State, ctx: LookContext) => Node | Mounted>, line?: string }} Look
+ */
+
+/**
  * Fetch the state, draw it, record the visit, and keep it fresh.
  * The state's previousVisit is the reader's last recorded visit as of the first successful GET. It is kept
  * for the whole page load, so a refetch (after the visit is posted) does not move what counts as new.
  * @param {Fetcher} fetcher
  * @param {() => void} [reload]
- * @param {PageSlot[]} [slots] only tests pass this
- * @returns {Promise<{ refresh: () => Promise<void>, state: () => State | null }>}
+ * @param {PageSlot[]} [slots] tests pass this
+ * @param {Look | null} [look] draws some of the router's own screens; where it fails, today's drawing stands
+ * @returns {Promise<{ refresh: () => Promise<void>, state: () => State | null, redraw: () => void }>} `redraw` draws the last state again
  */
-export async function load(fetcher, reload = () => location.reload(), slots = SLOTS) {
+export async function load(fetcher, reload = () => location.reload(), slots = SLOTS, look = null) {
   const root = document.getElementById('app');
   /** @type {State | null} */
   let state = null;
@@ -299,8 +306,34 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
     aboveMoved();
   };
 
+  /** True while a draw is running, and whether another was asked for meanwhile. Used only with a look. */
+  let drawing = false;
+  let askedAgain = false;
+  let drawnOnce = false;
+
+  /**
+   * Draws the last state. With a look, a draw asked for during a draw waits: one more runs after it, and what that one
+   * asks for is dropped, so the look's calls never cross and never loop.
+   */
   const draw = () => {
+    if (look === null) return paint();
+    if (drawing) {
+      askedAgain = true;
+      return;
+    }
+    drawing = true;
+    try {
+      askedAgain = false;
+      paint();
+      if (askedAgain) paint();
+    } finally {
+      drawing = false;
+    }
+  };
+
+  const paint = () => {
     if (!root) return;
+    drawnOnce = true;
     for (const slot of slots) {
       try {
         slot.beforeDraw?.(state);
@@ -311,32 +344,99 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
     try {
       if (!state) {
         forgetSwitch();
+        leaveKept();
         root.replaceChildren(unreachable(reload, slots));
         drewAbove('unreachable');
         return;
       }
-      drawScreen(root);
+      const lined = drawScreen(root);
       /** @type {HTMLElement | null} */
       const notice = failed ? refreshFailed(reload, () => void refresh(), refusedRefresh, copyMoved) : null;
       if (notice !== null) root.prepend(notice);
-      drewAbove(notice === null ? 'none' : (refusedRefresh ? 'refused' : 'failed') + (notice.querySelector('.copy-help') !== null ? ' with help' : ''));
+      const noticed = notice === null ? 'none' : (refusedRefresh ? 'refused' : 'failed') + (notice.querySelector('.copy-help') !== null ? ' with help' : '');
+      drewAbove(noticed + (lined ? ' line' : ''));
     } catch {
       forgetSwitch();
+      leaveKept();
       root.replaceChildren(unreachable(reload, slots));
       drewAbove('unreachable');
     }
   };
 
-  /** @param {HTMLElement} root */
+  /** @typedef {Look['screens'][string]} LookScreen */
+  /** The look's mounted screen on the page, or null. @type {{ screen: string, make: LookScreen, node: Element, mounted: Mounted } | null} */
+  let kept = null;
+  /** The look's functions that have failed in this load, by screen name. @type {Map<string, Set<LookScreen>>} */
+  const broken = new Map();
+
+  /** Tells the mounted screen it is going. It is forgotten first, so `leave` runs once. Never throws. */
+  const leaveKept = () => {
+    const old = kept;
+    kept = null;
+    try {
+      old?.mounted.leave();
+    } catch {
+      // a leave that throws changes nothing
+    }
+  };
+
+  /**
+   * The look's function for a screen, if it has one that has not failed; `failedBefore` when the one it has did.
+   * @param {string} screen @returns {{ make: LookScreen | null, failedBefore: boolean }}
+   */
+  const lookAt = (screen) => {
+    try {
+      const make = look?.screens[screen];
+      if (typeof make !== 'function') return { make: null, failedBefore: false };
+      return broken.get(screen)?.has(make) ? { make: null, failedBefore: true } : { make, failedBefore: false };
+    } catch {
+      return { make: null, failedBefore: false };
+    }
+  };
+
+  /**
+   * The look's drawing of a screen the router draws itself: the mounted node after its `update`, or what `make` gives.
+   * Null when either throws or gives neither a Node nor a Mounted; that function is then not called again.
+   * The look gets copies of the lists, so today's drawing still has them whole when the look fails.
+   * @param {ReturnType<typeof route>} r @param {LookScreen} make @param {Node[]} entries @param {Node[]} rows @returns {Node | null}
+   */
+  const lookScreen = (r, make, entries, rows) => {
+    try {
+      const ctx = { now: new Date(), arg: r.arg, item: r.item ?? null, entries: [...entries], rows: [...rows], act };
+      if (kept !== null) {
+        kept.mounted.update(/** @type {State} */ (state), ctx);
+        return kept.node;
+      }
+      const made = make(/** @type {State} */ (state), ctx);
+      if (made instanceof Node) return made;
+      const { node, update, leave } = made;
+      if (node instanceof Element && typeof update === 'function' && typeof leave === 'function') {
+        kept = { screen: r.screen, make, node, mounted: made };
+        return node;
+      }
+    } catch {
+      // handled below, as for a function that gives neither
+    }
+    // Marked before `leave`, which may ask for a draw.
+    broken.set(r.screen, (broken.get(r.screen) ?? new Set()).add(make));
+    leaveKept();
+    return null;
+  };
+
+  /** Draws the screen under its headers. True when it put the look's line there. @param {HTMLElement} root */
   const drawScreen = (root) => {
     const r = route(location.hash);
     notePlace(location.hash, r.screen, slotRoute(location.hash) !== null);
     const mine = slotRoute(location.hash);
+    const found = mine === null ? lookAt(r.screen) : { make: null, failedBefore: false };
+    // A mounted screen stays only for the same screen by the same function.
+    if (kept !== null && (kept.screen !== r.screen || kept.make !== found.make)) leaveKept();
     /** The slots' Settings rows and Home entries, collected only for the screen that draws them. @type {Node[]} */
     const settingsRows = [];
     /** @type {Node[]} */
     const homeEntries = [];
-    if (mine === null && (r.screen === 'settings' || r.screen === 'home')) {
+    // Today's Decided has no entries: a look that draws it gets them.
+    if (mine === null && (r.screen === 'settings' || r.screen === 'home' || (r.screen === 'decided' && found.make !== null))) {
       const part = r.screen === 'settings' ? 'settings' : 'homeEntry';
       const into = r.screen === 'settings' ? settingsRows : homeEntries;
       for (const slot of slots) {
@@ -371,6 +471,7 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
       : null;
     /** @type {Node} */
     let screen;
+    let lookFailed = found.failedBefore;
     if (mine) {
       const own = slots[SLOT_NAMES.indexOf(mine.slot)];
       const made = own?.screens?.[mine.screen];
@@ -379,7 +480,9 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
         : nothingHere();
       if (!(screen instanceof Node)) throw new Error('a slot screen gave no node');
     } else {
-      screen = make ? make() : placeholder(r.screen, r.arg);
+      const drawn = found.make === null ? null : lookScreen(r, found.make, homeEntries, settingsRows);
+      if (found.make !== null && drawn === null) lookFailed = true;
+      screen = drawn ?? (make ? make() : placeholder(r.screen, r.arg));
     }
     /** @type {Node[]} */
     const headers = [];
@@ -391,8 +494,28 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
         // a header that throws is left out
       }
     }
-    root.replaceChildren(...headers, screen);
-    if (draft) {
+    let lined = false;
+    if (lookFailed) {
+      try {
+        if (look?.line) {
+          headers.push(h('p', { class: 'status look-line' }, look.line));
+          lined = true;
+        }
+      } catch {
+        // no line then
+      }
+    }
+    if (kept === null) root.replaceChildren(...headers, screen);
+    else {
+      // The mounted node never leaves the page: the rest goes, and the new headers come in before it.
+      const { node } = kept;
+      for (const other of [...root.childNodes]) if (other !== node) other.remove();
+      if (node.parentNode === root) node.before(...headers);
+      else root.append(...headers, node);
+    }
+    // A textarea still inside the screen that stays was not touched by the draw, so there is nothing to put back. One
+    // that `update` replaced, or one gone with a failed screen, is not in it: its new self gets the draft.
+    if (draft && !kept?.node.contains(active)) {
       for (const el of root.querySelectorAll('textarea')) {
         if (el.dataset.draft === draft.key) {
           el.focus();
@@ -401,6 +524,7 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
         }
       }
     }
+    return lined;
   };
 
   /** Counts the refreshes started; only the latest one's outcome is applied, whichever answers first. */
@@ -440,9 +564,11 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
       const nextText = JSON.stringify(next);
       const stale = staleLine(next, new Date());
       const mac = JSON.stringify(macLine(next, new Date()));
-      // The Mac line is drawn only on home, so only there does its change alone call for a redraw.
-      const onHome = slotRoute(location.hash) === null && route(location.hash).screen === 'home';
-      const same = state !== null && !failed && nextText === lastText && stale === lastStale && (!onHome || mac === lastMac);
+      // Today the Mac line is drawn only on home; a look may draw it on Settings too. Only there does its change alone
+      // call for a redraw.
+      const on = slotRoute(location.hash) === null ? route(location.hash).screen : null;
+      const macDrawn = on === 'home' || (on === 'settings' && lookAt(on).make !== null);
+      const same = state !== null && !failed && nextText === lastText && stale === lastStale && (!macDrawn || mac === lastMac);
       failed = false;
       refusedRefresh = false;
       state = next;
@@ -488,18 +614,26 @@ export async function load(fetcher, reload = () => location.reload(), slots = SL
     }
   }
 
-  await refresh();
-  if (!root) return { refresh, state: () => state };
-  window.addEventListener('hashchange', draw);
-  document.addEventListener('keydown', (e) => keyDown(e, root));
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+  // Listens before the first read, which also waits for the visit note. Until a draw, that draw reads the address itself.
+  let firstReadOver = false;
+  if (root) {
+    window.addEventListener('hashchange', () => { if (drawnOnce) draw(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      // A tap meant for the phone's own screen must not land on an answer button: the guards start again, first.
+      aboveMoved();
+      // No read until the first one is over: a second would overtake it, and it would then be dropped.
+      if (!firstReadOver) return;
       void refresh();
       pulse?.restart();
-    }
-  });
+    });
+  }
+  await refresh();
+  firstReadOver = true;
+  if (!root) return { refresh, state: () => state, redraw: draw };
+  document.addEventListener('keydown', (e) => keyDown(e, root));
   setInterval(() => {
     if (document.visibilityState === 'visible') void refresh();
   }, 60000);
-  return { refresh, state: () => state };
+  return { refresh, state: () => state, redraw: draw };
 }

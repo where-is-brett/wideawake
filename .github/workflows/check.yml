@@ -1,6 +1,8 @@
-# Runs scripts/check on a hosted macOS runner for every pull request and for main,
-# then prints the test totals. It has no secret and no deploy step, and its token is read-only.
-# scripts/ci-workflow.test.ts keeps it that way.
+# Runs scripts/check on hosted runners for every pull request and every push to main or to a piece branch:
+# seven macOS jobs side by side, one for each part in scripts/check-parts.ts, each with its test totals.
+# The job named check is the one result: it is green only if all seven succeeded.
+# It has no secret and no deploy step, and its token is read-only.
+# scripts/ci-workflow.ts builds this file and refuses any other text.
 name: check
 
 on:
@@ -8,18 +10,19 @@ on:
   push:
     branches:
       - main
+      - piece/**
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check:
+  courier:
     runs-on: macos-26
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,10 +36,205 @@ jobs:
           package-manager-cache: false
       - name: Install
         run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
       - name: Check
-        run: scripts/check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part courier
         env:
           WRANGLER_SEND_METRICS: false
           CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
       - name: Count the tests
-        run: node scripts/test-count.ts ${{ runner.temp }}/reports
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part courier
+  rest:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part rest
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part rest
+  guard:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part guard
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part guard
+  core-a:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part core-a
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part core-a
+  core-b:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part core-b
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part core-b
+  core-sha256:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part core-sha256
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part core-sha256
+  core-sha256-upgrade:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # Node on the runner belongs to the account that runs the tests, and the installer in core/ rightly refuses
+      # such a Node. So a copy goes where only root can write. This is the one use of sudo. The variable below
+      # makes the tests that install fail, not skip, if the copy did not come out that way.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      - name: Check
+        run: PATH=/Library/wideawake-node:$PATH scripts/check --part core-sha256-upgrade
+        env:
+          WRANGLER_SEND_METRICS: false
+          CHECK_REPORTS: ${{ runner.temp }}/reports
+          WIDEAWAKE_REQUIRE_CLEAN_NODE: 1
+      - name: Count the tests
+        run: node scripts/test-count.ts ${{ runner.temp }}/reports --part core-sha256-upgrade
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs:
+      - courier
+      - rest
+      - guard
+      - core-a
+      - core-b
+      - core-sha256
+      - core-sha256-upgrade
+    if: ${{ always() }}
+    steps:
+      - name: Every part succeeded
+        run: test "${{ join(needs.*.result, ' ') }}" = "success success success success success success success"

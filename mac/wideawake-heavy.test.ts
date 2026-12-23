@@ -472,6 +472,21 @@ describe('what is printed and what is written', () => {
 });
 
 describe('one file that throws does not lose the others', () => {
+  test('a shallow repository: one line for the whole run says what to do, and nothing is recorded', async () => {
+    const w = world();
+    put(w, await approvalOf());
+    put(w, await approvalOf({ id: ID_B, params: paramsOf('B2') }));
+    const f = fake();
+    const heavyPins = async (): Promise<never> => {
+      f.calls.push('pins');
+      throw Object.assign(new Error('made up'), { name: 'ShallowRepository' });
+    };
+    const out = await runHeavy({ ...adapterOf(f), heavyPins, project: PROJECT, repo: '/made/up/repo', spool: w.spool, now: new Date(NOW), nowGiven: false });
+    expect(out).toEqual({ lines: ['refused all: the repository is shallow, run git fetch --unshallow'], code: 1 });
+    expect(f.calls.filter((c) => c === 'pins')).toHaveLength(1);
+    expect(existsSync(w.ledger)).toBe(false);
+    expect(existsSync(join(w.spool, 'heavy.lock'))).toBe(false);
+  });
   test('a throw while handling the second file: the first line stays, the second is failed, code 1', async () => {
     const w = world();
     put(w, await approvalOf({ id: ID_A }));

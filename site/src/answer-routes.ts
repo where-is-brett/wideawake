@@ -13,9 +13,10 @@ import {
 import { ID_RE } from '../../format/display.ts';
 import { MAC_ANSWERS_PER_CALL, YOURS_MAX, receiptRowOf } from './answers-store.ts';
 import { boundHeldBusy, boundYoursCut } from './bound.ts';
-import type { AnswerRow, AnswerStore, ReceiptIn, ReceiptRow, SwitchRow } from './answers-store.ts';
+import type { AnswerRow, AnswerStore, ReceiptIn, ReceiptRow, SessionRow, SwitchRow } from './answers-store.ts';
 import { hasKeyMaterial } from './key-material.ts';
 import { webcryptoSha256 } from './passkey.ts';
+import { objectOf, readCapped } from './request-body.ts';
 import { modeCurrent } from './session-check.ts';
 import { dayZoneRefused } from './settings.ts';
 import type { SlotContext } from './slots/types.ts';
@@ -33,31 +34,6 @@ const json = (status: number, body: unknown): Response =>
 const refuse = (status: number, error: string): Response => json(status, { error });
 const bad = (): Response => json(400, { error: 'Bad request' });
 const tooLarge = (): Response => refuse(413, 'too-large');
-
-/**
- * The body's text when it is at most `max` UTF-8 bytes, else null. A `Content-Length` over `max` is refused
- * before the body is read; the text's own byte length is checked whatever the header says.
- */
-async function readCapped(req: Request, max: number): Promise<string | null> {
-  const header = req.headers.get('Content-Length');
-  if (header !== null) {
-    const length = Number(header);
-    if (Number.isFinite(length) && length > max) return null;
-  }
-  const text = await req.text();
-  return new TextEncoder().encode(text).length > max ? null : text;
-}
-
-/** The parsed text when it is a plain object, else null. */
-function objectOf(text: string): Record<string, unknown> | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
 
 const ANSWER_KEYS = ['choice', 'id', 'item', 'kind', 'rev', 'session', 'signature', 'text'];
 const TEXT_MAX = 8000;
@@ -184,25 +160,45 @@ export async function postAnswer(req: Request, ctx: SlotContext): Promise<Respon
   return refuse(422, kept);
 }
 
-const WITHDRAW_BODY_MAX = 4_096;
+const ONE_ID_BODY_MAX = 4_096;
 
-/**
- * POST /api/answers/withdraw. Made when Cancel follows a try whose outcome is unknown. `held` if the answer is stored,
- * `withdrawn` if the id can no longer store one. Anything else is busy: the page keeps cancelling and asks again.
- */
-export async function postWithdraw(req: Request, ctx: SlotContext): Promise<Response> {
-  const text = await readCapped(req, WITHDRAW_BODY_MAX);
+/** The id of a body that is exactly `{id}`, an answer's id; else the refusal. */
+async function oneId(req: Request): Promise<string | Response> {
+  const text = await readCapped(req, ONE_ID_BODY_MAX);
   if (text === null) return tooLarge();
   const body = objectOf(text);
   if (body === null || hasKeyMaterial(body)) return bad();
   const keys = Object.keys(body);
   if (keys.length !== 1 || keys[0] !== 'id') return bad();
   const id = body.id;
-  if (!isStr(id, ANSWER_ID_RE)) return bad();
+  return isStr(id, ANSWER_ID_RE) ? id : bad();
+}
+
+/**
+ * POST /api/answers/withdraw. Made when Cancel follows a try whose outcome is unknown. `held` if the answer is stored,
+ * `withdrawn` if the id can no longer store one. Anything else is busy: the page keeps cancelling and asks again.
+ */
+export async function postWithdraw(req: Request, ctx: SlotContext): Promise<Response> {
+  const id = await oneId(req);
+  if (typeof id !== 'string') return id;
   const project = ctx.settings.project;
   if (project === null) return json(200, { state: 'withdrawn' });
   const result = await ctx.answers.withdraw(project, id, new Date(ctx.now()).toISOString());
   if (result === 'held' || result === 'withdrawn') return json(200, { state: result });
+  return refuse(503, 'busy');
+}
+
+/**
+ * POST /api/answers/now. Ends one answer's Undo wait: `released` if the answer is stored, `withdrawn` if the id can no
+ * longer store one, `not-stored` if it still may. Anything else is busy.
+ */
+export async function postNow(req: Request, ctx: SlotContext): Promise<Response> {
+  const id = await oneId(req);
+  if (typeof id !== 'string') return id;
+  const project = ctx.settings.project;
+  if (project === null) return json(200, { state: 'withdrawn' });
+  const result = await ctx.answers.release(project, id);
+  if (result === 'released' || result === 'withdrawn' || result === 'not-stored') return json(200, { state: result });
   return refuse(503, 'busy');
 }
 
@@ -250,6 +246,29 @@ export async function postHeld(req: Request, ctx: SlotContext): Promise<Response
 }
 
 /**
+ * A session as the Mac is given it. An off session carries its switch's assertion and signed `from`, and is null
+ * without its switch.
+ */
+export function sessionWire(s: SessionRow, sw: SwitchRow | null): Record<string, unknown> | null {
+  if (s.mode === 'off' && sw === null) return null;
+  return {
+    id: s.id,
+    mode: s.mode,
+    key: s.key,
+    publicKey: s.publicKey,
+    from: s.from,
+    until: s.until,
+    authenticatorData: sw === null ? s.authenticatorData : sw.authenticatorData,
+    clientDataJSON: sw === null ? s.clientDataJSON : sw.clientDataJSON,
+    signature: sw === null ? s.signature : sw.signature,
+    deviceKey: sw === null ? null : s.deviceKey,
+    deviceSignature: sw === null ? null : s.deviceSignature,
+    switch: sw === null ? null : s.switch,
+    switchFrom: sw === null ? null : sw.from,
+  };
+}
+
+/**
  * GET /mac/answers. The kept answers not yet picked up, each re-verified by the store, and the sessions they name. An off
  * session carries its switch's assertion and signed `from`; one whose switch does not verify is left out with its answers.
  */
@@ -260,26 +279,10 @@ export async function getMacAnswers(_req: Request, ctx: SlotContext): Promise<Re
   const sessions: Record<string, unknown>[] = [];
   const served = new Set<string>();
   for (const s of ready.sessions) {
-    let sw: SwitchRow | null = null;
-    if (s.mode === 'off') {
-      sw = s.switch === null ? null : await ctx.answers.switchOf(project, s.switch);
-      if (sw === null) continue;
-    }
-    sessions.push({
-      id: s.id,
-      mode: s.mode,
-      key: s.key,
-      publicKey: s.publicKey,
-      from: s.from,
-      until: s.until,
-      authenticatorData: sw === null ? s.authenticatorData : sw.authenticatorData,
-      clientDataJSON: sw === null ? s.clientDataJSON : sw.clientDataJSON,
-      signature: sw === null ? s.signature : sw.signature,
-      deviceKey: sw === null ? null : s.deviceKey,
-      deviceSignature: sw === null ? null : s.deviceSignature,
-      switch: sw === null ? null : s.switch,
-      switchFrom: sw === null ? null : sw.from,
-    });
+    const sw = s.mode === 'off' && s.switch !== null ? await ctx.answers.switchOf(project, s.switch) : null;
+    const wire = sessionWire(s, sw);
+    if (wire === null) continue;
+    sessions.push(wire);
     served.add(s.id);
   }
   const answers = ready.answers

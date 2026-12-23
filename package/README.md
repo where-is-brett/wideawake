@@ -1,0 +1,19 @@
+# The `wideawake` package
+
+A private page that shows what is waiting on you across your projects, lets you answer it there once its keys are set up, and follows the work.
+This package is the dashboard, to run in a project of your own with an adapter of your own.
+
+No release has the package yet. Once one does, install it only from its release file, at that file's own address, never by name from the npm registry: that name is not ours.
+
+A project may import `wideawake/adapter`, `wideawake/certificate`, `wideawake/contract`, `wideawake/proof`, `wideawake/guard-client` and `wideawake/testing`.
+The command is `wideawake`. It works for the folder it is run in.
+
+These files keep their places in the package: `site/index.js`, `site/public/`, `site/schema*.sql`, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier` and `mac/courier/wake`.
+Their places are promised, not what is in them. No other file is promised.
+
+The name of an adapter's folder, `adapters/<name>/`, is the project's name on this Mac.
+Its records go to `~/wideawake/<name>/spool`, unless the adapter or a machine list names another place.
+The list's `project.id` must be the same name.
+Two projects with one name on one Mac would mix their records. So the first use writes the project's folder into `project-folder.json` there, and a use from another folder is refused.
+
+The guide is `docs/guide/dashboard.md` in the repository.

@@ -13,5 +13,5 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["node", "vitest/globals"]
   },
-  "include": ["format", "guard", "site/src", "site/test", "site/public/app", "adapters", "mac", "scripts", "heavy", "machine", "examples"]
+  "include": ["format", "guard", "site/src", "site/test", "site/public/app", "adapters", "mac", "scripts", "heavy", "machine", "examples", "package"]
 }

@@ -7,7 +7,9 @@ import type { World } from './world.ts';
 const ROOT = resolve(new URL('../../../', import.meta.url).pathname);
 const START = 'site/test/fake-authenticator.ts';
 const ALLOWED_DIRS = ['site/test/', 'format/'];
-const SCRIPT_LINE = '<script type="module" src="/app/main.js"></script>';
+/** Today's page and the look's, each with the script line the made-up authenticator goes before. */
+const TODAY = { file: 'site/public/index.html', script: '<script type="module" src="/app/main.js"></script>' };
+const LOOK = { file: 'site/public/look/index.html', script: '<script type="module" src="/app/look/start.js"></script>' };
 const HARNESS_LINE = '<script type="module" src="/__harness/passkey.js"></script>';
 
 const JS = 'text/javascript; charset=utf-8';
@@ -85,10 +87,11 @@ function sourceFor(rest: string): Response {
   return text(stubNodeImports(source), JS);
 }
 
-function pageHtml(): string {
-  const html = readFileSync(join(ROOT, 'site/public/index.html'), 'utf8');
-  if (html.split(SCRIPT_LINE).length !== 2) throw new Error('index.html: the app script line is not there exactly once');
-  return html.replace(SCRIPT_LINE, `${HARNESS_LINE}\n${SCRIPT_LINE}`);
+function pageHtml(world: World): string {
+  const { file, script } = world.env.LOOK === 'on' ? LOOK : TODAY;
+  const html = readFileSync(join(ROOT, file), 'utf8');
+  if (html.split(script).length !== 2) throw new Error(`${file}: the app script line is not there exactly once`);
+  return html.replace(script, `${HARNESS_LINE}\n${script}`);
 }
 
 /** The harness's own paths, under /__harness/. Anything else is null and goes on to the Worker. */
@@ -98,7 +101,7 @@ export async function harnessRoute(req: Request, world: World): Promise<Response
   if (req.method !== 'GET' && req.method !== 'HEAD') return text('Method not allowed', 'text/plain; charset=utf-8', 405);
   const sub = path.slice('/__harness/'.length);
 
-  if (sub === '') return text(pageHtml(), 'text/html; charset=utf-8');
+  if (sub === '') return text(pageHtml(world), 'text/html; charset=utf-8');
   if (sub === 'passkey.js') return text(readFileSync(new URL('./passkey.js', import.meta.url), 'utf8'), JS);
   if (sub === 'node-stub.js') return text(nodeStub((new URL(req.url).searchParams.get('names') ?? '').split(',').filter((n) => n !== '')), JS);
   if (sub === 'key') {

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
@@ -105,6 +105,50 @@ describe('the installation token', () => {
     }
     server = undefined;
   });
+  // Both of GitHub's forms, made up and built from parts: the short opaque one, and ghs_APPID_JWT.
+  const part = (n: number) => 'aB3-_x'.repeat(Math.ceil(n / 6)).slice(0, n);
+  const stateless = (n: number) => `ghs_12345_${part(40)}.${part(n - 10 - 40 - 2 - 86)}.${part(86)}`;
+  const answer = (token: string): FetchFn => async () => ({ status: 201, text: async () => JSON.stringify(okBody(token)) });
+  const ask = (token: string) => installationToken(answer(token), 'https://api.github.com', jwt, '777');
+  test.each([
+    ['the short opaque form', `ghs_${'a1B2'.repeat(9)}`],
+    ['the ghs_APPID_JWT form, at about 520 characters', stateless(520)],
+    ['the longest one taken, 2048 characters', stateless(2048)],
+  ])('%s is taken, unchanged', async (_name, token) => {
+    expect((await ask(token)).token).toBe(token);
+  });
+  test('the ghs_APPID_JWT form reaches git whole, as one header', async () => {
+    const w = world();
+    w.add();
+    let env: Record<string, string> | undefined;
+    const runAsync: GitRunnerAsync = async (_repo, _args, opts) => {
+      env = opts.extraEnv;
+      return '';
+    };
+    const token = stateless(520);
+    await pushSigned({ ...w.ctx, runAsync }, async () => (await ask(token)).token);
+    expect(env?.GIT_CONFIG_VALUE_0).toBe(`Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`);
+  });
+  test.each([
+    ['one character more than the longest', stateless(2049)],
+    ['one character less than the shortest', `ghs_${'a'.repeat(35)}`],
+    ['another prefix', stateless(520).replace('ghs_', 'ghu_')],
+    ['something before the prefix', `x${stateless(520)}`],
+  ])('%s is refused as malformed', async (_name, token) => {
+    await expect(ask(token)).rejects.toThrow(/malformed/);
+  });
+  // Everything outside letters, digits, '.', '-' and '_' in the first 256 characters, and four
+  // beyond them: two line ends, the byte order mark and a fullwidth full stop.
+  test('no character that could end a line, a header or a shell word is taken, inside the token or after it', async () => {
+    const others = [...Array.from({ length: 256 }, (_, i) => String.fromCharCode(i)).filter((c) => !/[A-Za-z0-9._-]/.test(c)), '\u2028', '\u2029', '\ufeff', '\uff0e'];
+    expect(others).toHaveLength(256 - 65 + 4);
+    const good = stateless(520);
+    for (const c of others) {
+      for (const token of [`${good}${c}`, `${good.slice(0, 100)}${c}${good.slice(100)}`]) {
+        await expect(ask(token), `U+${c.charCodeAt(0).toString(16)}`).rejects.toThrow(/malformed/);
+      }
+    }
+  });
   test('a disallowed apiBase is refused', async () => {
     const never: FetchFn = () => Promise.reject(new Error('must not be called'));
     for (const base of ['https://evil.example', 'http://127.0.0.1:80/x', 'http://localhost:80', 'https://api.github.com/', 'http://127.0.0.1:1234']) {
@@ -176,6 +220,16 @@ function world(opts: { run?: GitRunner; runAsync?: GitRunnerAsync } = {}): World
 }
 
 const token = async () => TOKEN;
+// Both forms the token takes on its way to git: as GitHub gives it, and encoded with its user name (looked for without the
+// padding). A leak of either would let someone push.
+const FORMS = [TOKEN, Buffer.from(`x-access-token:${TOKEN}`).toString('base64').replace(/=+$/, '')];
+const holdsToken = (s: string): boolean => FORMS.some((f) => s.includes(f));
+/** Every file under `dir`, as bytes read one to one. */
+const filesUnder = (dir: string): [string, string][] =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name))
+    .map((f) => [f, readFileSync(f, 'latin1')]);
 const remoteRef = (w: World, ref: string) => git(w.remote, 'rev-parse', '--verify', '-q', ref);
 const lineCount = (w: World, rev: string) => git(w.remote, 'show', `${rev}:ledger.jsonl`).split('\n').length;
 const unreachable = (w: World) => `file://${join(w.dir, 'does-not-exist.git')}`;
@@ -236,17 +290,37 @@ describe('pushSigned', () => {
     await pushSigned(w.ctx, token);
     expect(calls.length).toBeGreaterThan(3);
     for (const c of calls) expect(c.args.join(' ')).not.toContain(TOKEN);
+    for (const c of calls) expect(holdsToken(c.args.join(' '))).toBe(false);
     const push = calls.filter((c) => c.args.includes('push'));
     expect(push).toHaveLength(1);
     expect(push[0]!.args).toEqual(['-c', 'credential.helper=', 'push', '--atomic', '--porcelain', w.ctx.target.url, `${w.main}:refs/heads/main`, 'refs/heads/guard/ledger:refs/heads/guard/ledger']);
     expect(push[0]!.extraEnv).toEqual({
       GIT_CONFIG_COUNT: '2',
       GIT_CONFIG_KEY_0: `http.${w.ctx.target.url}.extraHeader`,
-      GIT_CONFIG_VALUE_0: `Authorization: Bearer ${TOKEN}`,
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`,
       GIT_CONFIG_KEY_1: 'http.followRedirects',
       GIT_CONFIG_VALUE_1: 'false',
     });
     expect(readFileSync(join(w.ctx.work, 'copy-state.json'), 'utf8')).not.toContain(TOKEN);
+    expect(holdsToken(readFileSync(join(w.ctx.work, 'copy-state.json'), 'utf8'))).toBe(false);
+  });
+
+  test.each(['taken', 'refused'])('a push that is %s leaves the token in no file as written and in no answer, plain or encoded', async (end) => {
+    let header = '';
+    const runAsync: GitRunnerAsync = (repo, args, o) => {
+      header = o.extraEnv?.GIT_CONFIG_VALUE_0 ?? '';
+      // The worst a refusal could do: an error that repeats the header.
+      return end === 'taken' ? gitGuardAsync(repo, args, o) : Promise.reject(new Error(`fatal: ${header}`));
+    };
+    const w = world({ runAsync });
+    w.add(1);
+    const r = await pushSigned(w.ctx, token);
+    expect(r).toEqual(end === 'taken' ? { pushed: true, behind: 0 } : { pushed: false, behind: 1, error: 'push-failed' });
+    // The check bites: the header that went to git does hold it.
+    expect(holdsToken(header)).toBe(true);
+    const files = filesUnder(w.dir);
+    expect(files.length).toBeGreaterThan(5);
+    expect(files.filter(([, bytes]) => holdsToken(bytes)).map(([f]) => f)).toEqual([]);
   });
 
   test('gitGuard refuses any other extra environment variable', () => {
@@ -311,3 +385,113 @@ describe('pushSigned', () => {
     expect(git(g, 'rev-parse', 'refs/heads/guard/ledger')).toBe(c);
   });
 });
+
+// A guard repository bent from inside. Only the guard's own user can write it; the copy must still not carry another commit.
+describe('pushSigned takes main by its exact name', () => {
+  /** A commit with main's files: a child of `parent`, or of nothing. */
+  const made = (g: string, tree: string, parent: string | null, text: string) => git(g, 'commit-tree', `${tree}^{tree}`, ...(parent === null ? [] : ['-p', parent]), '-m', text);
+  const NOT_PUSHED = { pushed: false, behind: 1, error: 'push-failed' };
+  const nothingThere = (w: World) => expect(git(w.remote, 'for-each-ref')).toBe('');
+  const asked = () => {
+    let n = 0;
+    return { token: async () => { n += 1; return TOKEN; }, times: () => n };
+  };
+
+  test('main gone and a tag named refs/heads/main: nothing is pushed, and no token is asked for', async () => {
+    const w = world();
+    w.add(1);
+    const g = w.ctx.guardRepo;
+    git(g, 'update-ref', 'refs/tags/refs/heads/main', made(g, w.main, w.main, 'other'));
+    git(g, 'update-ref', '-d', 'refs/heads/main');
+    const a = asked();
+    expect(await pushSigned(w.ctx, a.token)).toEqual(NOT_PUSHED);
+    expect(a.times()).toBe(0);
+    nothingThere(w);
+  });
+
+  test('main a symbolic ref to another branch: nothing is pushed', async () => {
+    const w = world();
+    w.add(1);
+    const g = w.ctx.guardRepo;
+    git(g, 'update-ref', 'refs/heads/other', made(g, w.main, w.main, 'other'));
+    git(g, 'symbolic-ref', 'refs/heads/main', 'refs/heads/other');
+    expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
+    nothingThere(w);
+  });
+
+  test('a branch Main beside a packed main: nothing is pushed', async () => {
+    const w = world();
+    w.add(1);
+    const g = w.ctx.guardRepo;
+    git(g, 'pack-refs', '--all');
+    git(g, 'update-ref', 'refs/heads/Main', made(g, w.main, w.main, 'other'));
+    expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
+    nothingThere(w);
+  });
+
+  test('a forged commit at main, whose true form the remote has already: nothing is pushed', async () => {
+    const w = world();
+    w.add(1);
+    await pushSigned(w.ctx, token);
+    const g = w.ctx.guardRepo;
+    // `side` is not a step forward from the remote's main; its loose object is given the content of one that is.
+    const side = made(g, w.main, null, 'side');
+    const forward = made(g, w.main, w.main, 'forward');
+    git(g, 'push', '-q', w.remote, `${side}:refs/heads/side`);
+    git(g, 'update-ref', 'refs/heads/main', side);
+    const at = (id: string) => join(g, 'objects', id.slice(0, 2), id.slice(2));
+    const content = readFileSync(at(forward));
+    rmSync(at(side));
+    writeFileSync(at(side), content);
+    w.add(1);
+    expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
+    expect(remoteRef(w, 'refs/heads/main')).toBe(w.main);
+  });
+
+  test('a grafts file cannot make another history pass as a step forward', async () => {
+    const w = world();
+    w.add(1);
+    await pushSigned(w.ctx, token);
+    const g = w.ctx.guardRepo;
+    const alone = made(g, w.main, null, 'alone');
+    git(g, 'update-ref', 'refs/heads/main', alone);
+    mkdirSync(join(g, 'info'), { recursive: true });
+    writeFileSync(join(g, 'info', 'grafts'), `${alone} ${w.main}\n`);
+    // The bend holds for a plain git.
+    expect(git(g, 'merge-base', w.main, alone)).toBe(w.main);
+    w.add(1);
+    expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
+    expect(remoteRef(w, 'refs/heads/main')).toBe(w.main);
+  });
+
+  test('a changed commit-graph cannot make another line of work pass as a step forward', async () => {
+    const w = world();
+    const g = w.ctx.guardRepo;
+    const first = made(g, w.main, w.main, 'first');
+    const side = made(g, w.main, w.main, 'side');
+    git(g, 'update-ref', 'refs/heads/main', first);
+    w.add(1);
+    await pushSigned(w.ctx, token);
+    expect(remoteRef(w, 'refs/heads/main')).toBe(first);
+    git(g, 'update-ref', 'refs/heads/side', side);
+    git(g, 'commit-graph', 'write', '--reachable');
+    git(g, 'update-ref', 'refs/heads/main', side);
+    giveParent(join(g, 'objects', 'info', 'commit-graph'), side, first);
+    expect(git(g, 'merge-base', first, side)).toBe(first);
+    w.add(1);
+    expect(await pushSigned(w.ctx, token)).toEqual(NOT_PUSHED);
+    expect(remoteRef(w, 'refs/heads/main')).toBe(first);
+  });
+});
+
+/** Rewrites a commit-graph file so that `child` has the first parent `parent`. */
+function giveParent(path: string, child: string, parent: string): void {
+  const b = readFileSync(path);
+  const chunks = Array.from({ length: b[6]! + 1 }, (_, i) => ({ name: b.toString('latin1', 8 + i * 12, 12 + i * 12), at: Number(b.readBigUInt64BE(12 + i * 12)) }));
+  const ids = chunks.findIndex((c) => c.name === 'OIDL');
+  const from = chunks[ids]!.at;
+  const names = Array.from({ length: (chunks[ids + 1]!.at - from) / 20 }, (_, i) => b.toString('hex', from + i * 20, from + (i + 1) * 20));
+  b.writeUInt32BE(names.indexOf(parent), chunks.find((c) => c.name === 'CDAT')!.at + names.indexOf(child) * 36 + 20);
+  rmSync(path);
+  writeFileSync(path, b);
+}

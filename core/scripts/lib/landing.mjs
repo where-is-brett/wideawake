@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { cleanEnv, cleanEnvCarryingNothing, clearEnvFor, envOf, useEnvFor, runEnv, UNREADABLE_USER_CONFIG, git, gitTry, refTree, placeByIdentity, narrowAgain } from './tree.mjs';
-import { killGroup as killGroupOf, linkOnTheWay, linkReason, lstatOrNull, runFile as runFileIn, runnableHead, shebangProblem } from './project-check.mjs';
+import { endTrial, killGroup as killGroupOf, linkOnTheWay, linkReason, lstatOrNull, runFile as runFileIn, runnableHead, shebangProblem } from './project-check.mjs';
 import { gitIn, treeId, headSha, diffNames, modeChanges, modeIn, treeWith, untracked } from './land-git.mjs';
 import { loadRecords, setBriefClosed } from './records.mjs';
 import { buildStatus, statusJsonText, renderStatusMd } from './report.mjs';
@@ -25,6 +25,7 @@ import { Refusal, refuse } from './refusal.mjs';
 import { readHookTree } from './hook-tree.mjs';
 import { sealOf, sealDiff, sha256Of, entriesUnder } from './seal.mjs';
 import { withView, filteredPaths, untrackedFilteredPaths, refuseFilteredWrites } from './attrs.mjs';
+import { HANDOVER } from './move.mjs';
 
 export { RULE_BLOCK_OF, linkOnTheWay, lstatOrNull, runnableHead };
 
@@ -118,7 +119,7 @@ function zoneOfLanding(c, before, after, changed) {
 // ---- the lock and the clean-up ----
 
 // Shared by the signal handlers and the error paths. `undo` puts the repository back as it was.
-export const live = { root: null, lock: null, undo: null, undoing: false, child: null, pgid: null, hooks: null, putBack: [] };
+export const live = { root: null, lock: null, undo: null, undoing: false, child: null, pgid: null, trial: null, copies: [], hooks: null, putBack: [] };
 
 // Stops everything still running in the check's process group, whether or not its leader is alive.
 const killGroup = () => killGroupOf(live);
@@ -141,6 +142,10 @@ function killChild() {
 
 export function cleanup() {
   killChild();
+  // a signal ends the process before any finally, so a trial's folder is removed here, and so are
+  // main's copies of the check
+  endTrial(live);
+  removeCopies(live.copies);
   if (live.undo) {
     const undo = live.undo;
     live.undo = null;
@@ -677,11 +682,36 @@ function unlockCopy(dir) {
   }
 }
 
+// Removes main's copies of the check and forgets them. A folder left behind is acceptable; the
+// removal never replaces a line.
+function removeCopies(copies) {
+  for (const t of copies.splice(0)) {
+    unlockCopy(t);
+    try {
+      fs.rmSync(t, { recursive: true, force: true });
+    } catch {
+      /* left behind */
+    }
+  }
+}
+
+// Whether `p` is a hand-over script that the landing tree holds exactly as the version does, runnable
+// in both: the one change in the check's folder that an upgrade does not count. `files` is the
+// version's, as readVersion gives them; null for every other form, which counts every change.
+export function writtenByVersion(root, treeId, check, p, files) {
+  const name = HANDOVER.find((n) => p === `scripts/${n}`);
+  if (files === null || name === undefined || norm(p) === norm(check)) return false;
+  const want = files.get(`core/scripts/handover/${name}`);
+  if (want?.mode !== '100755' || modeIn(root, treeId, p)?.mode !== '100755') return false;
+  return gitIn(root, ['cat-file', 'blob', `${treeId}:${p}`], { buffer: true }).equals(want.bytes);
+}
+
 // Runs main's `check:` on the merged checkout. When the landing changes the check file or anything in
 // its folder, main's own copy of that folder is extracted outside the repository first and its check
 // runs on the merged checkout too, so a branch cannot weaken the check it is judged by. With no
-// `check:` nothing runs and the landing says so (noCheck).
-export async function runProjectCheck(c, finalId, branch = null) {
+// `check:` nothing runs and the landing says so (noCheck). An upgrade alone passes the version's
+// `files`, which leaves the scripts it writes out of what counts as such a change (writtenByVersion).
+export async function runProjectCheck(c, finalId, branch = null, files = null) {
   narrowAgain(c.root);
   const check = c.project.check;
   if (typeof check !== 'string') {
@@ -691,8 +721,8 @@ export async function runProjectCheck(c, finalId, branch = null) {
   const where = branch ? `${branch} merged with main` : 'the landing tree';
   const dir = path.posix.dirname(check);
   const inFolder = (p) => (dir === '.' ? norm(p) === norm(check) : norm(p).startsWith(`${norm(dir)}/`) || norm(p) === norm(check));
-  const folderChanged = diffNames(c.root, c.mainTree, finalId).some(inFolder);
-  const temps = [];
+  const folderChanged = diffNames(c.root, c.mainTree, finalId).some((p) => inFolder(p) && !writtenByVersion(c.root, finalId, check, p, files));
+  const temps = live.copies;
   const outcome = (r, what, label) => {
     if (r.error !== undefined) refuse(`${label} could not be run: ${r.error}`);
     if (r.code !== 0) refuse(`${what} failed on ${where}`);
@@ -733,15 +763,7 @@ export async function runProjectCheck(c, finalId, branch = null) {
     requireCheckoutSealed();
     requireHooks(c, finalId);
   } finally {
-    // a folder left behind is acceptable; the cleanup never replaces the line
-    for (const t of temps) {
-      unlockCopy(t);
-      try {
-        fs.rmSync(t, { recursive: true, force: true });
-      } catch {
-        /* left behind */
-      }
-    }
+    removeCopies(temps);
   }
 }
 
@@ -981,17 +1003,57 @@ export function statusEdits(c, id) {
   return new Map([[`${rec.ctx.root}/status.json`, json], [`${rec.ctx.root}/status.md`, md]]);
 }
 
+// The name a replacement of `p` is written under before it is renamed over it.
+const newBeside = (p) => path.join(path.dirname(p), `.${path.basename(p)}.new`);
+
+// Puts `bytes` at `p` as a new file of this mode, never written into the old one: whoever holds the
+// old file open (the shell running scripts/land) reads on in it. The mode is set after the file is
+// made, since a umask would cut one given at creation, and flushed before the rename, so a power cut
+// cannot leave an empty file under the real name. A failure takes the new file away again; a file
+// that `wx` found there is another's and stays.
+export function replaceFile(root, p, bytes, mode) {
+  const next = path.join(root, newBeside(p));
+  let fd = fs.openSync(next, 'wx');
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fchmodSync(fd, mode);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(next, path.join(root, p));
+  } catch (e) {
+    // the first error is the one to report
+    try {
+      if (fd !== null) fs.closeSync(fd);
+    } catch {}
+    try {
+      fs.unlinkSync(next);
+    } catch {}
+    throw e;
+  }
+}
+
+// Refuses a file a replacement left beside `p`, tracked or not, so it is looked for on disk. One that
+// main holds cannot be deleted in the same landing, since that is an edit of its own.
+export function requireNoLeftover(c, p) {
+  const left = newBeside(p);
+  if (!lstatOrNull(path.join(c.root, left))) return;
+  if (refTree(c.root, c.mainTree).oid(left) !== null) refuse(`${left} is tracked on main, and the landing would write over it; take it off main in a landing of its own and run this again`);
+  refuse(`${left} exists in the checkout, and the landing would write over it; delete it and run this again`);
+}
+
 // Writes edits (text or blob) into the working tree, remembering what was written so an undo can
-// remove it.
+// remove it. A blob edit with `replace` is renamed into place (replaceFile).
 export function materialize(c, edits) {
   // A path that exists here but is not tracked on main is not the lander's to write over.
   const onMain = refTree(c.root, c.mainTree);
   // every path is checked before any is written: no link on the way, and an existing path is a plain file
-  for (const p of edits.keys()) {
+  for (const [p, e] of edits) {
     const seg = linkOnTheWay(c.root, p);
     if (seg) refuse(`${p}: ${seg} is a link in the checkout, and the landing writes nothing through a link`);
     const st = lstatOrNull(path.join(c.root, p));
     if (st && !st.isFile()) refuse(`${p} is not a regular file in the checkout`);
+    if (e?.replace) requireNoLeftover(c, p);
   }
   for (const p of edits.keys()) {
     if (onMain.oid(p) === null && !c.mergeAdded.has(p) && lstatOrNull(path.join(c.root, p))) refuse(`${p} exists in the checkout and is not tracked on main, so the landing would write over it`);
@@ -1006,8 +1068,13 @@ export function materialize(c, edits) {
     c.written.add(p);
     // only a path that did not exist before the write is the lander's to take away
     if (!lstatOrNull(full)) c.created.add(p);
-    if (typeof e === 'string') fs.writeFileSync(full, e);
-    else fs.writeFileSync(full, gitIn(c.root, ['cat-file', 'blob', e.oid], { buffer: true }));
+    if (typeof e === 'string') {
+      fs.writeFileSync(full, e);
+      continue;
+    }
+    const bytes = gitIn(c.root, ['cat-file', 'blob', e.oid], { buffer: true });
+    if (e.replace) replaceFile(c.root, p, bytes, parseInt(e.mode, 8) & 0o777);
+    else fs.writeFileSync(full, bytes);
   }
 }
 // Stages the checkout's state of each path. A deletion already staged has nothing left to add.

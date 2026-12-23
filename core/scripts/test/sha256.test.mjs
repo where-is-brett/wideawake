@@ -18,6 +18,7 @@ import {
 import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { initAnswers, kitGit, newRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { PROJECT_CHECK, holdScripts } from './handover-kit.mjs';
 import { dirHash, versionDir, NODE_RECORD } from '../lib/version.mjs';
 import { writeTree, gitIn } from './version-kit.mjs';
 import { FIXTURE_YAML } from './fixture.mjs';
@@ -219,7 +220,7 @@ test('upgrade lands into a SHA-256 project from a SHA-1 Wideawake', WIDEAWAKE_FO
   const copy = versionCopy(home, '0.1.1');
   const upstream = wideawakeRepo([{ version: '0.1.1', hash: copy.hash }]);
   assert.equal(kitGit(upstream, 'rev-parse', '--show-object-format').trim(), 'sha1');
-  const yaml = landYaml()
+  const yaml = landYaml({ check: PROJECT_CHECK })
     .replace(/^wideawake: .*$/m, 'wideawake: 0.1.0   # pinned here')
     .replace(/^core_hash: .*$/m, `core_hash: ${OLD_HASH}  # of that version`);
   const dir = makeRepo({
@@ -227,6 +228,7 @@ test('upgrade lands into a SHA-256 project from a SHA-1 Wideawake', WIDEAWAKE_FO
     turns: [turn(1, { needs: 'Marlo', answer: '', protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })],
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': placeRuleBlock(PAGE, readProject(yaml).value).value },
   });
+  holdScripts(dir);
   write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })], state: 'closed' }) });
   assert.equal(sh(dir, 'rev-parse', '--show-object-format').trim(), 'sha256');
   const msgs = mkTmp('msg-');

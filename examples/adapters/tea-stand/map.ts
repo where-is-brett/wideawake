@@ -1,5 +1,6 @@
 // Maps the made-up tea stand's record to the neutral display. Written for the example only.
-import type { Display, Field, Group, Item, Plan, Usage } from '../../../format/display.ts';
+import { MAX_PLACE, MAX_PLAN_PAST, MAX_PLAN_PIECES } from '../../../format/display.ts';
+import type { Decided, Display, Field, Group, Item, PieceState, Plan, PlanPast, PlanPiece, Usage } from '../../../format/display.ts';
 
 export const LOOSE = 'loose';
 const LOOSE_NAME = 'Loose ends';
@@ -7,7 +8,7 @@ const LOOSE_NAME = 'Loose ends';
 export interface StatusRecord {
   project: { id: string; name: string };
   stages: string[];
-  areas: { id: string; name: string; stage: number; working: string; waitsOn: string; items: { id: string; text: string; done: boolean }[] }[];
+  areas: { id: string; name: string; stage: number; working: string; waitsOn: string; place?: number; items: { id: string; text: string; done: boolean }[] }[];
   questions: {
     id: string;
     area: string;
@@ -23,29 +24,86 @@ export interface StatusRecord {
     by: string;
     answer: string | null;
   }[];
-  decided: { id: string; area: string; text: string; day: string }[];
+  // `about` is the question it answered.
+  decided: { id: string; area: string; text: string; day: string; by?: Decided['by']; about?: string; why?: string }[];
   plan?: PlanPart;
+  loose?: { place?: number };
+}
+
+interface Step {
+  text: string;
+  done: boolean;
+  id?: string;
+  area?: string;
+  state?: PieceState;
+  day?: string;
+  waits?: string[];
 }
 
 export interface PlanPart {
-  current: { id: string; title: string; steps: { text: string; done: boolean }[] } | null;
+  current: { id: string; title: string; short?: string; steps: Step[] } | null;
   upcoming: { id: string; title: string }[];
   someday: string[];
+  past?: PlanPast[];
+  asks?: string[];
+}
+
+// A question's id as its item has it.
+const itemId = (question: string): string => question.toLowerCase();
+// The items a list of questions waits on: each once, in the order first named.
+const waitedOn = (questions: string[]): string[] => [...new Set(questions.map(itemId))];
+
+// The steps as pieces, or null when they cannot all be sent: none, too many, or one without an id.
+function piecesOf(steps: Step[]): PlanPiece[] | null {
+  if (steps.length === 0 || steps.length > MAX_PLAN_PIECES) return null;
+  const pieces: PlanPiece[] = [];
+  for (const s of steps) {
+    if (s.id === undefined) return null;
+    pieces.push({
+      id: s.id,
+      title: s.text,
+      group: s.area ?? null,
+      state: s.done ? 'done' : s.state === 'building' ? 'building' : 'todo',
+      day: s.done ? (s.day ?? null) : null,
+      waits: waitedOn(s.waits ?? []),
+    });
+  }
+  return pieces;
 }
 
 export function planFrom(part: PlanPart): Plan {
-  return {
-    now: part.current
-      ? {
-          id: part.current.id,
-          title: part.current.title,
-          done: part.current.steps.filter((s) => s.done).length,
-          total: part.current.steps.length,
-        }
-      : null,
+  let now: Plan['now'] = null;
+  if (part.current) {
+    const { id, title, short, steps } = part.current;
+    now = { id, title, done: steps.filter((s) => s.done).length, total: steps.length };
+    if (short !== undefined) now.short = short;
+    const pieces = piecesOf(steps);
+    if (pieces) now.pieces = pieces;
+  }
+  const plan: Plan = {
+    now,
     next: part.upcoming.map((u) => ({ id: u.id, title: u.title })),
     later: [...part.someday],
   };
+  // The record writes past goals newest first, so the ones past the format's count are the oldest.
+  if (part.past) plan.past = part.past.slice(0, MAX_PLAN_PAST).map((p) => ({ id: p.id, title: p.title, day: p.day }));
+  if (part.asks) plan.asks = waitedOn(part.asks);
+  return plan;
+}
+
+// A place for each area and then for the loose group, or null: the format takes a place on every group or on none.
+// The loose group's is the one the record names, or else the smallest free one.
+function placesOf(areas: StatusRecord['areas'], loose: number | undefined): number[] | null {
+  const taken = new Set<number>();
+  const fits = (place: number): boolean => Number.isInteger(place) && place >= 0 && place <= MAX_PLACE && !taken.has(place);
+  for (const { place } of areas) {
+    if (place === undefined || !fits(place)) return null;
+    taken.add(place);
+  }
+  if (loose !== undefined) return fits(loose) ? [...taken, loose] : null;
+  let free = 0;
+  while (taken.has(free)) free++;
+  return taken.size === 0 || free > MAX_PLACE ? null : [...taken, free];
 }
 
 export interface NewsLine { group: string; day: string; text: string }
@@ -96,17 +154,29 @@ export function mapStatus(
     news: newsFor(a.id),
   }));
   groups.push({ id: LOOSE, name: LOOSE_NAME, track: { stages: [], current: -1 }, working: '', waitsOn: '', news: newsFor(LOOSE) });
+  const places = format === 2 ? placesOf(record.areas, record.loose?.place) : null;
+  if (places) groups.forEach((g, i) => (g.place = places[i]!));
 
   const items: Item[] = record.questions
     .filter((q) => q.answer === null)
     .map((q, i) => ({
-      id: q.id.toLowerCase(),
+      id: itemId(q.id),
       group: groupOf(q.area),
       order: i,
       answerAt: `${record.project.id} ${q.id}`,
       fields: fieldsOf(q, format),
       waiting: daysSince(q.asked, built.at),
     }));
+
+  const decided = record.decided.map((d) => {
+    const entry: Decided = { id: d.id, group: groupOf(d.area), text: d.text, day: d.day };
+    if (format === 2) {
+      if (d.by !== undefined) entry.by = d.by;
+      if (d.about !== undefined) entry.question = d.about;
+      if (d.why !== undefined) entry.why = d.why;
+    }
+    return entry;
+  });
 
   const display: Display = {
     format,
@@ -115,7 +185,7 @@ export function mapStatus(
     vocab: { group: 'area', groups: 'areas', coordinator: 'the lead', answerPlace: 'the answer card', looseGroup: LOOSE_NAME },
     groups,
     items,
-    decided: record.decided.map((d) => ({ id: d.id, group: groupOf(d.area), text: d.text, day: d.day })),
+    decided,
     usage,
   };
   if (record.plan && format === 2) display.plan = planFrom(record.plan);

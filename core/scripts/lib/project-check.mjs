@@ -42,6 +42,34 @@ export function killGroup(live) {
   } catch {}
 }
 
+// Makes every folder under `dir` (itself too) writable, following no link: a run that was killed may
+// have left read-only folders behind.
+function unlockFolders(dir) {
+  try {
+    fs.chmodSync(dir, 0o700);
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) unlockFolders(path.join(dir, e.name));
+  } catch {
+    /* the removal says what it can */
+  }
+}
+
+// Ends a trial (trial.mjs): its run's group first, then its folder, `live.trial`. A process still
+// ending may write into the folder for a moment, so the removal retries. Never throws: a folder that
+// stays is named on stderr.
+export function endTrial(live) {
+  killGroup(live);
+  live.child = null;
+  const dir = live.trial ?? null;
+  if (dir === null) return;
+  unlockFolders(dir);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  } catch {
+    process.stderr.write(`left behind: ${dir}\n`);
+  }
+  live.trial = null;
+}
+
 // Runs an executable file with the checkout as its working directory, in its own process group so
 // a cleanup can stop all of it. Resolves to { code } (1 when it was killed) or, when it could not be
 // started at all, { error } holding the spawn error's code.

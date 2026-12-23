@@ -70,6 +70,29 @@ const PULSE_ROWS: readonly MasterRow[] = [
 export const SCHEMA_OBJECTS_WITH_PULSE: readonly MasterRow[] = withRows(SCHEMA_OBJECTS, PULSE_ROWS);
 export const SCHEMA_OBJECTS_WITH_PULSE_AND_HEAVY: readonly MasterRow[] = withRows(SCHEMA_OBJECTS_WITH_PULSE, HEAVY_ROWS);
 
+// The rows site/schema-live.sql adds, sql as SQLite stores it.
+export const LIVE_ROWS: readonly MasterRow[] = Object.freeze(
+  [
+    { type: 'index', name: 'live_card_waiting', tbl_name: 'live_card', sql: "CREATE INDEX live_card_waiting ON live_card (project, seq) WHERE state = 'sent'" },
+    { type: 'index', name: 'live_message_chat', tbl_name: 'live_message', sql: 'CREATE INDEX live_message_chat ON live_message (project, chat, seq)' },
+    { type: 'index', name: 'live_message_recent', tbl_name: 'live_message', sql: 'CREATE INDEX live_message_recent ON live_message (project, received_at)' },
+    { type: 'index', name: 'live_message_waiting', tbl_name: 'live_message', sql: "CREATE INDEX live_message_waiting ON live_message (project, seq) WHERE state = 'waiting'" },
+    { type: 'index', name: 'sqlite_autoindex_live_card_1', tbl_name: 'live_card', sql: null },
+    { type: 'index', name: 'sqlite_autoindex_live_card_2', tbl_name: 'live_card', sql: null },
+    { type: 'index', name: 'sqlite_autoindex_live_message_1', tbl_name: 'live_message', sql: null },
+    { type: 'table', name: 'live_card', tbl_name: 'live_card', sql: 'CREATE TABLE live_card (seq INTEGER PRIMARY KEY, project TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, reply TEXT NOT NULL, words TEXT, settles TEXT, why TEXT, replaces TEXT, item TEXT, state TEXT NOT NULL, line TEXT, session TEXT, signature TEXT, at TEXT, sent_at TEXT, had_at TEXT, done_at TEXT, UNIQUE (project, id), UNIQUE (project, reply))' },
+    { type: 'table', name: 'live_message', tbl_name: 'live_message', sql: 'CREATE TABLE live_message (seq INTEGER PRIMARY KEY, project TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, names TEXT, at TEXT NOT NULL, received_at TEXT NOT NULL, session TEXT, signature TEXT, model TEXT, effort TEXT, state TEXT NOT NULL, reason TEXT, read_at TEXT, tries INTEGER NOT NULL DEFAULT 0, reply TEXT, again TEXT, UNIQUE (project, id))' },
+  ].map((r) => Object.freeze(r)),
+);
+
+// The rows site/schema-release.sql adds, sql as SQLite stores it.
+export const RELEASE_ROWS: readonly MasterRow[] = Object.freeze(
+  [
+    { type: 'index', name: 'sqlite_autoindex_releases_1', tbl_name: 'releases', sql: null },
+    { type: 'table', name: 'releases', tbl_name: 'releases', sql: 'CREATE TABLE releases (answer TEXT PRIMARY KEY, project TEXT NOT NULL, at TEXT NOT NULL)' },
+  ].map((r) => Object.freeze(r)),
+);
+
 export function equalRows(kept: readonly MasterRow[], want: readonly MasterRow[]): boolean {
   if (kept.length !== want.length) return false;
   for (let i = 0; i < kept.length; i++) {
@@ -80,17 +103,31 @@ export function equalRows(kept: readonly MasterRow[], want: readonly MasterRow[]
   return true;
 }
 
-/** The schemas this build accepts: base, base with pulse, and each of those with the heavy objects. */
-export const ACCEPTED_SETS: readonly (readonly MasterRow[])[] = Object.freeze([
+const WITHOUT_LIVE: readonly (readonly MasterRow[])[] = [
   SCHEMA_OBJECTS,
   SCHEMA_OBJECTS_WITH_HEAVY,
   SCHEMA_OBJECTS_WITH_PULSE,
   SCHEMA_OBJECTS_WITH_PULSE_AND_HEAVY,
-]);
+];
+
+const WITHOUT_RELEASES: readonly (readonly MasterRow[])[] = [...WITHOUT_LIVE, ...WITHOUT_LIVE.map((s) => withRows(s, LIVE_ROWS))];
+
+/**
+ * The schemas this build accepts: base, base with pulse, and each of those with the heavy objects; then the same four
+ * with the live chat's objects; then those eight with the table of releases.
+ */
+export const ACCEPTED_SETS: readonly (readonly MasterRow[])[] = Object.freeze([...WITHOUT_RELEASES, ...WITHOUT_RELEASES.map((s) => withRows(s, RELEASE_ROWS))]);
+
+/** The accepted sets that include every one of the given rows. */
+const acceptedWith = (rows: readonly MasterRow[]): readonly (readonly MasterRow[])[] =>
+  Object.freeze(ACCEPTED_SETS.filter((s) => rows.every((h) => s.some((r) => equalRows([r], [h])))));
+
 /** The accepted sets that include the heavy rows. */
-export const ACCEPTED_WITH_HEAVY: readonly (readonly MasterRow[])[] = Object.freeze(
-  ACCEPTED_SETS.filter((s) => HEAVY_ROWS.every((h) => s.some((r) => equalRows([r], [h])))),
-);
+export const ACCEPTED_WITH_HEAVY = acceptedWith(HEAVY_ROWS);
+/** The accepted sets that include the live rows. */
+export const ACCEPTED_WITH_LIVE = acceptedWith(LIVE_ROWS);
+/** The accepted sets that include the table of releases. */
+const ACCEPTED_WITH_RELEASES = acceptedWith(RELEASE_ROWS);
 
 // Objects D1 makes itself, by name: its system table _cf_KV ("the system tables maintained by D1",
 // https://developers.cloudflare.com/d1/sql-api/sql-statements/) and the index SQLite names for its primary key.
@@ -142,14 +179,38 @@ export async function schemaHolds(db: D1Like): Promise<boolean> {
   }
 }
 
-/** True only when the master read matches one of the accepted sets that include the heavy rows. Never throws. */
-export async function heavySchemaHolds(db: D1Like): Promise<boolean> {
+/**
+ * `schemaHolds` and, from the same one read, whether the table of releases is there. A schema that does not hold, or a
+ * read that fails, says false to both. Never throws.
+ */
+export async function schemaOf(db: D1Like): Promise<{ holds: boolean; releases: boolean }> {
+  try {
+    const rows = resultsOf(await db.prepare(MASTER).bind().all<unknown>());
+    if (!masterMatches(rows, D1_OWN_OBJECTS)) return { holds: false, releases: false };
+    return { holds: true, releases: masterMatchesAny(rows, D1_OWN_OBJECTS, ACCEPTED_WITH_RELEASES) };
+  } catch {
+    return { holds: false, releases: false };
+  }
+}
+
+/** True only when the master read matches one of the given sets; a failed read is false. */
+async function holdsOneOf(db: D1Like, sets: readonly (readonly MasterRow[])[]): Promise<boolean> {
   try {
     const read = await db.prepare(MASTER).bind().all<unknown>();
-    return masterMatchesAny(resultsOf(read), D1_OWN_OBJECTS, ACCEPTED_WITH_HEAVY);
+    return masterMatchesAny(resultsOf(read), D1_OWN_OBJECTS, sets);
   } catch {
     return false;
   }
+}
+
+/** True only when the master read matches one of the accepted sets that include the heavy rows. Never throws. */
+export async function heavySchemaHolds(db: D1Like): Promise<boolean> {
+  return holdsOneOf(db, ACCEPTED_WITH_HEAVY);
+}
+
+/** True only when the master read matches one of the accepted sets that include the live rows. Never throws. */
+export async function liveSchemaHolds(db: D1Like): Promise<boolean> {
+  return holdsOneOf(db, ACCEPTED_WITH_LIVE);
 }
 
 /**
@@ -162,17 +223,31 @@ export async function heavyAbsent(db: D1Like): Promise<boolean> {
   return masterMatchesAny(resultsOf(read), D1_OWN_OBJECTS, without);
 }
 
-export async function guardedBatch(db: D1Like, writes: unknown[], readBack: unknown): Promise<Write> {
+/**
+ * One batch of the writes, the master read and the read back. `guard`: the batch failed, or the schema is not an accepted
+ * one. `read-back`: the read back is not one row with `ok` 1. With `ok`, the rows each write returned, in the order of the
+ * writes; with any other result, no rows.
+ */
+export async function guardedRows(db: D1Like, writes: unknown[], readBack: unknown): Promise<{ write: Write; rows: unknown[][] }> {
+  const no = (write: Write): { write: Write; rows: unknown[][] } => ({ write, rows: [] });
   try {
     const out = await db.batch([...writes, db.prepare(MASTER).bind(), readBack]);
-    if (!Array.isArray(out) || out.length !== writes.length + 2) return 'guard';
-    if (!masterMatches(resultsOf(out[writes.length]), D1_OWN_OBJECTS)) return 'guard';
+    if (!Array.isArray(out) || out.length !== writes.length + 2) return no('guard');
+    if (!masterMatches(resultsOf(out[writes.length]), D1_OWN_OBJECTS)) return no('guard');
     const back = resultsOf(out[writes.length + 1]);
-    if (!Array.isArray(back) || back.length !== 1) return 'read-back';
+    if (!Array.isArray(back) || back.length !== 1) return no('read-back');
     const row: unknown = back[0];
-    if (typeof row !== 'object' || row === null) return 'read-back';
-    return (row as { ok?: unknown }).ok === 1 ? 'ok' : 'read-back';
+    if (typeof row !== 'object' || row === null || (row as { ok?: unknown }).ok !== 1) return no('read-back');
+    const rows = out.slice(0, writes.length).map((o): unknown[] => {
+      const r = resultsOf(o);
+      return Array.isArray(r) ? r : [];
+    });
+    return { write: 'ok', rows };
   } catch {
-    return 'guard';
+    return no('guard');
   }
+}
+
+export async function guardedBatch(db: D1Like, writes: unknown[], readBack: unknown): Promise<Write> {
+  return (await guardedRows(db, writes, readBack)).write;
 }

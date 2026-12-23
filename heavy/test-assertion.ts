@@ -1,4 +1,5 @@
-// Test helpers only: made-up passkey assertions over made-up keys. Never imported by code that ships.
+// Test helpers only: made-up passkey assertions over made-up keys, also offered to a project's own tests through
+// `wideawake/testing`. Our own site and Mac code never import this file.
 import { createHash } from 'node:crypto';
 import { base64urlEncode } from '../format/contract.js';
 import { rawToDer, signRaw } from '../format/test-p256.ts';

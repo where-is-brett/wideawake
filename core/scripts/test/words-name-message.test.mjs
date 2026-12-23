@@ -12,6 +12,7 @@ import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import * as landing from '../lib/landing.mjs';
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { PROJECT_CHECK, holdScripts } from './handover-kit.mjs';
 import {
   mkTmp, sh, write, refuses, succeeds, landYaml, makeRepo, pieceRepo, designRepo, prdBranchRepo, message,
   turn, brief, porcelain, head, PRINCIPAL_ANSWER, BRIEF,
@@ -219,7 +220,7 @@ test('a landing with no protected change keeps its message byte for byte (prd)',
 
 const OLD_HASH = `sha256:${'a'.repeat(64)}`;
 const PAGE = '# Rules\n\nPlain text of the project.\n';
-const yamlOn = (version) => landYaml()
+const yamlOn = (version) => landYaml({ check: PROJECT_CHECK })
   .replace(/^wideawake: .*$/m, `wideawake: ${version}   # pinned here`)
   .replace(/^core_hash: .*$/m, `core_hash: ${OLD_HASH}  # of that version`);
 const pageFor = (yaml) => placeRuleBlock(PAGE, readProject(yaml).value).value;
@@ -236,6 +237,7 @@ function upgradeScenario(field) {
     turns: [turn(1, { needs: 'Marlo', answer: '', protectedPaths: field })],
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': pageFor(yaml) },
   });
+  holdScripts(dir);
   write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: field })], state: 'closed' }) });
   return { dir, upstream, copy, env: { HOME: home, TMPDIR: tmp }, msgs: mkTmp('msg-') };
 }

@@ -183,12 +183,20 @@ export function useStripMoved(fn) {
   stripMoved = typeof fn === 'function' ? fn : null;
 }
 
-/** What `aboveMoved` calls (the confirm view's guard restart); none by default. @type {(() => void) | null} */
+/** What `aboveMoved` calls first (the confirm view's guard restart); none by default. @type {(() => void) | null} */
 let aboveFn = null;
 
 /** One source of the above-moved call, set by the confirm view; anything not a function clears it. @param {(() => void) | null} fn */
 export function useAboveMoved(fn) {
   aboveFn = typeof fn === 'function' ? fn : null;
+}
+
+/** What `aboveMoved` and `placeStrip` call as well (the heavy card's guard restart); none by default. @type {(() => void) | null} */
+let heavyFn = null;
+
+/** One place, taken by the heavy card drawn last; anything not a function clears it. @param {(() => void) | null} fn */
+export function useHeavyMoved(fn) {
+  heavyFn = typeof fn === 'function' ? fn : null;
 }
 
 /**
@@ -197,8 +205,14 @@ export function useAboveMoved(fn) {
  * Never throws.
  */
 export function aboveMoved() {
+  // Each in its own try: one that throws does not keep the other from being called.
   try {
     if (aboveFn !== null) aboveFn();
+  } catch {
+    // never throws
+  }
+  try {
+    if (heavyFn !== null) heavyFn();
   } catch {
     // never throws
   }
@@ -222,10 +236,16 @@ export function placeStrip(node) {
   const leaving = node === null && placed !== null;
   const swapped = node !== null && placed !== null && node !== placed;
   placed = node;
-  // The bar changes under the principal's finger: the guard starts again. Not on the per-second restrip, which gives the same node.
+  // The bar changes under the principal's finger: the guard starts again, the confirm view's and the heavy card's, each in
+  // its own try. Not on the per-second restrip, which gives the same node.
   if (appeared || leaving || swapped) {
     try {
       if (stripMoved !== null) stripMoved();
+    } catch {
+      // never throws
+    }
+    try {
+      if (heavyFn !== null) heavyFn();
     } catch {
       // never throws
     }

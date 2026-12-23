@@ -1,7 +1,7 @@
 import { ID_RE, MAX_DISPLAY_BYTES } from '../../format/display.ts';
 import { screenText } from '../../format/screen.ts';
 import { prepareDisplayWrite } from '../../format/store-sql.ts';
-import { identify } from './access.ts';
+import { accessExp, identify } from './access.ts';
 import type { Caller, KeySource } from './access.ts';
 import { notSetUp, withHeaders } from './headers.ts';
 import { webcryptoSha256 } from './passkey.ts';
@@ -17,7 +17,10 @@ import { slot as answersSlot } from './slots/answers.ts';
 import { slot as switchSlot } from './slots/switch.ts';
 import { slot as waitSlot } from './slots/wait.ts';
 import { slot as heavySlot } from './slots/heavy.ts';
+import { slot as liveSlot } from './slots/live.ts';
+import { chatItemsOf } from './chat-items.ts';
 import type { HeavyStore } from './heavy-store.ts';
+import type { LiveStore } from './live-store.ts';
 import { boundYoursPast, storeFor, unboundStores } from './bound.ts';
 import { readSiteForm, unknownView, viewOf } from './projects.ts';
 import type { SiteForm } from './projects.ts';
@@ -26,6 +29,8 @@ import { heavyKey } from '../../heavy/proof.js';
 import { yourAnswersCutOf, yourAnswersOf } from './answer-routes.ts';
 import type { RouteSlot, SlotContext, SlotRoute } from './slots/types.ts';
 import { LOCK_HEADER, LOCK_HEADER_RE, base64urlDecode } from '../../format/contract.js';
+import { logFailure } from './room-port.ts';
+import type { RoomPort } from './room-port.ts';
 import { lockGate, lockState } from './lock.ts';
 import { sessionVerdict } from './session-check.ts';
 import type { Settings } from './settings.ts';
@@ -48,6 +53,10 @@ export interface Deps {
   answering?: AnswerDeps;
   /** The heavy store, over the same database; without it HEAVY counts as off. */
   heavy?: HeavyStore;
+  /** The live chat's store, over the same database. */
+  live?: LiveStore;
+  /** The room of a project's open lines; without it there are none. */
+  rooms?: (project: string) => RoomPort;
   /** The same database the handler's stores use; the pulse counters are bumped through it. */
   db?: D1Like;
   slots?: readonly RouteSlot[];
@@ -79,12 +88,15 @@ function holdSecondsOf(text: string | null): number | null {
 
 export type AnswerDeps = { db: D1Like; cache: ReverifyCache; sha256: Sha256; verifyDer: VerifyDer; verifyRaw: VerifyRaw; newId: () => string };
 
-const SLOTS: readonly RouteSlot[] = [registerSlot, cardSlot, sessionSlot, holdSlot, answersSlot, switchSlot, waitSlot, heavySlot];
+const SLOTS: readonly RouteSlot[] = [registerSlot, cardSlot, sessionSlot, holdSlot, answersSlot, switchSlot, waitSlot, heavySlot, liveSlot];
 Object.freeze(SLOTS);
 
 export function slotRoutes(): readonly RouteSlot[] {
   return SLOTS;
 }
+
+// The routes whose 204 ended a session, or every session. The room does not know which session opened a phone's line.
+const ENDS_SESSIONS = ['/api/answering/stop', '/api/answering/switch'];
 
 /** A route answered here rather than by a slot. `name` keys the handler inside makeHandler; dispatch looks a request up in this table. */
 export interface InlineRoute { list: 'reader' | 'mac'; method: string; path: RegExp; name: string }
@@ -207,13 +219,11 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
     const liveItems = new Set(cur.display.items.map((i) => i.id));
     const decided = new Set(cur.display.decided.map((d) => d.id));
     const reworkedAll = cur.display.reworked ?? [];
-    // What a chat or a lead reply may name: live items, decided ones, and the Being-reworked heads.
-    const chatItems = new Set([...liveItems, ...decided, ...reworkedAll.filter((r) => r.replacedBy === null).map((r) => r.id)]);
     return {
       id: cur.display.project.id,
       liveItems,
       decided,
-      chatItems,
+      chatItems: chatItemsOf(cur.display),
       reworked: new Set(reworkedAll.map((r) => r.id)),
       replacing: new Set(cur.display.items.filter((i) => i.replaces !== undefined).map((i) => i.id)),
     };
@@ -252,6 +262,17 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
     return null;
   }
 
+  // Null where the site has no room or cannot reach it: the lines then answer `no-room`, and nothing else changes.
+  function roomFor(stores: Stores, project: string | null): RoomPort | null {
+    if (project === null) return null;
+    try {
+      return stores.room(project);
+    } catch (error) {
+      logFailure(error);
+      return null;
+    }
+  }
+
   // The gates of a slot route, all before its `handle`: the caller (403), then the route's setting (404); only then is the context built.
   async function runSlot(route: SlotRoute, req: Request, s: Settings, ans: Ans, stores: Stores, callerOk: boolean): Promise<Response> {
     if (!callerOk) return forbidden();
@@ -263,9 +284,13 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
       : false;
     const a = deps.answering;
     if (!on || a === undefined || ans === null) return notFound();
+    if (route.sendNow === true && s.sendNow !== true) return notFound();
+    const live = route.live === true && s.live === true ? stores.live : null;
+    if (route.live === true && live === null) return notFound();
     const projectId = s.project;
     const ctx: SlotContext = { settings: s, store: stores.store as Store, answers: ans.store, now, newId: a.newId, keys: ans.keys };
-    const res = await route.handle(req, ctx, heavyOf(s, stores));
+    const res = await route.handle(req, ctx, heavyOf(s, stores), live === null ? null : { store: live, room: roomFor(stores, projectId) });
+    if (s.live === true && res.status === 204 && ENDS_SESSIONS.some((ends) => route.path.test(ends))) await roomFor(stores, projectId)?.endPhones();
     const bumps = route.bumps;
     if (bumps !== undefined && projectId !== null) {
       let which: Which | null = null;
@@ -427,15 +452,8 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
   // The one place that asks whether the reader's session is still open at the end of a hold. The token was verified at the
   // start of the request, so only its expiry is read again: no key fetch, no database.
   function accessTokenStillValid(req: Request): boolean {
-    const payload = (req.headers.get('Cf-Access-Jwt-Assertion') ?? '').split('.')[1];
-    const bytes = payload === undefined ? null : base64urlDecode(payload);
-    if (bytes === null) return false;
-    try {
-      const claims = JSON.parse(new TextDecoder().decode(bytes)) as { exp?: unknown };
-      return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > now() / 1000;
-    } catch {
-      return false;
-    }
+    const ends = accessExp(req);
+    return ends !== null && ends > now();
   }
 
   // GET /api/pulse?since=<digits>&hold=<1..>: the page's counter, held while it is unchanged.
@@ -522,9 +540,13 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
             reader.owner && s.answers !== null
               ? { mode: mode.mode, switchFrom: mode.switchFrom, switchAt: mode.switchAt, offOffered: s.checkOff, trustedKey: { fingerprint: s.answers.key.fingerprint, from: s.answers.key.from }, ...(wait === 60 ? {} : { undoWait: wait }) }
               : null,
-          // Display-only (held-at-site): an answer is listed once its minute at the site has passed; liveAnswers reads the unfiltered rows.
-          yourAnswers: reader.owner && s.answers !== null ? (await yourAnswersOf(ans?.store ?? null, s.project)).filter((y) => Date.parse(y.at) <= now() - wait * 1000) : [],
+          // Display-only (held-at-site): liveAnswers reads the unfiltered rows.
+          yourAnswers: reader.owner && s.answers !== null ? await shownAnswers(s, ans, wait) : [],
           yourAnswersCut: reader.owner && s.answers !== null ? await yourAnswersCutOf(ans?.store ?? null, s.project) : false,
+          // Present only while LIVE is on.
+          ...(reader.owner && s.live === true ? { live: true } : {}),
+          // Present only while SEND_NOW is on and the store can let an answer go.
+          ...(reader.owner && s.sendNow === true && ans !== null && s.project !== null && (await ans.store.canRelease(s.project)) ? { sendNow: true } : {}),
           // Present only while HEAVY is on. The pause is dormant: its time is the constant null, never read.
           ...(reader.owner && s.project !== null && heavyOf(s, stores) !== null
             ? { heavy: { items: await heavyOf(s, stores)!.liveItems(s.project), records: await heavyOf(s, stores)!.records(s.project), pausedSince: null } }
@@ -612,9 +634,22 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
     return out;
   }
 
+  // The answers "Your answers" lists: those whose wait is over (by the clock, or the Mac has them) and those let go,
+  // asked only where one is not over.
+  async function shownAnswers(s: Settings, ans: Ans, waitS: number): ReturnType<typeof yourAnswersOf> {
+    const all = await yourAnswersOf(ans?.store ?? null, s.project);
+    const over = (y: (typeof all)[number]): boolean => y.receipt !== null || Date.parse(y.at) <= now() - waitS * 1000;
+    if (ans === null || s.project === null || all.every(over)) return all;
+    const letGo = await ans.store.releasedOf(s.project, all.filter((y) => !over(y)).map((y) => y.id));
+    return all.filter((y) => over(y) || letGo.has(y.id));
+  }
+
   // With no answering deps, every answering setting counts as off.
-  const withoutAnswering = (checked: Settings): Settings =>
-    deps.answering === undefined ? { ...checked, registration: false, answers: null, checkOff: false } : checked;
+  const withoutAnswering = (checked: Settings): Settings => {
+    if (deps.answering !== undefined) return checked;
+    const { live: _live, sendNow: _sendNow, ...rest } = checked;
+    return { ...rest, registration: false, answers: null, checkOff: false };
+  };
 
   async function handle(req: Request, env: Record<string, unknown>): Promise<Response> {
     const form = await readSiteForm(env, webcryptoSha256);
@@ -687,7 +722,9 @@ export function makeHandler(deps: Deps): (req: Request, env: Record<string, unkn
       const refused = originAndType(req, url);
       if (refused !== null) return refused;
     }
-    const gated = path.startsWith('/api/') && deps.unlockedForTests !== true;
+    // A browser cannot put the lock's header on a WebSocket, so the phone's line proves the lock by its ticket.
+    const byTicket = settings.live === true && req.method === 'GET' && path === '/api/live';
+    const gated = path.startsWith('/api/') && !byTicket && deps.unlockedForTests !== true;
     if (gated) {
       const a = deps.answering;
       const lockDeps = { now, verifyRaw: a?.verifyRaw ?? (async () => false), sha256: a?.sha256 ?? webcryptoSha256, budget };

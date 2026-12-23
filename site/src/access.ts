@@ -1,3 +1,4 @@
+import { base64urlDecode } from '../../format/contract.js';
 import type { Reader, Settings } from './settings.ts';
 
 export type Caller = { kind: 'reader'; reader: Reader } | { kind: 'mac' } | { kind: 'none'; why: string };
@@ -91,6 +92,19 @@ function hasAud(aud: unknown, wanted: string): boolean {
   if (typeof aud === 'string') return aud === wanted;
   if (Array.isArray(aud)) return aud.some((a) => a === wanted);
   return false;
+}
+
+/** When the caller's token ends, in milliseconds; null where it says none. Nothing is verified: `identify` does that. */
+export function accessExp(req: Request): number | null {
+  const payload = (req.headers.get('Cf-Access-Jwt-Assertion') ?? '').split('.')[1];
+  const bytes = payload === undefined ? null : base64urlDecode(payload);
+  if (bytes === null) return null;
+  try {
+    const claims = JSON.parse(new TextDecoder().decode(bytes)) as { exp?: unknown };
+    return typeof claims.exp === 'number' && Number.isFinite(claims.exp) ? claims.exp * 1000 : null;
+  } catch {
+    return null;
+  }
 }
 
 const none = (why: string): Caller => ({ kind: 'none', why });

@@ -74,11 +74,17 @@ Tests: `core/scripts/test/fetch.test.mjs` ("fetch reads the tag, not the working
 - it refuses a move across a major version, either way;
 - it copies and hashes the new installed version against its change log entry on the clone's `main`;
 - it waits, for a minor or major move, while any piece is between "plan confirmed" and "landed", unless the change log entry says the version is safe mid-piece;
-- it regenerates the rule page's block in the same commit.
+- in one commit it writes the two version lines, the rule page's block and the three hand-over scripts, from the bytes that were hashed, each script at mode 100755 (`move.mjs`);
+- before `main` moves it tries the result in a private temporary repository, with the scripts about to land and the new version, which writes the status files the commit holds (`trial.mjs`). The trial does not cover the repository's own hooks and git settings, or the project's own check under the new version;
+- it refuses a project whose own `check:` is one of the three scripts.
+
+**A settle** is `land upgrade` to the version `main` already names. It changes no version line and carries whatever of the rule block and the scripts is not that version's. It does not wait for pieces in flight, and it needs `core_hash` on `main`, the change log entry's hash and the running copy's to be one.
+
+The published 0.1.0 has its own `land upgrade`, which moves the version lines and the rule block only, with no trial. After a move from it, a settle brings any script that differs.
 
 A landing always runs the version pinned on `main`. So a piece that started under one version and lands after the project moved is judged by the new rules.
 
-Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashes agree"; "install lands only what init writes"), `upgrade.test.mjs` ("across a major, never"; "a minor waits for pieces in flight").
+Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashes agree"; "install lands only what init writes"), `upgrade.test.mjs` ("across a major, never"; "a minor waits for pieces in flight"), `upgrade-carry.test.mjs` ("the same version settles"), `upgrade-trial.test.mjs`.
 
 ## Two forms of install
 
@@ -119,17 +125,17 @@ It then hashes the installed tree and runs it in place, with `--disable-sigusr1`
 - reads the version only through the record and the walk;
 - requires the record to name the project;
 - checks the installed hash against the change log entry on the source's `main`;
-- generates the rule block from the installed root, with the recorded Node;
+- generates the rule block from the installed root, with the recorded Node, and takes the scripts from that root;
 - still needs the principal's dated words.
 
 `init` and `land install` make only the `user` form and say so. `fetch` stays the `user` form's tool.
 
 **What the `system` form does not yet do:**
-- **No landing moves a project onto it.** `land upgrade` changes only the two version lines, and every other landing refuses a change to `core_from`. A project in the `user` form has no route to `system` through `land` in this version.
+- **No landing moves a project onto it.** `land upgrade` does not change `core_from`, and every other landing refuses a change to it. A project in the `user` form has no route to `system` through `land` in this version.
 - It does not carry the guard or signed answers. The record holds a project's guard pin folder and hostname, but nothing reads them yet. Wiring them in waits for the release that brings `signed_answers` and `guard`.
 - The Node binary's shared libraries are not walked, nor the OpenSSL configuration Node reads at start (which can load providers); on a Homebrew machine both sit under the administrator's `/opt/homebrew`.
 - There is no lead move: a version the principal installs does not move any project by itself.
-- `check` does not compare the project's hand-over scripts on `main` with the installed version's copies. `land upgrade` does not carry those scripts, so they can fall behind, or be changed, without `check` saying so.
+- `check` does not compare the project's hand-over scripts on `main` with the installed version's copies. A script that has fallen behind, or was changed, goes unreported by `check` until a `land upgrade` carries the version's copy again.
 
 **What the hash does not prove.** The installer that runs as root is the one inside the version being installed, and the version's hash is the one its change log entry names. Both are written by sessions: `main`, the clone and `~/.wideawake` are writable by the sessions' account. The install guide therefore has the principal read the hash and the installer at the published release's tag, never at `main`, and its block compares that installer with the copy root runs. That shows that what runs is what was read, not that it is honest. So the hash proves the principal installed the version the change log names, not that the version is honest. A hostile version would run its own installer as root during the install. Until the installer is a fixed, root-owned tool the principal adopts in their own words, and the hash comes from somewhere the sessions cannot write, the install is only as safe as the principal's review of that version's installer.
 
@@ -137,8 +143,8 @@ The principal's steps for the install are in [the system install guide](../guide
 
 ## Releases in the SHA-256 world
 
-Every temporary git folder the core makes uses the repository's own object format. An object id offered in the other format is refused, and a repository with a compatibility format set is refused (`core/scripts/lib/object-format.mjs`). The whole landing suite runs a second time on SHA-256 repositories (`core/scripts/test/sha256-run.test.mjs`).
+Every temporary git folder the core makes uses the repository's own object format. An object id offered in the other format is refused, and a repository with a compatibility format set is refused (`core/scripts/lib/object-format.mjs`). The whole landing suite runs a second time on SHA-256 repositories (`core/scripts/test/sha256-run.test.mjs`, and `sha256-upgrade-run.test.mjs` for the long upgrade files).
 
 ## Checked against
 
-`core/scripts/handover/land`, `check`, `status`; `core/install/wideawake-install-version`; `core/scripts/lib/install-record.mjs`, `pages.mjs`; `core/scripts/fetch.mjs`; `core/scripts/init.mjs`; `core/scripts/lib/version.mjs`, `own.mjs`, `changelog.mjs`, `land-install.mjs`, `land-upgrade.mjs`, `object-format.mjs`, `landing.mjs` (`versionLinesRefusal`); `core/schema/wideawake.schema.json`; `VERSION`; `CHANGELOG.md`. Tests as named above, and `version.test.mjs`, `release.test.mjs`, `sha256.test.mjs`.
+`core/scripts/handover/land`, `check`, `status`; `core/install/wideawake-install-version`; `core/scripts/lib/install-record.mjs`, `pages.mjs`; `core/scripts/fetch.mjs`; `core/scripts/init.mjs`; `core/scripts/lib/version.mjs`, `own.mjs`, `changelog.mjs`, `land-install.mjs`, `land-upgrade.mjs`, `move.mjs`, `trial.mjs`, `object-format.mjs`, `landing.mjs` (`versionLinesRefusal`); `core/schema/wideawake.schema.json`; `VERSION`; `CHANGELOG.md`. Tests as named above, and `version.test.mjs`, `release.test.mjs`, `sha256.test.mjs`.

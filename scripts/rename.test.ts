@@ -217,6 +217,37 @@ describe('sortText: the classes', () => {
       expect(rewrite(t), t).toBe(t);
     }
   });
+  it('package: its name in a manifest, the word npx is given, and its import paths inside a regex', () => {
+    for (const t of [
+      "name: 'lantern', version, private: true,",
+      'const PACKAGE = { name: "lantern" };',
+      "run('npx', ['--no-install', 'lantern', ...args])",
+      'run("npx", ["--no-install", "lantern", "build"])',
+      String.raw`/\bfrom 'lantern\/([^']+)'/g`,
+      String.raw`/(?:package\/testing|lantern\/testing)['"]/`,
+    ]) {
+      expect(classes(t), t).toEqual(['package']);
+      expect(rewrite(t), t).toBe(t.replace('lantern', 'tea-stand'));
+    }
+  });
+  it('a folder of a longer path inside a regex is an installed name, not the package', () => {
+    const t = String.raw`/\/libexec\/lantern\/bin/`;
+    expect(classes(t)).toEqual(['installed']);
+    expect(rewrite(t)).toBe(String.raw`/\/libexec\/tea-stand\/bin/`);
+  });
+  it('package: not another key, another argument, a part of a string, or a word that only ends in the name', () => {
+    for (const t of ["rename: 'lantern'", "title: 'lantern'", "name: 'lantern lit'", `name: 'lantern"`, "['--install', 'lantern']", "['--no-install', 'a lantern']", String.raw`/xlantern\/testing/`]) {
+      expect(classes(t), t).toEqual(['unsorted']);
+      expect(rewrite(t), t).toBe(t);
+    }
+  });
+  it('command: before a group that catches the command, inside a regex over the usage text', () => {
+    for (const t of ['/^ {2}lantern ([a-z][a-z-]*)(?: |$)/', '/^ {2}lantern ([a-z-]+)/gm']) {
+      expect(classes(t), t).toEqual(['command']);
+      expect(rewrite(t), t).toBe(t.replace('lantern', 'tea-stand'));
+    }
+    expect(classes('the lantern (a lamp)')).toEqual(['unsorted']);
+  });
   it('kept key, weakly, still wins over a quoted string or tree where the line says yaml or lantern:', () => {
     for (const t of [
       "const f = join(dir, 'lantern'); // the yaml key",

@@ -203,7 +203,7 @@ describe("the Worker's registries cannot be changed", () => {
       const res = await handler(new Request('https://dash.example.test/api/nothing-here', { headers: { 'Cf-Access-Jwt-Assertion': token } }), env);
       expect(res.status).toBe(404);
     });
-    const found = seen.filter((a) => a.length === 8 && a.every((s) => typeof s === 'object' && s !== null && 'reader' in s && 'mac' in s));
+    const found = seen.filter((a) => a.length === 9 && a.every((s) => typeof s === 'object' && s !== null && 'reader' in s && 'mac' in s));
     expect(found.length, 'the slot list was walked').toBeGreaterThan(0);
     for (const arr of found) expectFrozenArray(arr, 'SLOTS');
   });

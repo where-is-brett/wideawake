@@ -51,7 +51,7 @@ describe('remove unsets DEVELOPER_DIR only if it is still the one plant set', ()
   it('m3: a failing getenv leaves DEVELOPER_DIR alone and says so', async () => {
     const w = world();
     await plant(w.o);
-    const lc = readFileSync(w.o.launchctl, 'utf8').replace('case "$1 $2" in', 'case "$1 $2" in "getenv DEVELOPER_DIR") exit 5 ;;\n  esac\ncase "$1 $2" in');
+    const lc = readFileSync(`${w.o.launchctl}.body`, 'utf8').replace('case "$1 $2" in', 'case "$1 $2" in "getenv DEVELOPER_DIR") exit 5 ;;\n  esac\ncase "$1 $2" in');
     writeFileSync(w.o.launchctl, lc);
     await expect(remove(w.o)).rejects.toThrow(/getenv DEVELOPER_DIR failed \(5\).*left alone/);
     expect(readFileSync(w.log, 'utf8')).not.toContain('unsetenv DEVELOPER_DIR');

@@ -15,4 +15,4 @@
 - [ ] No line says an AI tool wrote or helped write it.
 - [ ] Every commit carries a `Signed-off-by:` line (`git commit -s`), certifying the Developer Certificate of Origin.
 
-Nothing is merged here. A maintainer brings the change into a local branch, takes it through the project's own steps, and merges it once the full check passes; it reaches this copy with the next release. Replies come in batches; see CONTRIBUTING.md.
+The check runs once a maintainer has approved the run. A maintainer reads the whole diff and merges the change here once the check is green; it is in a version with the next release. Replies come in batches; see CONTRIBUTING.md.

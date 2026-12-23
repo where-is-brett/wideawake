@@ -228,7 +228,12 @@ async function locked(o: HeavyRun, out: string[], done: (code: number) => { line
       ids.add(approval.id);
       groups.add(group);
       out.push(`approved ${group}: ${approval.text.join(' / ')} (signed ${approval.from})`);
-    } catch {
+    } catch (e) {
+      // An adapter says by this name that the repository is a shallow clone. That holds for every file, so it is said once.
+      if (e instanceof Error && e.name === 'ShallowRepository') {
+        out.push('refused all: the repository is shallow, run git fetch --unshallow');
+        return done(1);
+      }
       out.push(`refused ${who}: failed`);
       code = 1;
     }

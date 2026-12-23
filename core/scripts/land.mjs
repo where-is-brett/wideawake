@@ -113,6 +113,7 @@ export async function run(argv, { cwd = process.cwd(), today = null, now = null,
   live.undo = null;
   live.child = null;
   live.pgid = null;
+  live.trial = null;
   live.hooks = null;
   live.putBack = [];
   try {

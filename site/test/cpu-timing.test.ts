@@ -8,7 +8,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 
 describe('the two CPU files use the switch', () => {
   it.each([
-    ['state-cpu.test.ts', 2],
+    ['state-cpu.test.ts', 4],
     ['lock-cost.test.ts', 1],
   ])('%s skips every timing case on the lock or the switch, and imports the switch', (file, count) => {
     const text = readFileSync(join(HERE, file), 'utf8');

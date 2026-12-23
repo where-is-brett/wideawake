@@ -35,7 +35,7 @@ export async function main(argv: string[]): Promise<number> {
   let spool: string | undefined;
   for (const p of projects()) {
     const a = (await loadAdapter(p))!;
-    defaults.push(a.defaultRepo);
+    if (a.defaultRepo !== undefined) defaults.push(a.defaultRepo);
     spool ??= a.SPOOL;
   }
   // Beside the spool: the same base folder, given at deploy by the adapter.

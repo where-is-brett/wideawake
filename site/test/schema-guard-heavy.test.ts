@@ -164,10 +164,14 @@ describe('with the pulse file (held-connection): four accepted sets', () => {
     for (const r of SCHEMA_OBJECTS_WITH_PULSE_AND_HEAVY) expect(Object.isFrozen(r)).toBe(true);
   });
 
-  it('ACCEPTED_SETS is exactly base, base+heavy, base+pulse, base+pulse+heavy; the heavy ones are the two with heavy', () => {
-    expect(ACCEPTED_SETS).toEqual([SCHEMA_OBJECTS, SCHEMA_OBJECTS_WITH_HEAVY, SCHEMA_OBJECTS_WITH_PULSE, SCHEMA_OBJECTS_WITH_PULSE_AND_HEAVY]);
+  it('ACCEPTED_SETS is exactly base, base+heavy, base+pulse, base+pulse+heavy, then those four with the live rows; the heavy ones are the four with heavy', async () => {
+    const { LIVE_ROWS, RELEASE_ROWS } = await import('../src/schema-guard.ts');
+    const four = [SCHEMA_OBJECTS, SCHEMA_OBJECTS_WITH_HEAVY, SCHEMA_OBJECTS_WITH_PULSE, SCHEMA_OBJECTS_WITH_PULSE_AND_HEAVY];
+    const eight = [...four, ...four.map((set) => MERGED_SORTED([...set, ...LIVE_ROWS]))];
+    expect(ACCEPTED_SETS.length).toBe(16);
+    expect(ACCEPTED_SETS).toEqual([...eight, ...eight.map((set) => MERGED_SORTED([...set, ...RELEASE_ROWS]))]);
     expect(Object.isFrozen(ACCEPTED_SETS)).toBe(true);
-    expect(ACCEPTED_WITH_HEAVY).toEqual([SCHEMA_OBJECTS_WITH_HEAVY, SCHEMA_OBJECTS_WITH_PULSE_AND_HEAVY]);
+    expect(ACCEPTED_WITH_HEAVY).toEqual([1, 3, 5, 7, 9, 11, 13, 15].map((i) => ACCEPTED_SETS[i]));
   });
 
   it('masterMatches takes pulse with heavy, and not with a heavy or pulse row missing', () => {

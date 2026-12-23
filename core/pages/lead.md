@@ -49,11 +49,15 @@ Use `scripts/land` with its forms. A change to the protected set needs the princ
 
 `land install` is the first landing, run from the installed version itself. `land upgrade` is the only way the version lines change.
 
+`land upgrade` carries the version lines, the rule block and `scripts/land`, `check` and `status`, and tries the result before `main` moves. The turn names each protected file it changes, and no other.
+
+A project's check must not run `scripts/status --check`: an upgrade runs it under the old version.
+
 Before the principal gives their words, they hear the whole project file for an install, or the change log entry and hash for an upgrade.
 
 A check finds the project from its working directory, not from its own path.
 
-When a landing changes the check's folder, `main`'s copy of the check also runs, from a temporary folder. A check that changes into its own parent folder therefore refuses every landing that touches that folder.
+When a landing changes the check's folder, `main`'s copy of the check also runs, from a temporary folder. A check that changes into its own parent folder therefore refuses every landing that touches that folder. The three scripts an upgrade writes do not count.
 
 Under the hand-over the check has only `PATH=/usr/bin:/bin`, `HOME` and `TMPDIR`. A check that needs other tools sets its own `PATH`.
 
@@ -84,6 +88,8 @@ A minor lands when no piece is between "plan confirmed" and "landed", unless its
 A major lands when no piece is past `agreed` and not `landed`.
 
 In the `user` form every upgrade, patches included, needs the principal's dated words.
+
+`land upgrade` to the pinned version settles: it carries whatever of the rule block and the scripts is not the version's, and waits for no piece. A move made by 0.1.0 carries no script; if they differ, settle next.
 
 Going back is `land upgrade` to the earlier version; it is refused across a major, and always needs the principal's words.
 

@@ -1,0 +1,275 @@
+// The trial: a made-up project in an empty folder outside this repository installs the package file and uses it.
+// The rows with a broken package hold that each step can fail.
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { packFrom } from './package.ts';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const LONG = 240_000;
+const MAC = process.platform === 'darwin';
+const STEPS = ['install', 'command', 'tools', 'types', 'tests', 'build', 'answers', 'inner', 'deploy', 'installer'];
+const INDEX = 'adapters/shop/index.ts';
+
+const made: string[] = [];
+function scratch(tag: string): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `trial-test-${tag}-`)));
+  made.push(dir);
+  return dir;
+}
+afterAll(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Node may keep its own compile cache in the temporary folder; that is not ours.
+const left = (tmp: string) => fs.readdirSync(tmp).filter((n) => n !== 'node-compile-cache');
+
+// Loaded in each row, so that a missing script fails the rows one by one.
+const load = () => import('./package-trial.ts');
+
+let tgz = '';
+beforeAll(() => {
+  tgz = packFrom(ROOT, scratch('packed')).file;
+}, LONG);
+
+// The settings are set for one call and put back.
+function withEnv<T>(set: Record<string, string>, f: () => T): T {
+  const before = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, set);
+  try {
+    return f();
+  } finally {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+// What trial threw, or '' when it passed, with what it left in its temporary folder.
+async function tried(files: (own: Record<string, string>) => Record<string, string>, file = tgz, set: Record<string, string> = {}, tmp = scratch('tmp')) {
+  const { trial, shop } = await load();
+  let message = '';
+  withEnv({ ...set, TMPDIR: tmp }, () => {
+    try {
+      trial({ name: shop.name, files: files(shop.files) }, file);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+  });
+  return { message, left: left(tmp) };
+}
+
+const asItIs = (own: Record<string, string>) => own;
+const also = (f: string, text: string) => (own: Record<string, string>) => ({ ...own, [f]: `${own[f] ?? ''}${text}` });
+
+// The package file with one thing changed in it.
+function broken(change: (pkg: string) => void): string {
+  const dir = scratch('broken');
+  execFileSync('tar', ['-xpzf', tgz, '-C', dir]);
+  change(path.join(dir, 'package'));
+  const file = path.join(scratch('broken-out'), path.basename(tgz));
+  execFileSync('tar', ['-czf', file, '-C', dir, 'package'], { env: { PATH: process.env.PATH, COPYFILE_DISABLE: '1' } });
+  return file;
+}
+const remove = (f: string) => (pkg: string) => fs.rmSync(path.join(pkg, f));
+const manifest = (change: (json: Record<string, unknown>) => void) => (pkg: string) => {
+  const file = path.join(pkg, 'package.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+  change(json);
+  fs.writeFileSync(file, JSON.stringify(json));
+};
+
+describe('the made-up project', () => {
+  it('is named shop and has these files', async () => {
+    const { shop } = await load();
+    expect(shop.name).toBe('shop');
+    for (const f of [
+      INDEX, 'adapters/shop/answers/wideawake-answers.ts', 'adapters/shop/index.test.ts', 'deploy/wrangler.toml',
+      'deploy/mac/settings', 'deploy/mac/courier.plist', 'deploy/mac/wake.plist', 'tsconfig.json',
+    ]) expect(Object.keys(shop.files), f).toContain(f);
+  });
+
+  it('imports every name the package offers, and no other path of it', async () => {
+    const { shop } = await load();
+    const all = Object.values(shop.files).join('\n');
+    const imported = [...all.matchAll(/\bfrom 'wideawake\/([^']+)'/g)].map((m) => m[1]!);
+    expect([...new Set(imported)].sort()).toEqual(['adapter', 'certificate', 'contract', 'guard-client', 'proof', 'testing']);
+    expect(all).not.toContain(ROOT);
+  });
+
+  it('its adapter gives timeZone and build only, and its compiler checks the package\'s declarations', async () => {
+    const { shop } = await load();
+    const index = shop.files[INDEX]!;
+    expect([...index.matchAll(/^export (?:const|function|async function) (\w+)/gm)].map((m) => m[1])).toEqual(['timeZone', 'build']);
+    expect(index).toMatch(/^import type \{[^}]*\bAdapter\b[^}]*\} from 'wideawake\/adapter';$/m);
+    expect(JSON.parse(shop.files['tsconfig.json']!).compilerOptions.skipLibCheck).toBe(false);
+    const wrangler = shop.files['deploy/wrangler.toml']!;
+    expect(wrangler).toContain('main = "../node_modules/wideawake/site/index.js"');
+    expect(wrangler).toContain('"../node_modules/wideawake/site/public"');
+  });
+
+  it('the script starts wrangler for a dry run only, and never pushes', () => {
+    const script = fs.readFileSync(path.join(ROOT, 'scripts/package-trial.ts'), 'utf8');
+    expect(script.match(/wrangler\/bin\/wrangler\.js/g)).toHaveLength(1);
+    expect(script).toContain("'--dry-run'");
+    expect(script).toContain('WRANGLER_SEND_METRICS');
+    expect(script).not.toMatch(/['"]push['"]/);
+  });
+});
+
+describe('the command', () => {
+  it('a project outside this repository installs, checks, builds and dry-runs, and leaves nothing behind', () => {
+    const tmp = scratch('tmp-command');
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/package-trial.ts')], { cwd: scratch('cwd'), encoding: 'utf8', env: { ...process.env, TMPDIR: tmp } });
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    const lines = r.stdout.trimEnd().split('\n');
+    expect(lines.map((l) => l.split(' ')[0])).toEqual(['pack', ...STEPS, 'total']);
+    for (const l of lines) {
+      if (!MAC && l.startsWith('installer ')) expect(l).toMatch(/^installer skipped/);
+      else expect(l).toMatch(/^\S+ \d+\.\d s$/);
+    }
+    expect(left(tmp)).toEqual([]);
+  }, LONG);
+
+  // A copy of this tree whose package is broken, with a link for each package it needs.
+  function brokenTree(): string {
+    const copy = scratch('tree');
+    const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+    for (const f of listed) {
+      const from = path.join(ROOT, f);
+      if (!fs.existsSync(from) || !fs.statSync(from).isFile()) continue;
+      fs.mkdirSync(path.dirname(path.join(copy, f)), { recursive: true });
+      fs.copyFileSync(from, path.join(copy, f));
+      fs.chmodSync(path.join(copy, f), fs.statSync(from).mode & 0o777);
+    }
+    const modules = path.join(ROOT, 'node_modules');
+    const names = fs.readdirSync(modules).filter((n) => !n.startsWith('.'))
+      .flatMap((n) => (n.startsWith('@') ? fs.readdirSync(path.join(modules, n)).map((m) => `${n}/${m}`) : [n]));
+    for (const n of names) {
+      fs.mkdirSync(path.dirname(path.join(copy, 'node_modules', n)), { recursive: true });
+      fs.symlinkSync(path.join(modules, n), path.join(copy, 'node_modules', n));
+    }
+    return copy;
+  }
+
+  it('a step that fails ends it with code 1, its name and its output on stderr', () => {
+    const copy = brokenTree();
+    const source = path.join(copy, 'mac/wideawake.ts');
+    const text = fs.readFileSync(source, 'utf8');
+    expect(text).toContain("'wideawake-answers.ts'");
+    fs.writeFileSync(source, text.replace("'wideawake-answers.ts'", "'another-name.ts'"));
+    const tmp = scratch('tmp-command-fails');
+    const r = spawnSync(process.execPath, [path.join(copy, 'scripts/package-trial.ts')], { cwd: copy, encoding: 'utf8', env: { ...process.env, TMPDIR: tmp } });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/^answers\b/);
+    expect(r.stderr).toContain('no answers command for this project');
+    expect(left(tmp)).toEqual([]);
+  }, LONG);
+});
+
+describe('where the project is and what it sees', () => {
+  it('is outside this repository, sees nothing of the caller\'s settings, and has a link for each tool only', async () => {
+    const tmp = scratch('tmp-where');
+    // A test of the made-up project itself: what it finds from inside.
+    const where = [
+      "import { existsSync, lstatSync } from 'node:fs';",
+      "import { dirname, join, sep } from 'node:path';",
+      "import { fileURLToPath } from 'node:url';",
+      "import { expect, it } from 'vitest';",
+      "it('where this is', () => {",
+      '  const here = process.cwd();',
+      `  const outer = ${JSON.stringify(tmp)} + sep;`,
+      `  expect((here + sep).startsWith(${JSON.stringify(ROOT)} + sep)).toBe(false);`,
+      '  expect(here.startsWith(outer)).toBe(true);',
+      "  for (const name of ['HOME', 'TMPDIR', 'npm_config_cache']) expect(process.env[name]?.startsWith(outer), name).toBe(true);",
+      "  for (const name of ['CANARY_SETTING', 'npm_config_canary', 'NODE_PATH', 'WIDEAWAKE_SPOOL', 'CLOUDFLARE_ACCOUNT_ID']) expect(process.env[name], name).toBeUndefined();",
+      '  // No folder above the project holds packages an import could fall back to.',
+      "  for (let up = dirname(here); up !== dirname(up); up = dirname(up)) expect(existsSync(join(up, 'node_modules')), up).toBe(false);",
+      "  expect(fileURLToPath(import.meta.resolve('wideawake/adapter')).startsWith(join(here, 'node_modules', 'wideawake') + sep)).toBe(true);",
+      "  for (const real of ['node_modules', 'node_modules/@types', 'node_modules/@typescript', 'node_modules/wideawake']) expect(lstatSync(join(here, real)).isDirectory(), real).toBe(true);",
+      "  for (const link of ['typescript', 'vitest', 'wrangler', '@types/node']) expect(lstatSync(join(here, 'node_modules', link)).isSymbolicLink(), link).toBe(true);",
+      // Failing at the end, so that this one trial also holds that a failing test of the project stops it at `tests`.
+      // The words are put together here, so that a printed piece of this source cannot stand in for the error.
+      "  throw new Error(['made', 'up', 'failure'].join('-'));",
+      '});',
+      '',
+    ].join('\n');
+    const set = {
+      CANARY_SETTING: '1', npm_config_canary: '1', NODE_PATH: path.join(ROOT, 'node_modules'),
+      WIDEAWAKE_SPOOL: path.join(scratch('spool'), 'never'), CLOUDFLARE_ACCOUNT_ID: '0'.repeat(32),
+    };
+    const r = await tried(also('adapters/shop/where.test.ts', where), tgz, set, tmp);
+    expect(r.message.split(':')[0], r.message).toBe('tests');
+    // Vitest colours what it prints; the words are looked for without the colour codes.
+    expect(stripVTControlCharacters(r.message)).toContain('Error: made-up-failure');
+    expect(r.left).toEqual([]);
+    expect(fs.existsSync(set.WIDEAWAKE_SPOOL)).toBe(false);
+  }, LONG);
+});
+
+// Each row breaks one thing and expects the trial to stop at one step.
+async function stopsAt(step: string, says: string, files: (own: Record<string, string>) => Record<string, string>, file = tgz) {
+  const r = await tried(files, file);
+  expect(r.message.split(/[\s:]/)[0], r.message).toBe(step);
+  expect(r.message).toContain(says);
+  expect(r.left).toEqual([]);
+}
+
+describe('a project that is wrong is stopped at the step, with its output, and nothing is left', () => {
+  it('a type error in the adapter: types', async () => {
+    await stopsAt('types', INDEX, also(INDEX, "export const wrong: number = 'not a number';\n"));
+  }, LONG);
+
+  it('an adapter that imports an inner file: types', async () => {
+    await stopsAt('types', 'wideawake/mac/build.js', also(INDEX, "export { runBuild } from 'wideawake/mac/build.js';\n"));
+  }, LONG);
+});
+
+describe('a package that is broken does not pass', () => {
+  it('not marked private: install', async () => {
+    await stopsAt('install', 'private', asItIs, broken(manifest((json) => delete json.private)));
+  }, LONG);
+
+  it('without its command: command', async () => {
+    await stopsAt('command', 'node_modules/.bin/wideawake is not there', asItIs, broken(manifest((json) => delete json.bin)));
+  }, LONG);
+
+  it('a declaration missing: types', async () => {
+    await stopsAt('types', 'display', asItIs, broken(remove('format/display.d.ts')));
+  }, LONG);
+
+  it('a script missing behind a declaration: tests', async () => {
+    await stopsAt('tests', 'screen', asItIs, broken(remove('format/screen.js')));
+  }, LONG);
+
+  // Lines added to the command's build: it still builds, and does one thing more.
+  const added = (text: string) => (pkg: string) => fs.appendFileSync(path.join(pkg, 'mac/build.js'), text);
+
+  it('a command that connects, and swallows that it could not: build', async () => {
+    // fetch refuses some ports itself, before any connection; this one it tries.
+    await stopsAt('build', 'it tried to connect to', asItIs, broken(added("\nawait fetch('http://127.0.0.1:65000/').catch(() => {});\n")));
+  }, LONG);
+
+  it('a command that writes a file outside the spool: build', async () => {
+    await stopsAt('build', 'it wrote where it may not', asItIs, broken(added("\nimport { writeFileSync } from 'node:fs';\nwriteFileSync('stray', 'made up');\n")));
+  }, LONG);
+
+  it('an inner file offered: inner', async () => {
+    const offered = manifest((json) => {
+      (json.exports as Record<string, string>)['./mac/build.js'] = './mac/build.js';
+    });
+    await stopsAt('inner', 'wideawake/mac/build.js', asItIs, broken(offered));
+  }, LONG);
+
+  it('the site entry missing: deploy', async () => {
+    await stopsAt('deploy', 'site/index.js', asItIs, broken(remove('site/index.js')));
+  }, LONG);
+
+  it.runIf(MAC)('a file the installer reads missing: installer', async () => {
+    await stopsAt('installer', 'mac/courier/wake', asItIs, broken(remove('mac/courier/wake')));
+  }, LONG);
+});

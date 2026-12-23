@@ -2,9 +2,11 @@ import type { Display } from './display.ts';
 
 export interface Finding { path: string; rule: 'email' | 'phone' }
 
-const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
-const DATE_RE = /(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g;
-const PHONE_RE = /\+?\(?\d(?:[\s\-\u2010-\u2015()]{0,3}\d){7,}/;
+// A match starts only where a run starts, so the time grows with the length of the text and not with its square.
+// The answer is that of every start: a match inside a run is also one from the run's start.
+export const EMAIL_RE = /(?<![^\s@])[^\s@]+@[^\s@]+\.[^\s@]+/;
+export const DATE_RE = /(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g;
+export const PHONE_RE = /\+?\(?\d(?:[\s\-\u2010-\u2015()]{0,3}\d){7,}/;
 
 export function screenText(raw: string): 'email' | 'phone' | null {
   const text = raw.normalize('NFKC');
@@ -32,7 +34,11 @@ export function screenDisplay(d: Display): Finding[] {
     look(`items[${i}].answerAt`, it.answerAt);
     it.fields.forEach((f, j) => look(`items[${i}].fields[${j}].text`, f.text));
   });
-  d.decided.forEach((x, i) => look(`decided[${i}].text`, x.text));
+  d.decided.forEach((x, i) => {
+    look(`decided[${i}].text`, x.text);
+    if (x.question !== undefined) look(`decided[${i}].question`, x.question);
+    if (x.why !== undefined) look(`decided[${i}].why`, x.why);
+  });
   (d.reworked ?? []).forEach((r, i) => look(`reworked[${i}].text`, r.text));
   (d.heavy ?? []).forEach((h, i) => {
     look(`heavy[${i}].title`, h.title);
@@ -40,8 +46,11 @@ export function screenDisplay(d: Display): Finding[] {
   });
   if (d.plan) {
     if (d.plan.now) look('plan.now.title', d.plan.now.title);
+    if (d.plan.now?.short !== undefined) look('plan.now.short', d.plan.now.short);
+    (d.plan.now?.pieces ?? []).forEach((x, i) => look(`plan.now.pieces[${i}].title`, x.title));
     d.plan.next.forEach((n, i) => look(`plan.next[${i}].title`, n.title));
     d.plan.later.forEach((l, i) => look(`plan.later[${i}]`, l));
+    (d.plan.past ?? []).forEach((x, i) => look(`plan.past[${i}].title`, x.title));
   }
   if (d.usage) {
     d.usage.byModel.forEach((r, i) => look(`usage.byModel[${i}].label`, r.label));

@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runZsh } from './harness.ts';
+import { runZsh, writeStandIn } from './harness.ts';
 
 // The wake job addresses the lead by name (spool/lead holds name=, optional quiet= and cap=), batches its
 // sends on the courier's flag (state/wake-handled holds "<flag seconds> <send start seconds>"), logs whether
@@ -99,8 +99,7 @@ function world(o: Opts = {}) {
   for (const d of ['spool', 'state', 'log']) mkdirSync(join(base, d), { recursive: true, mode: 0o700 });
   copyFileSync(MCP, join(bin, 'empty-mcp.json'));
   const flag = join(base, 'spool', 'flag');
-  writeFileSync(join(home, '.local', 'bin', 'claude'), FAKE_CLAUDE(logs, flag, join(base, 'state'), join(base, 'spool')));
-  chmodSync(join(home, '.local', 'bin', 'claude'), 0o755);
+  writeStandIn(join(home, '.local', 'bin', 'claude'), FAKE_CLAUDE(logs, flag, join(base, 'state'), join(base, 'spool')));
   let text = readFileSync(script, 'utf8');
   const has = text.split('\n').filter((l) => l === FLOOR_LINE).length === 1;
   if (has) text = text.replace(FLOOR_LINE, FLOOR_LINE.replace('FLOOR=60', `FLOOR=${o.floor ?? 0}`).replace('ROUNDS=10', `ROUNDS=${o.rounds ?? 10}`));

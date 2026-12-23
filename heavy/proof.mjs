@@ -12,12 +12,14 @@
 /** @typedef {(spki: Uint8Array, der: Uint8Array, message: Uint8Array) => Promise<boolean>} VerifyDer */
 /** @typedef {(rawPublicKey: Uint8Array, rawSignature: Uint8Array, message: Uint8Array) => Promise<boolean>} VerifyRaw */
 
-/** The ten field names, in the one order a version-2 list keeps. */
-export const FIELD_ORDER = Object.freeze(/** @type {const} */ (['question', 'proposal', 'option', 'why', 'otherwise', 'meanwhile', 'context', 'purpose', 'asked', 'by']));
-/** Every field that may appear once: the order without `option`. */
-export const SINGLE_FIELDS = Object.freeze(FIELD_ORDER.filter((n) => n !== 'option'));
-/** The names version 1 knows: the order without `by`. */
-export const V1_FIELD_NAMES = Object.freeze(FIELD_ORDER.filter((n) => n !== 'by'));
+/** The eleven field names, in the one order a version-2 list keeps. */
+export const FIELD_ORDER = Object.freeze(/** @type {const} */ (['question', 'proposal', 'option', 'why', 'otherwise', 'meanwhile', 'context', 'purpose', 'asked', 'by', 'settles']));
+/** Every field that stands exactly once: the order without the two that repeat, `option` and `settles`. */
+export const SINGLE_FIELDS = Object.freeze(FIELD_ORDER.filter((n) => n !== 'option' && n !== 'settles'));
+/** The names version 1 knows: the order without `by` and `settles`, which came later. */
+export const V1_FIELD_NAMES = Object.freeze(FIELD_ORDER.filter((n) => n !== 'by' && n !== 'settles'));
+/** The most `settles` lines one item holds. */
+export const SETTLES_MAX = 5;
 /** The kinds of card a `by` text may name. */
 export const KINDS = Object.freeze(/** @type {const} */ (['tap', 'confirm', 'session']));
 /** The four kinds of answer (the check on or off, a tap or a confirmation). */
@@ -198,7 +200,9 @@ export function isChoiceText(fields, choice, text) {
 
 /**
  * Check a version-2 field list: every single-valued name once, in FIELD_ORDER, with an
- * empty text where a value is missing; `option` takes zero or more places at its point.
+ * empty text where a value is missing; `option` takes zero or more places at its point,
+ * and `settles` zero to SETTLES_MAX at its own. A list with none of the latter is the list
+ * from before the name, so its rev is unmoved.
  * Gives a reason that holds no field text, or null.
  * @param {Field[]} fields
  * @returns {string | null}
@@ -211,6 +215,13 @@ export function checkFieldsV2(fields) {
       while (i < fields.length && fields[i].name === 'option') {
         if (fields[i].text.trim() === '') return `field ${i}: empty option`;
         i++;
+      }
+      continue;
+    }
+    if (name === 'settles') {
+      // A sixth line is left where it is and refused below, as any field out of place is.
+      for (let n = 0; n < SETTLES_MAX && i < fields.length && fields[i].name === 'settles'; n++, i++) {
+        if (fields[i].text.trim() === '') return `field ${i}: empty settles`;
       }
       continue;
     }

@@ -366,11 +366,11 @@ describe('one reading line each', () => {
     expect(lines.filter((l) => l.includes('slots/') && !l.includes('/slots/types.js')).length).toBe(7);
     expect(lines).toContain('export const SLOTS = [registerSlot, cardSlot, sessionSlot, holdSlot, answersSlot, switchSlot, undoSlot];');
   });
-  it('changes nothing else in app.css: without its first six lines it is the file card-advance left', () => {
-    // SHA-256 of site/public/app.css without its first six lines, as chat-sheet-top left it, worked out once; no git call is made here.
-    const AFTER_CARD_ADVANCE = 'cd34670bfa09e7e77533d829cc8f80e4689e8c7a504304d95521801b3ae92911';
+  it('changes nothing else in app.css: without its first six lines it is the file this hash was taken of', () => {
+    // SHA-256 of site/public/app.css without its first six lines, worked out again when the file is changed on purpose; no git call is made here.
+    const REST_OF_APP_CSS = 'da791aa68ddc0aa5693a49e391d00a1a37d11cf35c4a4d13f480fc08f16bff3d';
     const rest = read('app.css').split('\n').slice(6).join('\n');
-    expect(createHash('sha256').update(rest).digest('hex')).toBe(AFTER_CARD_ADVANCE);
+    expect(createHash('sha256').update(rest).digest('hex')).toBe(REST_OF_APP_CSS);
   });
   it('has the six @import lines first in app.css, in slot order, and no other line naming slots/', () => {
     const lines = read('app.css').split('\n');

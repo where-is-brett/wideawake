@@ -8,6 +8,7 @@
       "stage": 1,
       "working": "Writing up the spring list.",
       "waitsOn": "Robin",
+      "place": 0,
       "items": [
         { "id": "m1", "text": "Price card drafted", "done": true },
         { "id": "m2", "text": "Spring list written", "done": false }
@@ -19,6 +20,7 @@
       "stage": 2,
       "working": "Trying out the new kettle.",
       "waitsOn": "nobody",
+      "place": 1,
       "items": [{ "id": "c1", "text": "Kettle delivered", "done": true }]
     }
   ],
@@ -54,23 +56,37 @@
       "answer": null
     }
   ],
-  "decided": [{ "id": "d1", "area": "counter", "text": "The stand sells hot tea only.", "day": "2026-11-28" }],
+  "decided": [
+    { "id": "d1", "area": "counter", "text": "The stand sells hot tea only.", "day": "2026-11-28", "by": "coordinator" },
+    {
+      "id": "d2",
+      "area": "counter",
+      "text": "The stand opens on Saturdays.",
+      "day": "2026-11-29",
+      "by": "principal",
+      "about": "Which day does the stand open first?",
+      "why": "The market is on Saturdays."
+    }
+  ],
   "plan": {
     "current": {
       "id": "first-cup",
       "title": "A customer orders one cup and Robin sees the order",
+      "short": "One cup, start to end",
       "steps": [
-        { "text": "The menu board", "done": true },
-        { "text": "The order slip", "done": true },
-        { "text": "Robin's order list", "done": true },
-        { "text": "Taking the money", "done": false },
-        { "text": "One order followed from slip to list", "done": false }
+        { "text": "The menu board", "done": true, "id": "menu-board", "area": "menu", "state": "done", "day": "2026-11-20" },
+        { "text": "The order slip", "done": true, "id": "order-slip", "area": "counter", "state": "done", "day": "2026-11-24" },
+        { "text": "Robin's order list", "done": true, "id": "order-list", "area": "counter", "state": "done", "day": "2026-11-28" },
+        { "text": "Taking the money", "done": false, "id": "taking-money", "area": "counter", "state": "building", "waits": ["Q2"] },
+        { "text": "One order followed from slip to list", "done": false, "id": "one-order", "state": "todo" }
       ]
     },
     "upcoming": [
       { "id": "card-payments", "title": "Paying by card at the counter" },
       { "id": "pre-orders", "title": "Orders placed the day before" }
     ],
-    "someday": ["A loyalty card", "A second stand at the market"]
+    "someday": ["A loyalty card", "A second stand at the market"],
+    "past": [{ "id": "a-place", "title": "The stand has a place", "day": "2026-11-10" }],
+    "asks": ["Q1"]
   }
 }

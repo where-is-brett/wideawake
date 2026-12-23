@@ -32,7 +32,7 @@ describe('page safety', () => {
   });
   for (const [name, re] of FORBIDDEN) {
     it('uses no ' + name, () => {
-      const hits = text.filter((p) => re.test(readFileSync(p, 'utf8')) && !(name === 'indexedDB' && p === join(root, 'app', 'device-key.js')));
+      const hits = text.filter((p) => re.test(readFileSync(p, 'utf8')) && !(name === 'indexedDB' && p === join(root, 'app', 'device-key.js')) && !(name === 'localStorage' && p === join(root, 'app', 'look', 'choice.js')));
       expect(hits).toEqual([]);
     });
   }

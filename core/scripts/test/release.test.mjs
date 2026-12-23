@@ -1,10 +1,11 @@
-// The 0.1 release: each change log entry's hash is the hash of its own commit's tree, and a release
+// The releases: each change log entry's hash is the hash of its own commit's tree, and a release
 // without the principal's Approved line goes nowhere. These tests read the real repository's history
 // and never write to it; every write is in a temp folder.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readChangelog } from '../lib/changelog.mjs';
@@ -67,6 +68,22 @@ test("each change log hash is its own commit's", () => {
   }
 });
 
+// An entry's text, from its heading to the next one or the end.
+function entryText(text, version) {
+  const start = text.search(new RegExp(`^## ${version.replaceAll('.', '\\.')} \\(`, 'm'));
+  assert.ok(start >= 0, `${version}: has an entry`);
+  const next = text.slice(start + 1).search(/^## /m);
+  return { start, end: next === -1 ? text.length : start + 1 + next };
+}
+
+test('the 0.1.0 entry is as it was published', () => {
+  const text = fs.readFileSync(path.join(TOP, 'CHANGELOG.md'), 'utf8');
+  const { start, end } = entryText(text, '0.1.0');
+  const entry = text.slice(start, end).trimEnd() + '\n';
+  assert.match(entry, /^Hash: sha256:b2808f828fe9429eb4354e635a05350418660ecd300e9612fa1ab77de3485c6a$/m);
+  assert.equal(createHash('sha256').update(entry).digest('hex'), '3177ab6a069b49db84ab9b7484f0ccb223a92db417d405d4bbdd545151228370');
+});
+
 test('the install kit\'s version folder holds only the paths of a version', () => {
   const home = tmpHome();
   const copy = versionCopy(home, '0.1.0');
@@ -86,17 +103,17 @@ test('the install kit\'s version folder holds only the paths of a version', () =
 
 test("a release without the principal's Approved line goes nowhere", () => {
   const raw = fs.readFileSync(path.join(TOP, 'CHANGELOG.md'), 'utf8');
-  // The newest entry's Approved line, when it has one, comes out of this test's own copy, so the row
-  // still holds once a release is approved. An older entry's line is never taken instead.
-  const start = raw.search(/^## /m);
-  const next = raw.slice(start + 1).search(/^## /m);
-  const end = next === -1 ? raw.length : start + 1 + next;
+  // The newest entry that needs an Approved line (a minor or major) loses it in this test's own copy,
+  // so the row still holds once a release is approved. An older entry's line is never taken instead.
+  const newest = [...logOf(raw).keys()].find((v) => v.endsWith('.0'));
+  const { start, end } = entryText(raw, newest);
   const text = raw.slice(0, start) + raw.slice(start, end).replace(/^Approved:.*\n/m, '') + raw.slice(end);
+  const missing = `${newest} has no Approved line`;
   // read as the install reads it, the log has one problem: the missing line
   const own = readChangelog(text);
   assert.equal(own.value, null);
   assert.equal(own.problems.length, 1, own.problems.join('\n'));
-  assert.match(own.problems[0], /0\.1\.0 has no Approved line/);
+  assert.ok(own.problems[0].endsWith(missing), own.problems[0]);
 
   // install from a wideawake repository holding this log refuses, and nothing lands
   const home = tmpHome();
@@ -125,7 +142,8 @@ test("a release without the principal's Approved line goes nowhere", () => {
   const refused = run('install', '--from', upstream, '-F', message);
   assert.equal(refused.status, 1, `exit ${refused.status}, stdout ${refused.stdout}, stderr ${refused.stderr}`);
   assert.equal(refused.stdout, '');
-  assert.match(refused.stderr, /^land: refused: .*0\.1\.0 has no Approved line/);
+  assert.match(refused.stderr, /^land: refused: /);
+  assert.ok(refused.stderr.split('\n')[0].includes(missing), refused.stderr);
   assert.deepEqual(state(), before, 'nothing landed');
 
   // there is no release form
@@ -135,9 +153,9 @@ test("a release without the principal's Approved line goes nowhere", () => {
   assert.deepEqual(state(), before, 'nothing landed');
 
   // the same log with a made-up Approved line, in this temp folder only, reads clean
-  const added = text.replace(/^(Hash: .*)$/m, '$1\nApproved: a made-up line for this test, 2026-12-13');
+  const added = text.slice(0, start) + text.slice(start).replace(/^(Hash: .*)$/m, '$1\nApproved: a made-up line for this test, 2026-12-13');
   assert.notEqual(added, text);
   const clean = readChangelog(added);
   assert.deepEqual(clean.problems, []);
-  assert.equal(clean.value.get('0.1.0').approved, 'a made-up line for this test, 2026-12-13');
+  assert.equal(clean.value.get(newest).approved, 'a made-up line for this test, 2026-12-13');
 });

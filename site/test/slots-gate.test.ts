@@ -481,13 +481,14 @@ describe('the slot files', () => {
     }
   });
 
-  it('the answers slot registers exactly its six routes under ANSWERS', async () => {
+  it('the answers slot registers exactly its seven routes under ANSWERS', async () => {
     const { slot } = await import('../src/slots/answers.ts');
     expect(slot.reader.map((r) => [r.method, r.path.source, r.setting])).toEqual([
       ['POST', '^\\/api\\/answering\\/stop$', 'ANSWERS'],
       ['POST', '^\\/api\\/answers$', 'ANSWERS'],
       ['POST', '^\\/api\\/answers\\/held$', 'ANSWERS'],
       ['POST', '^\\/api\\/answers\\/withdraw$', 'ANSWERS'],
+      ['POST', '^\\/api\\/answers\\/now$', 'ANSWERS'],
     ]);
     expect(slot.mac.map((r) => [r.method, r.path.source, r.setting])).toEqual([
       ['GET', '^\\/mac\\/answers$', 'ANSWERS'],

@@ -1,0 +1,83 @@
+// The types of one project's desk: what comes in as ports, what goes to the room, and the state a chat is in.
+
+import type { Item } from '../../format/display.ts';
+import type { CertificateRecords } from '../certificates.ts';
+import type { Fetched } from './checked.ts';
+import type { Offer } from './offer.ts';
+import type { OwnRecord } from './record.ts';
+import type { screener } from './screened.ts';
+import type { CardLine, Waits } from './told.ts';
+
+export interface Choice { model: string | null; effort: string | null }
+export type CopyNews = (n: { t: 'words'; text: string } | { t: 'finished' } | { t: 'ended'; why: 'crash' | 'signed-out' | 'used-up'; until: string | null }) => void;
+export interface Copy { say(text: string): void; end(): void }
+export interface CopyPort { start(chat: string, choice: Choice, on: CopyNews): Copy }
+export type Sent = 'taken' | 'refused' | 'later';
+export interface Reply { id: string; chat: string; text: string; answers: string[]; card: null | ({ id: string } & Offer) }
+/** Each call settles, in at most 60 seconds: the port sees to that. The desk waits for it and sets no limit of its own. */
+export interface SitePort {
+  waiting(): Promise<Fetched>;
+  read(ids: string[]): Promise<{ read: string[]; stopped: string[] }>;
+  reply(r: Reply): Promise<Sent>;
+  stopped(m: { id: string; again: string | null }[], reason: string): Promise<Sent>;
+}
+export type RoomSays = { t: 'waiting' } | { t: 'again'; chat: string; reply: string } | { t: 'typing'; chat: string } | { t: 'stop'; chat: string };
+export type ModelState = { ok: true } | { ok: false; why: 'signed-out' | 'used-up' | 'other'; until: string | null };
+export type MacSays =
+  | { t: 'start'; chat: string; reply: string }
+  | { t: 'words'; chat: string; reply: string; at: number; text: string }
+  | { t: 'stopped'; chat: string; reply: string; why: 'stop' | 'time' | 'error' | 'screen' | 'long' }
+  | { t: 'state'; lead: boolean; model: ModelState; line: string[] };
+export interface Slots { take(): boolean; free(): void }
+export interface LinePort { send(m: MacSays): void }
+export interface DeskParts {
+  project: string; timeZone: string;
+  now(): number;
+  ticks(): number;
+  /** An id in the form the record and the site take: `ANSWER_ID_RE`, 26 digits and capital letters without I, L, O and U. */
+  newId(): string;
+  record: OwnRecord; site: SitePort; line: LinePort; copies: CopyPort;
+  /** Settles in at most 60 seconds, as a call of `site` does. */
+  records(): Promise<CertificateRecords | null>;
+  told(chat: string): { item: Item | null; waiting: Waits[]; cards: CardLine[]; keepOut: string[] };
+  lead(): { model: string | null } | null;
+  choices: { models: string[]; efforts: string[] };
+  slots: Slots;
+  log(line: string): void;
+}
+export interface Desk {
+  heard(m: RoomSays): void;
+  opened(): void;
+  look(): void;
+  leadChanged(): void;
+  quietFor(): number | null;
+  giveWay(): void;
+  close(): Promise<void>;
+}
+
+// --- the state of a chat
+
+export type Msg = { id: string; again: string | null };
+/** A slot, and the copy in it. `life` is renewed with each copy, so that news of an earlier one is known. */
+export interface Seat { copy: Copy | null; life: object | null; choice: Choice; leadModel: string | null; stale: boolean; quietAt: number; mark: string; told: Map<string, string> }
+/** `out`: what the screen has let through, of which `sent` has left for the phones. `fed`: how much the screen has had. */
+export interface Run { id: string; msgs: Msg[]; said: boolean; raw: string; fed: number; screen: ReturnType<typeof screener>; out: string; sent: number; sentAt: number; wordAt: number; began: number }
+/** Something the site has yet to take. */
+export interface Due { msgs: Msg[]; tries: number; due: number; busy: boolean }
+/**
+ * `asked`: the reply was sent to the phones again while it waited for the site. `stored`: the site has it and the end
+ * of its messages is recorded; it is posted once more only for the site to tell the phones so.
+ */
+export type Box = Due & { reply: Reply; asked: boolean; stored: boolean };
+export type Mark = Due & { reason: 'stop' | 'time' };
+
+/** A chat that is in none of these is idle. A chat in `failed` is left alone until the next signal. */
+export type State =
+  | { t: 'idle' | 'failed'; seat: null }
+  | { t: 'quiet'; seat: Seat }
+  | { t: 'line'; seat: Seat | null; msgs: Msg[] }
+  | { t: 'reading'; seat: Seat; msgs: Msg[] }
+  | { t: 'answering'; seat: Seat; run: Run }
+  | { t: 'sending'; seat: Seat | null; box: Box }
+  | { t: 'marking'; seat: Seat | null; mark: Mark };
+export type StateIn<T extends State['t']> = Extract<State, { t: T }>;

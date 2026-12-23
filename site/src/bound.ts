@@ -2,6 +2,8 @@ import { d1AnswerStore, heldBusy, reverifier, yoursCut, yoursPast } from './answ
 import type { AnswerStore, PastRow, Reverify, SignatureBudget, Trust } from './answers-store.ts';
 import { heavyHolds } from './heavy-store.ts';
 import type { HeavyStore } from './heavy-store.ts';
+import type { LiveStore } from './live-store.ts';
+import type { RoomPort } from './room-port.ts';
 import { bump, macSeen, markSeen, readSeq } from './pulse.ts';
 import type { WakeState, Which } from './pulse.ts';
 import type { Deps } from './routes.ts';
@@ -27,7 +29,9 @@ export interface Stores {
   store: ProjectStore;
   answering(trust: Trust | null, budget: SignatureBudget): ProjectAnswering | null;
   heavy: ProjectHeavy | null;
+  live: LiveStore | null;
   pulse: Pulse;
+  room(project: string): RoomPort | null;
 }
 
 export function unboundStores(deps: Deps): Stores {
@@ -46,6 +50,8 @@ export function unboundStores(deps: Deps): Stores {
       };
     },
     heavy: deps.heavy ?? null,
+    live: deps.live ?? null,
+    room: (project) => deps.rooms?.(project) ?? null,
     pulse: {
       bump: (project, which) => (db === undefined ? Promise.resolve() : bump(db, project, which)),
       readSeq: async (project, which) => (db === undefined ? { ok: true, seq: 0 } : readSeq(db, project, which)),
@@ -143,6 +149,9 @@ export function storeFor(project: string, deps: Deps): Stores {
     pendingSwitch: async (p, id) => (is(p), a.pendingSwitch(p, id)),
     keep: async (row) => (is(row.project), (await ownsAnswer(row.id)) ? a.keep(row) : 'guard'),
     withdraw: async (p, id, now) => (is(p), a.withdraw(p, id, now)),
+    release: async (p, id) => (is(p), a.release(p, id)),
+    releasedOf: async (p, ids) => (is(p), a.releasedOf(p, ids)),
+    canRelease: async (p) => (is(p), a.canRelease(p)),
     liveAnswer: async (p, item) => (is(p), a.liveAnswer(p, item)),
     held: async (p, ids) => (is(p), a.held(p, ids)),
     ready: async (p, limit) => (is(p), a.ready(p, limit)),
@@ -177,6 +186,27 @@ export function storeFor(project: string, deps: Deps): Stores {
           pausedSince: async (p) => (is(p), h.pausedSince(p)),
         };
 
+  const l = u.live;
+  const live: LiveStore | null =
+    l === null
+      ? null
+      : {
+          holds: () => l.holds(),
+          message: async (p, id) => (is(p), l.message(p, id)),
+          chatsOf: async (p, ids) => (is(p), l.chatsOf(p, ids)),
+          sessions: async (p, ids) => (is(p), l.sessions(p, ids)),
+          say: async (m, now) => (is(m.project), l.say(m, now)),
+          again: async (a, now) => (is(a.project), l.again(a, now)),
+          chat: async (p, chat, before) => (is(p), l.chat(p, chat, before)),
+          card: async (p, id) => (is(p), l.card(p, id)),
+          sendCard: async (p, id, signed, now) => (is(p), l.sendCard(p, id, signed, now)),
+          waiting: async (p, now) => (is(p), l.waiting(p, now)),
+          read: async (p, ids, now) => (is(p), l.read(p, ids, now)),
+          reply: async (p, r, now) => (is(p), l.reply(p, r, now)),
+          stop: async (p, messages, reason, now) => (is(p), l.stop(p, messages, reason, now)),
+          setCard: async (p, id, change, now) => (is(p), l.setCard(p, id, change, now)),
+        };
+
   const pu = u.pulse;
   const pulse: Pulse = {
     bump: async (p, which) => (is(p), pu.bump(p, which)),
@@ -193,6 +223,8 @@ export function storeFor(project: string, deps: Deps): Stores {
       return a === null ? null : { store: bindAnswers(a.store), keys: a.keys, modeStore: () => bindAnswers(a.modeStore()) };
     },
     heavy,
+    live,
     pulse,
+    room: (p) => (is(p), u.room(p)),
   };
 }

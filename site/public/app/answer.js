@@ -209,7 +209,7 @@ export const WORDS = Object.freeze({
   // Said when the write failed or hung and the answer is still held or waiting.
   undoRetry: 'Undo did not work. Try again.',
   cancelRetry: 'Cancel did not work. Try again.',
-  unstored: 'Not delivered: the site could not store it. Confirm again.',
+  unstored: 'Not delivered: the site could not store it. Answer again.',
   live: 'Not delivered: this was already answered on another device',
   changed: 'Not delivered: the question changed. Answer it again.',
   lose: 'Closing this page will lose this answer.',
@@ -358,7 +358,7 @@ function setCoordinator(name) {
   for (const w of missing.values()) w.node = w31Node();
 }
 
-export const STRIP_UNDONE_MS = 3_000; // W13 on the strip, then it goes (a working value, Question 5)
+export const STRIP_UNDONE_MS = 3_000; // W13 on the strip, then it goes
 
 /** True once answering has been on in a state drawn on this page load. */
 let started = false;
@@ -2546,7 +2546,7 @@ async function undoSent(e, by) {
 }
 
 /**
- * Cancels a waiting answer. One that never had a try is deleted and the card offers Confirm again. One that had a try
+ * Cancels a waiting answer. One that never had a try is deleted and the card offers Answer again. One that had a try
  * becomes cancelling, its body gone, and the site is asked to withdraw it, again and again until it answers.
  * @param {string} id
  * @returns {Promise<boolean>}

@@ -1,8 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { exampleDisplay } from '../../format/example-display.ts';
 import { fakeBin, runZsh, testCopy } from './harness.ts';
+import { smallDisplay } from './small-display.ts';
 import type { Stops } from './harness.ts';
 
 // The stage-1 tests' own copy of the run's fakes and world, so the approved courier.test.ts is not touched.
@@ -215,7 +215,7 @@ export function stage1World(o: Stage1Opts = {}) {
     outboxNames() { return readdirSync(join(w.spool, 'outbox')).sort(); },
     spoolFile(name: string) { const f = join(w.spool, name); return existsSync(f) ? readFileSync(f, 'utf8') : undefined; },
     stateFile(name: string) { const f = join(w.state, name); return existsSync(f) ? readFileSync(f, 'utf8') : undefined; },
-    display(d: unknown = exampleDisplay) {
+    display(d: unknown = smallDisplay) {
       w.dirs();
       writeFileSync(join(w.spool, 'display.json'), typeof d === 'string' ? d : JSON.stringify(d));
     },

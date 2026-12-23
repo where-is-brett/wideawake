@@ -122,7 +122,18 @@ node ~/.wideawake/versions/0.1.0/core/scripts/init.mjs --project tea-stand --pri
 | `--stream-summary` | One line on the stream | 1 to 200 characters, no space at either end; not starting with `#`; no `"`, `\|`, backtick, `{{` or `}}` |
 | `--what-it-is` | One line on the project | The same as `--stream-summary` |
 
-It writes `wideawake.yaml`, `scripts/land`, `scripts/check`, `scripts/status`, `docs/product/product.md`, `docs/product/streams/<stream>.md`, `docs/product/briefs/.gitkeep` and `CLAUDE.md`, and commits them on the branch. The day it writes in the stream's page is the day in UTC, and so is the day a landing stamps unless `time_zone` in `wideawake.yaml` names another zone, so either can differ from yours. Then it prints the settings entries, a check line, and the steps to land the install: the exact `land install` command, then a line on when to commit the settings file. If you did step 4, the settings entries are already on `main`. If you skipped it, leave the file until the landing has gone through, then do step 4 on `main`: this version's landing cannot take the file, and committing it before the landing moves `main` past the install branch, which `land install` refuses (`piece/wideawake-install is not a descendant of main`). `init` does not check your settings itself: once they are in, run that line from your project's top folder. It should say:
+It writes `wideawake.yaml`, `scripts/land`, `scripts/check`, `scripts/status`, `docs/product/product.md`, `docs/product/streams/<stream>.md`, `docs/product/briefs/.gitkeep` and `CLAUDE.md`, and commits them on the branch.
+
+If your project already has a file at one of these paths, `init` refuses and names the first it finds (`scripts/check already exists`). A `CLAUDE.md` committed on `main` is kept, and the rule block is added to it. For the others:
+
+- **Your own `scripts/check`:** go back to `main`, commit the file there under another name, make the install branch again with `git switch -C piece/wideawake-install`, and add `--check <path>` to the `init` command. The file must be executable and start with a `#!` line. Let it use the folder it is started in, which is the project's top folder. A check that finds the project from its own path (`cd "$(dirname "$0")/.."`) refuses every landing that changes its folder, other than the three scripts an upgrade writes, and so also the landing that would repair it.
+- **Your own `scripts/land` or `scripts/status`:** move it the same way; no option is needed.
+- **A page under `docs/product`:** leave it where it is, and add `--root <folder>` to keep the records in another folder.
+- **`wideawake.yaml`:** do not rename it. Wideawake may already be installed here.
+
+Use both options if you need both.
+
+The day `init` writes in the stream's page is the day in UTC, and so is the day a landing stamps unless `time_zone` in `wideawake.yaml` names another zone, so either can differ from yours. Then it prints the settings entries, a check line, and the steps to land the install: the exact `land install` command, then a line on when to commit the settings file. If you did step 4, the settings entries are already on `main`. If you skipped it, leave the file until the landing has gone through, then do step 4 on `main`: this version's landing cannot take the file, and committing it before the landing moves `main` past the install branch, which `land install` refuses (`piece/wideawake-install is not a descendant of main`). `init` does not check your settings itself: once they are in, run that line from your project's top folder. It should say:
 
 ```
 The push and deploy denials are in place.

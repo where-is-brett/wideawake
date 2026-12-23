@@ -569,7 +569,7 @@ describe('the single form is today\'s', { timeout: 120_000 }, () => {
       stops: 'lifted',
       fakes: { security: `#!/bin/sh\nprintf '%s\\n' "$*" >> "$HOME/${logName}"\n${fakeSecurity('/nonexistent').replace('#!/bin/sh\n', '')}` },
     });
-    w.display();
+    w.display(exampleDisplay);
     w.outbox('1700000000002-0123abcd-reply.json', '{"item":"q-1","text":"hello"}');
     expect(w.run()).toMatchObject({ code: 0, out: '', err: '' });
     expect(w.sent()).toEqual(['PUT display', 'POST replies', 'GET waiting']);

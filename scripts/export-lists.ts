@@ -16,13 +16,18 @@ export type Lists = {
   vectors: string[];
   images: string[];
   documents: Map<string, string>;
+  // Path to the SHA-256 of the one picture allowed there. Each path also counts as in images.
+  pictures: Map<string, string>;
+  // Path to the SHA-256 of a file that has been read as it is. It allows nothing and lists no image.
+  read: Map<string, string>;
 };
 
 export class Refusal extends Error {}
 
 const REQUIRED = ['allow', 'private', 'words', 'oldNames', 'hosts', 'ids', 'labels'];
 const NON_EMPTY = ['allow', 'words', 'oldNames'];
-const OPTIONAL = ['homeNames', 'vectors', 'images', 'documents'];
+const OPTIONAL = ['homeNames', 'vectors', 'images', 'documents', 'pictures', 'read'];
+const SHA256 = /^[0-9a-f]{64}$/;
 const ZONE_SHAPE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){1,2}$/;
 
 function zoneMatchers(obj: Record<string, unknown>): Matcher[] {
@@ -109,7 +114,7 @@ function stringList(obj: Record<string, unknown>, key: string): string[] {
   return value as string[];
 }
 
-function escapeRegex(text: string): string {
+export function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -140,9 +145,11 @@ function privateMatches(entry: string, p: string): boolean {
   return entryMatches(entry, p) || (!entry.endsWith('/') && p.startsWith(`${entry}/`));
 }
 
-// The decoded keys of the top-level object, read from the raw text of valid JSON.
-function topLevelKeys(text: string): string[] {
+// The decoded keys of the top-level object, or of the object under one of them, read from the
+// raw text of valid JSON: parsing keeps only the last of two equal keys.
+function rawKeys(text: string, under?: string): string[] {
   const keys: string[] = [];
+  let top: string | undefined;
   let depth = 0;
   let i = 0;
   while (i < text.length) {
@@ -152,7 +159,11 @@ function topLevelKeys(text: string): string[] {
       while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
       let next = end + 1;
       while (next < text.length && /\s/.test(text[next])) next++;
-      if (depth === 1 && text[next] === ':') keys.push(JSON.parse(text.slice(i, end + 1)) as string);
+      if (text[next] === ':' && depth <= 2) {
+        const key = JSON.parse(text.slice(i, end + 1)) as string;
+        if (depth === 1) top = key;
+        if (under === undefined ? depth === 1 : depth === 2 && top === under) keys.push(key);
+      }
       i = end + 1;
       continue;
     }
@@ -185,6 +196,41 @@ function insideRepo(file: string, repoRoot: string): boolean {
   }
 }
 
+// An optional key that holds an object from a path to the SHA-256 of the file there.
+function hashed(
+  obj: Record<string, unknown>,
+  text: string,
+  name: 'pictures' | 'read',
+  lists: Record<string, string[]>,
+  published?: Map<string, string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const value = obj[name];
+  if (value === undefined) return out;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Refusal(`export lists: ${name} must be an object of path to SHA-256`);
+  }
+  const seen = new Set<string>();
+  for (const p of rawKeys(text, name)) {
+    if (seen.has(pathKey(p))) throw new Refusal(`export lists: ${name} has a path given twice`);
+    seen.add(pathKey(p));
+  }
+  for (const [p, hash] of Object.entries(value)) {
+    if (p === '') throw new Refusal(`export lists: ${name} has an empty entry`);
+    if (HIDDEN.test(p) || HIDDEN_PATH.test(p)) throw new Refusal(`export lists: ${name} holds a hidden character`);
+    checkPath(name, p);
+    if (p.endsWith('/')) throw new Refusal(`export lists: ${name} has an entry ending in a slash`);
+    if (!published?.has(p) && classify(p, { allow: lists.allow, private: lists.private }) === 'private') {
+      throw new Refusal(`export lists: ${name} has a path that is also private`);
+    }
+    if (typeof hash !== 'string' || !SHA256.test(hash)) {
+      throw new Refusal(`export lists: ${name} has an entry whose value is not 64 lower-case hex digits`);
+    }
+    out.set(p, hash);
+  }
+  return out;
+}
+
 export function loadLists(file: string, repoRoot: string): Lists {
   if (!fs.existsSync(file)) throw new Refusal(`no export lists at ${file}: nothing was checked`);
   if (insideRepo(file, repoRoot)) throw new Refusal('the export lists are inside the repository; keep them outside it');
@@ -201,7 +247,7 @@ export function loadLists(file: string, repoRoot: string): Lists {
   }
   const obj = parsed as Record<string, unknown>;
   const seenKeys = new Set<string>();
-  for (const key of topLevelKeys(text)) {
+  for (const key of rawKeys(text)) {
     if (seenKeys.has(key)) throw new Refusal(`export lists: ${key} is given twice`);
     seenKeys.add(key);
   }
@@ -260,6 +306,9 @@ export function loadLists(file: string, repoRoot: string): Lists {
       documents.set(dest, src);
     }
   }
+  const pictures = hashed(obj, text, 'pictures', lists);
+  // A file made from a private one can be public under a private name: it may be read.
+  const read = hashed(obj, text, 'read', lists, documents);
   return {
     allow: lists.allow,
     private: lists.private,
@@ -273,10 +322,12 @@ export function loadLists(file: string, repoRoot: string): Lists {
     vectors: lists.vectors,
     images: lists.images,
     documents,
+    pictures,
+    read,
   };
 }
 
-export function classify(p: string, lists: Lists): 'allow' | 'private' | 'unlisted' {
+export function classify(p: string, lists: Pick<Lists, 'allow' | 'private'>): 'allow' | 'private' | 'unlisted' {
   let best: 'allow' | 'private' | 'unlisted' = 'unlisted';
   let bestLength = -1;
   for (const [kind, entries] of [['allow', lists.allow], ['private', lists.private]] as const) {

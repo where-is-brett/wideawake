@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The two files of a version's release page, made from its tag: scripts/release-files <tag> <out folder>
+# It writes wideawake-<version>.bundle, to install from, and notes.md, the text of the page. Run it in a full
+# checkout. What it reads of the version, it reads at the tag, never from the working tree.
+# .github/workflows/release.yml runs it. It must run under bash 3.2 and with GNU tools, and it needs Node.
+set -euo pipefail
+export LC_ALL=C
+
+stop() {
+  echo "release-files: $1" >&2
+  exit 1
+}
+
+[ $# -eq 2 ] || stop 'give a tag and an out folder'
+tag=$1
+out=$2
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "the tag $tag is not v<number>.<number>.<number>"
+version=${tag#v}
+commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || stop "there is no tag $tag"
+git merge-base --is-ancestor "$commit" refs/remotes/origin/main 2>/dev/null || stop "the commit of $tag is not on origin/main"
+at=$(git show "$commit:VERSION" 2>/dev/null) || at=
+[ "$at" = "$version" ] || stop "VERSION at $tag is not $version"
+# The change log's section: from below the heading of the version to the next heading.
+notes=$(git show "$commit:CHANGELOG.md" 2>/dev/null | awk -v version="$version" '/^## /{on = ($2 == version); next} on') || notes=
+grep -q '[^[:space:]]' <<<"$notes" || stop "CHANGELOG.md at $tag has no section for $version, or an empty one"
+# The entry must be one that an install accepts, and its Hash line must be the hash of the core at the tag:
+# users are told that the two are equal. Read and hashed by the core's own code, beside this script.
+lib=$(cd "$(dirname "$0")/../core/scripts/lib" && pwd)
+why=$(node --input-type=module -e '
+const [lib, repo, commit, tag, version] = process.argv.slice(1);
+const { pathToFileURL } = await import("node:url");
+const load = (name) => import(pathToFileURL(`${lib}/${name}.mjs`).href);
+const { treeHash, hardGit } = await load("version");
+const { readChangelog } = await load("changelog");
+function wrong() {
+  const log = readChangelog(hardGit(repo, ["show", `${commit}:CHANGELOG.md`]));
+  if (log.value === null) return `at ${tag}, ${log.problems[0]}`;
+  const entry = log.value.get(version);
+  if (!entry) return `CHANGELOG.md at ${tag} has no section for ${version}, or an empty one`;
+  const core = treeHash(repo, commit, { scope: true });
+  if (core.hash === null) return `the core at ${tag} cannot be hashed: ${core.problems[0]}`;
+  if (core.hash !== entry.hash) return `the core at ${tag} is ${core.hash}, and CHANGELOG.md says ${entry.hash} for ${version}`;
+  return "";
+}
+const why = wrong();
+process.stdout.write(why);
+process.exitCode = why === "" ? 0 : 1;
+' "$lib" "$(git rev-parse --show-toplevel)" "$commit" "$tag" "$version") || stop "${why:-the Hash line of $version could not be checked}"
+if [ -e "$out" ]; then
+  [ -d "$out" ] && [ -z "$(ls -A "$out")" ] || stop "$out is not an empty folder"
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/release-files.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+name=wideawake-$version.bundle
+
+# A new repository that holds the tag as it is and main at the tag, so that the bundle holds nothing else.
+git init -q --bare --object-format=sha1 "$work/bundle.git"
+git --git-dir="$work/bundle.git" fetch -q --no-tags "$(git rev-parse --show-toplevel)" "refs/tags/$tag:refs/tags/$tag"
+git --git-dir="$work/bundle.git" update-ref refs/heads/main "$commit"
+git --git-dir="$work/bundle.git" symbolic-ref HEAD refs/heads/main
+git --git-dir="$work/bundle.git" bundle create -q "$work/$name" HEAD refs/heads/main "refs/tags/$tag"
+
+if command -v shasum >/dev/null; then
+  sum=$(shasum -a 256 "$work/$name")
+else
+  sum=$(sha256sum "$work/$name")
+fi
+
+printf '%s\n\n**To install:** clone this repository, or download `%s` below and run `git clone %s wideawake`. The "Source code" archives cannot be installed from: Wideawake reads the git history, which they leave out.\n\nSHA-256 of `%s`: `%s`\n' \
+  "$notes" "$name" "$name" "$name" "${sum%% *}" > "$work/notes.md"
+
+mkdir -p -- "$out"
+cp -- "$work/$name" "$work/notes.md" "$out/"

@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ID_RE, TIME_RE } from '../format/display.ts';
-import { writeAtomic } from './spool.ts';
+import { Refused } from './shown.ts';
+import { makeFolder, writeSpool } from './spool.ts';
 import { screenText } from '../format/screen.ts';
 
 export const MESSAGE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -49,12 +50,13 @@ function notLink(path: string, what: string): void {
 function outboxDir(spool: string): string {
   const dir = join(spool, 'outbox');
   notLink(dir, 'outbox');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeFolder(dir, 0o700);
   if (!lstatSync(dir).isDirectory()) throw new Error('outbox is not a folder');
   return dir;
 }
 
 function failure(e: unknown): { error: string } {
+  if (e instanceof Refused) throw e;
   return { error: (e as Error).message };
 }
 
@@ -110,8 +112,8 @@ export function pickUp(spool: string, now: Date): { shown: InboxMessage[]; recei
   const dir = outboxDir(spool);
   const name = outboxName(now, 'receipt');
   notLink(join(spool, 'picked.json'), 'picked.json');
-  writeAtomic(join(dir, name), JSON.stringify({ ids: shown.map((m) => m.id) }));
-  writeAtomic(join(spool, 'picked.json'), JSON.stringify([...picked, ...shown.map((m) => m.id)].slice(-PICKED_KEPT)));
+  writeSpool(join(dir, name), JSON.stringify({ ids: shown.map((m) => m.id) }));
+  writeSpool(join(spool, 'picked.json'), JSON.stringify([...picked, ...shown.map((m) => m.id)].slice(-PICKED_KEPT)));
   return { shown, receipt: join(dir, name) };
 }
 
@@ -123,7 +125,7 @@ export function writeReply(spool: string, item: string, text: string, now: Date)
   if (rule) return { refused: rule };
   try {
     const path = join(outboxDir(spool), outboxName(now, 'reply'));
-    writeAtomic(path, JSON.stringify({ item, text }));
+    writeSpool(path, JSON.stringify({ item, text }));
     return { path };
   } catch (e) {
     return failure(e);
@@ -134,7 +136,7 @@ export function writeSettle(spool: string, item: string, now: Date): { path: str
   if (!ID_RE.test(item)) return { error: 'item is not an id' };
   try {
     const path = join(outboxDir(spool), outboxName(now, 'settle'));
-    writeAtomic(path, JSON.stringify({ item }));
+    writeSpool(path, JSON.stringify({ item }));
     return { path };
   } catch (e) {
     return failure(e);
@@ -154,7 +156,7 @@ export function writeLead(spool: string, name: string, opts: { chat?: number; ta
   try {
     const path = join(spool, 'lead');
     notLink(path, 'the lead file');
-    writeAtomic(path, `name=${name}\n${chat === undefined ? '' : `chat=${chat}\n`}${tap === undefined ? '' : `tap=${tap}\n`}${cap === undefined ? '' : `cap=${cap}\n`}`);
+    writeSpool(path, `name=${name}\n${chat === undefined ? '' : `chat=${chat}\n`}${tap === undefined ? '' : `tap=${tap}\n`}${cap === undefined ? '' : `cap=${cap}\n`}`);
     return { path };
   } catch (e) {
     return failure(e);

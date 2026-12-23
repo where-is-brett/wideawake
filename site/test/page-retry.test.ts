@@ -252,7 +252,7 @@ describe.each(MODES)('the retry, $mode', (m) => {
       expect(sends()).toHaveLength(2);
     });
 
-    const UNSTORED = 'Not delivered: the site could not store it. Confirm again.';
+    const UNSTORED = 'Not delivered: the site could not store it. Answer again.';
     const CHANGED = 'Not delivered: the question changed. Answer it again.';
     type Out = [string, FetchEntry, FetchEntry | undefined, string, 'none' | 'W11' | 'W14' | 'CHANGED' | 'UNSTORED' | 'WAITING', 'kept' | 'deleted'];
     const outs: Out[] = [

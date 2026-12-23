@@ -13,6 +13,7 @@ import { dirHash } from '../lib/version.mjs';
 import { systemVersion } from '../lib/install-record.mjs';
 import { fetchLine } from '../lib/fetch-hint.mjs';
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { PROJECT_CHECK, holdScripts, shipped } from './handover-kit.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -25,7 +26,7 @@ const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
 const WORDS_LINE = /^land: refused: land upgrade needs the principal's dated words: a Principal-words trailer in the landing message$/;
 const PROTECTED = /is protected/;
 
-const yamlOn = (version, hash = OLD_HASH) => landYaml()
+const yamlOn = (version, hash = OLD_HASH) => landYaml({ check: PROJECT_CHECK })
   .replace(/^wideawake: .*$/m, `wideawake: ${version}   # pinned here`)
   .replace(/^core_hash: .*$/m, `core_hash: ${hash}  # of that version`);
 const pageFor = (yaml) => placeRuleBlock(PAGE, readProject(yaml).value).value;
@@ -45,6 +46,7 @@ function scenario({ from = '0.1.0', to = '0.1.1', rows, safe, installed = true, 
     turns: [turn(1, { needs: 'Marlo', answer: '', protectedPaths })],
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': system || !page ? null : pageFor(yaml), ...(rows ? { [DOC]: '# Design\n', [PLAN]: '# Plan\n' } : {}) },
   });
+  holdScripts(dir);
   if (answered) write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths })], state }) });
   return { home, tmp, copy, upstream, dir, from, to, yaml, env: { HOME: home, TMPDIR: tmp }, msgs: mkTmp('msg-') };
 }
@@ -148,6 +150,7 @@ test('an upgrade writes the project file and the rule page itself', () => {
   const edits = [
     ['wideawake.yaml', (s) => `${s.yaml}# a note\n`, /land upgrade writes wideawake\.yaml itself/],
     ['CLAUDE.md', (s) => `${pageFor(s.yaml)}\nMore text.\n`, /land upgrade writes CLAUDE\.md itself/],
+    ['scripts/land', () => `${shipped('land')}# a note\n`, /land upgrade writes scripts\/land itself/],
     ['src/a.txt', () => 'changed\n', /src\/a\.txt is not a page land upgrade may change/],
   ];
   for (const [p, text, pattern] of edits) {

@@ -1,0 +1,52 @@
+# Makes the release page of a version: the git bundle to install from, its SHA-256 and the change log's section.
+# Only a pushed tag v* starts it, and a rule on GitHub lets only the owner create tags.
+# The token that can write is in the job page alone, which checks nothing out and runs no code from this repository.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Make the bundle and the notes
+        run: scripts/release-files "$GITHUB_REF_NAME" out
+      - name: Hand them to the next job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: files
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the bundle and the notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Make the release page
+        run: gh release create "$GITHUB_REF_NAME" "wideawake-${GITHUB_REF_NAME#v}.bundle" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Wideawake ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

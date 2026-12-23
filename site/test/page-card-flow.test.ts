@@ -80,7 +80,7 @@ describe('the words are section 17\'s, exactly', () => {
     expect(CONFIRM).toBe('Confirm');
     expect(CONFIRM_MORE).toBe('Confirm…');
     expect(CONFIRM_THIS).toBe('Confirm this answer');
-    expect(W11).toBe('Not delivered: answering had closed. Confirm again to open it.');
+    expect(W11).toBe('Not delivered: answering had closed. Answer again to open it.');
     expect(W35).toBe('Not delivered: the site refused it: try again later.');
     expect(W36).toBe('Answering could not open: the site refused it: try again later.');
     expect(PREPARED_MARGIN_MS).toBe(60000);

@@ -10,12 +10,27 @@ const fixturePart = rec.plan as PlanPart;
 
 it('the sample part maps to now, next and later', () => {
   expect(mapStatus(rec, built40, 2).plan).toEqual({
-    now: { id: 'first-cup', title: 'A customer orders one cup and Robin sees the order', done: 3, total: 5 },
+    now: {
+      id: 'first-cup',
+      title: 'A customer orders one cup and Robin sees the order',
+      done: 3,
+      total: 5,
+      short: 'One cup, start to end',
+      pieces: [
+        { id: 'menu-board', title: 'The menu board', group: 'menu', state: 'done', day: '2026-11-20', waits: [] },
+        { id: 'order-slip', title: 'The order slip', group: 'counter', state: 'done', day: '2026-11-24', waits: [] },
+        { id: 'order-list', title: "Robin's order list", group: 'counter', state: 'done', day: '2026-11-28', waits: [] },
+        { id: 'taking-money', title: 'Taking the money', group: 'counter', state: 'building', day: null, waits: ['q2'] },
+        { id: 'one-order', title: 'One order followed from slip to list', group: null, state: 'todo', day: null, waits: [] },
+      ],
+    },
     next: [
       { id: 'card-payments', title: 'Paying by card at the counter' },
       { id: 'pre-orders', title: 'Orders placed the day before' },
     ],
     later: ['A loyalty card', 'A second stand at the market'],
+    past: [{ id: 'a-place', title: 'The stand has a place', day: '2026-11-10' }],
+    asks: ['q1'],
   });
 });
 

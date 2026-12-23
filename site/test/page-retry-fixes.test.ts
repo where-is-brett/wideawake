@@ -173,7 +173,7 @@ describe.each(MODES)("the hostile read's fixes, $mode", (m) => {
       await settle();
       expect(states()).toEqual(['refused']);
       const line = lineFor(ITEM);
-      expect(line?.line.textContent).toBe('Not delivered: the site could not store it. Confirm again. Dismiss');
+      expect(line?.line.textContent).toBe('Not delivered: the site could not store it. Answer again. Dismiss');
       expect(line?.confirm).toBe(true);
       // A refusal keeps its record.
       expect(dump()).toEqual([expect.objectContaining({ id: ID(1), state: 'refused' })]);

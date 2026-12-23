@@ -29,7 +29,7 @@ import {
   verifyRawSignature,
 } from '../../format/contract.js';
 import type { Sha256, VerifyDer, VerifyRaw } from '../../format/contract.js';
-import { guardedBatch, schemaHolds } from './schema-guard.ts';
+import { guardedBatch, schemaOf } from './schema-guard.ts';
 import type { Write } from './schema-guard.ts';
 import type { D1Like } from './store.ts';
 
@@ -83,8 +83,19 @@ const currentWaitSql = (col: string): string =>
   `COALESCE((SELECT CAST(substr(w.to_mode, 6) AS INTEGER) FROM switches w WHERE w.project = ${col} AND w.used_at IS NOT NULL AND w.device_key IS NULL AND w.to_mode IN ${WAIT_MODES_SQL} ORDER BY w.used_at DESC, w.rowid DESC LIMIT 1), 60)`;
 /** The end of an answer's hold at the site for `col`'s project: D1's clock now minus its current wait. Never a bound value. */
 const holdEdge = (col: string): string => `strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || ${currentWaitSql(col)} || ' seconds')`;
-/** True while an answer of the project is in its last 60 s (the longest wait) with no receipt. One bound project. */
-const BUSY_GUARD = "NOT EXISTS (SELECT 1 FROM answers a WHERE a.project = ? AND a.at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds') AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id))";
+// An answer's wait ends early when `releases` holds a row for it. `releases` below says whether the store has that table;
+// without it each piece leaves the statement's text as it is with no release at all.
+/** Added to a condition that holds only while the answer of id `id` (a `row.column`) waits: it was not let go. */
+const notLetGo = (releases: boolean, id: string): string =>
+  releases ? ` AND NOT EXISTS (SELECT 1 FROM releases l WHERE l.answer = ${id} AND l.project = ${id.split('.')[0]}.project)` : '';
+/** The condition that the wait of the answer `a` is over: the hold at the site has ended, or the answer was let go. */
+const waitOver = (releases: boolean): string => {
+  const [open, letGo] = releases ? ['(', ' OR EXISTS (SELECT 1 FROM releases l WHERE l.answer = a.id AND l.project = a.project))'] : ['', ''];
+  return `${open}a.at <= ${holdEdge('a.project')}${letGo}`;
+};
+/** False while an answer of the project is in its last 60 s (the longest wait) with no receipt, and not let go. One bound project. */
+const busyGuard = (releases: boolean): string =>
+  `NOT EXISTS (SELECT 1 FROM answers a WHERE a.project = ? AND a.at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds') AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id)${notLetGo(releases, 'a.id')})`;
 /**
  * The stamp of a wait row made used: D1's clock, but never at or before an earlier used wait row of the project, so used
  * wait rows are strictly ordered by `used_at` in write order. One bound project.
@@ -131,6 +142,16 @@ export interface AnswerStore {
   pendingSwitch(project: string, id: string): Promise<SwitchRow | null>;
   keep(a: AnswerRow): Promise<Write | 'used' | 'live' | 'withdrawn'>;
   withdraw(project: string, id: string, now: string): Promise<'held' | 'withdrawn' | Write>;
+  /**
+   * Ends one answer's Undo wait. `released` when the answer is stored (let go now or before, or past its wait, or with a
+   * receipt), `withdrawn` when the id can no longer store one, `not-stored` when it is issued and may still; `read-back`
+   * when that is not known, 'guard' without the table of releases.
+   */
+  release(project: string, id: string): Promise<'released' | 'withdrawn' | 'not-stored' | Write>;
+  /** Those of `ids` let go that have no receipt; empty without the table. */
+  releasedOf(project: string, ids: readonly string[]): Promise<Set<string>>;
+  /** The schema holds and has the table of releases, as this store last read it; reads where it has not yet. */
+  canRelease(project: string): Promise<boolean>;
   liveAnswer(project: string, item: string): Promise<AnswerRow | null>;
   held(project: string, ids: string[]): Promise<string[]>;
   ready(project: string, limit: number): Promise<{ answers: AnswerRow[]; sessions: SessionRow[] }>;
@@ -825,11 +846,18 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
       return false;
     }
   };
-  /** Runs `body` only while the schema holds; a throw or a failed guard gives `empty`. */
-  const guarded = async <T>(empty: T, body: () => Promise<T>): Promise<T> => {
+  /** What this store's last schema read said of the table of releases (false where the schema did not hold); null before one. */
+  let seen: boolean | null = null;
+  /**
+   * Runs `body` only while the schema holds; a throw or a failed guard gives `empty`. The same read tells `body` whether
+   * the table of releases is there.
+   */
+  const guarded = async <T>(empty: T, body: (releases: boolean) => Promise<T>): Promise<T> => {
     try {
-      if (!(await schemaHolds(db))) return empty;
-      return await body();
+      const { holds: held, releases } = await schemaOf(db);
+      seen = held && releases;
+      if (!held) return empty;
+      return await body(releases);
     } catch {
       return empty;
     }
@@ -837,12 +865,12 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
 
   const ISO_FORMAT = '%Y-%m-%dT%H:%M:%fZ';
   const readyState = (project: string): Promise<{ n: number; nextAt: string | null }> =>
-    guarded({ n: 0, nextAt: null }, async () => {
+    guarded({ n: 0, nextAt: null }, async (releases) => {
       const key = trustedKey();
       if (!isStr(project, ID_RE) || key === null) return { n: 0, nextAt: null };
       const row = await first(
         q(
-          `SELECT COUNT(CASE WHEN a.at <= ${holdEdge('a.project')} THEN 1 END) AS n, strftime('${ISO_FORMAT}', MIN(CASE WHEN a.at > ${holdEdge('a.project')} THEN a.at END), '+' || ${currentWaitSql('a.project')} || ' seconds') AS next_at FROM answers a JOIN sessions s ON s.id = a.session AND s.project = a.project WHERE a.project = ? AND s.key = ? AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id)`,
+          `SELECT COUNT(CASE WHEN ${waitOver(releases)} THEN 1 END) AS n, strftime('${ISO_FORMAT}', MIN(CASE WHEN a.at > ${holdEdge('a.project')}${notLetGo(releases, 'a.id')} THEN a.at END), '+' || ${currentWaitSql('a.project')} || ' seconds') AS next_at FROM answers a JOIN sessions s ON s.id = a.session AND s.project = a.project WHERE a.project = ? AND s.key = ? AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id)`,
           project,
           key,
         ),
@@ -973,9 +1001,9 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
     if (!isStr(project, ID_RE) || !isStr(id, ANSWER_ID_RE)) return null;
     return sessionRowOfColumns(await first(q('SELECT * FROM sessions WHERE project = ? AND id = ?', project, id)));
   };
-  /** Whether an answer of the project is in its last 60 s with no receipt, on D1's clock now. */
-  const busyNow = async (project: string): Promise<boolean> =>
-    (await first(q(`SELECT 1 AS x WHERE NOT ${BUSY_GUARD}`, project))) !== null;
+  /** Whether an answer of the project is in its last 60 s with no receipt and not let go, on D1's clock now. */
+  const busyNow = async (project: string, releases: boolean): Promise<boolean> =>
+    (await first(q(`SELECT 1 AS x WHERE NOT ${busyGuard(releases)}`, project))) !== null;
   const switchRead = async (project: string, id: string): Promise<SwitchRow | null> => {
     if (!isStr(project, ID_RE) || !isStr(id, ANSWER_ID_RE)) return null;
     return switchRowOfColumns(await first(q('SELECT * FROM switches WHERE project = ? AND id = ?', project, id)));
@@ -993,6 +1021,29 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
     const parsed = rows.map(answerRowOfColumns).filter((a): a is AnswerRow => a !== null);
     for (let i = 0; i < parsed.length; i++) if (await verifyAt(project, parsed, i)) return parsed[i];
     return null;
+  };
+
+  /**
+   * What is there for an answer a release's batch did not find, or could not tell of, from one row. Anything but a row of
+   * 0s and 1s is `read-back`.
+   */
+  const releaseAfter = async (project: string, id: string): Promise<'released' | 'withdrawn' | 'not-stored' | 'read-back'> => {
+    try {
+      const row = await first(
+        q(
+          'SELECT EXISTS (SELECT 1 FROM answers WHERE id = ? AND project = ?) AS stored, EXISTS (SELECT 1 FROM releases WHERE answer = ? AND project = ?) AS let_go, EXISTS (SELECT 1 FROM issued WHERE answer = ? AND project = ?) AS issued, EXISTS (SELECT 1 FROM issued WHERE answer = ? AND project = ? AND used_at IS NOT NULL) AS used, EXISTS (SELECT 1 FROM issued WHERE answer = ? AND project = ? AND withdrawn_at IS NOT NULL) AS withdrawn',
+          id, project, id, project, id, project, id, project, id, project,
+        ),
+      );
+      if (typeof row !== 'object' || row === null) return 'read-back';
+      const o = row as Record<string, unknown>;
+      if (![o.stored, o.let_go, o.issued, o.used, o.withdrawn].every((v) => v === 0 || v === 1)) return 'read-back';
+      if (o.stored === 1) return o.let_go === 1 ? 'released' : 'read-back';
+      // One statement, so one moment, and `keep` marks an id used in the batch that stores: used with nothing stored is over.
+      return o.issued === 1 && o.used === 0 && o.withdrawn === 0 ? 'not-stored' : 'withdrawn';
+    } catch {
+      return 'read-back';
+    }
   };
 
   const core: AnswerStoreCore = {
@@ -1184,7 +1235,8 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
     // A lengthening is written only when `seconds` is longer than `from` (the wait the page shows) and the site's wait
     // still equals `from`, in the one statement that holds the busy guard: two tabs with the same `from` cannot both write.
     setLonger: (project, id, seconds, from) =>
-      guarded<Write | 'busy' | 'stale'>('guard', async () => {
+      guarded<Write | 'busy' | 'stale'>('guard', async (releases) => {
+        const BUSY_GUARD = busyGuard(releases);
         const s = WAIT_SECONDS.find((v) => v === seconds);
         const f = WAIT_SECONDS.find((v) => v === from);
         if (!isStr(project, ID_RE) || !isStr(id, ANSWER_ID_RE) || s === undefined || f === undefined || s <= f) return 'guard';
@@ -1203,7 +1255,7 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
           ),
         );
         if (done !== 'read-back') return done;
-        return (await busyNow(project)) ? 'busy' : 'stale';
+        return (await busyNow(project, releases)) ? 'busy' : 'stale';
       }),
 
     pendingWait: (project, id) =>
@@ -1213,7 +1265,8 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
       }),
 
     useWait: (id, assertion, now) =>
-      guarded<Write | 'used' | 'stale' | 'busy'>('guard', async () => {
+      guarded<Write | 'used' | 'stale' | 'busy'>('guard', async (releases) => {
+        const BUSY_GUARD = busyGuard(releases);
         if (!isStr(id, ANSWER_ID_RE) || !isStr(now, ISO_RE)) return 'guard';
         const stored = await first(q('SELECT * FROM switches WHERE id = ?', id));
         if (stored === null) return 'guard';
@@ -1243,7 +1296,7 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
         if (done !== 'read-back') return done;
         const after = waitRowOfColumns(await first(q('SELECT * FROM switches WHERE id = ?', id)));
         if (after !== null && after.usedAt !== null) return 'used';
-        return (await busyNow(row.project)) ? 'busy' : 'stale';
+        return (await busyNow(row.project, releases)) ? 'busy' : 'stale';
       }),
 
     currentMode: (project) =>
@@ -1332,18 +1385,18 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
      * store one (withdrawn now, before, burned, or never issued).
      */
     withdraw: (project, id, now) =>
-      guarded<'held' | 'withdrawn' | Write>('guard', async () => {
+      guarded<'held' | 'withdrawn' | Write>('guard', async (releases) => {
         if (!isStr(project, ID_RE) || !isStr(id, ANSWER_ID_RE) || !isStr(now, ISO_RE)) return 'guard';
         const stored = async () => (await first(q('SELECT 1 AS x FROM answers WHERE project = ? AND id = ?', project, id))) !== null;
         if ((await issuedRead(project, id)) === null) return 'withdrawn';
         if (await stored()) {
           // A kept answer is deleted only while it is still held at the site: inside the project's wait, on D1's clock as
-          // the batch runs, and with no receipt. The id is then stamped withdrawn, so a repost is refused.
+          // the batch runs, with no receipt and not let go. The id is then stamped withdrawn, so a repost is refused.
           const pulled = await guardedBatch(
             db,
             [
-              q(`DELETE FROM answers WHERE id = ? AND project = ? AND at > ${holdEdge('answers.project')} AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = answers.id)`, id, project),
-              q('UPDATE issued SET withdrawn_at = ? WHERE answer = ? AND project = ? AND used_at IS NOT NULL AND withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM answers WHERE id = ? AND project = ?)', now, id, project, id, project),
+              q(`DELETE FROM answers WHERE id = ? AND project = ? AND at > ${holdEdge('answers.project')} AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = answers.id)${notLetGo(releases, 'answers.id')}`, id, project),
+              q(`UPDATE issued SET withdrawn_at = ? WHERE answer = ? AND project = ? AND used_at IS NOT NULL AND withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM answers WHERE id = ? AND project = ?)${notLetGo(releases, 'issued.answer')}`, now, id, project, id, project),
             ],
             q('SELECT 1 AS ok FROM issued WHERE answer IS ? AND project IS ? AND withdrawn_at IS NOT NULL', id, project),
           );
@@ -1364,6 +1417,44 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
         if (after !== null && after.usedAt !== null) return 'withdrawn';
         return 'read-back';
       }),
+
+    /**
+     * Lets one stored answer go. The row is written by one statement whose own WHERE says when: the answer is stored, of
+     * this project and without a receipt. Its wait is not asked, so what was said `released` stays let go where the
+     * store's clock steps back. The reply is what is stored after it, in the same batch: an Undo deletes only an answer
+     * with no such row, so D1 lets exactly one of the two win. Where the batch finds no answer, `releaseAfter` reads once
+     * more.
+     */
+    release: (project, id) =>
+      guarded<'released' | 'withdrawn' | 'not-stored' | Write>('guard', async (releases) => {
+        if (!releases) return 'guard';
+        if (!isStr(project, ID_RE) || !isStr(id, ANSWER_ID_RE)) return 'withdrawn';
+        const done = await guardedBatch(
+          db,
+          [
+            q(
+              `INSERT INTO releases (answer, project, at) SELECT a.id, a.project, ${NOW_SQL} FROM answers a WHERE a.id = ? AND a.project = ? AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id) ON CONFLICT (answer) DO NOTHING`,
+              id,
+              project,
+            ),
+          ],
+          q('SELECT 1 AS ok FROM answers WHERE id IS ? AND project IS ?', id, project),
+        );
+        if (done === 'guard') return 'guard';
+        return done === 'ok' ? 'released' : releaseAfter(project, id);
+      }),
+
+    releasedOf: async (project, ids) =>
+      seen === false ? new Set<string>() : guarded(new Set<string>(), async (releases) => {
+        if (!releases || !isStr(project, ID_RE)) return new Set<string>();
+        // By key, one search for each id asked for: the table is never read whole.
+        const rows = await all(q('SELECT l.answer FROM releases l WHERE l.project = ? AND l.answer IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = l.answer)', project, JSON.stringify(ids)));
+        const found = rows.map((r) => (typeof r === 'object' && r !== null ? (r as { answer?: unknown }).answer : undefined));
+        return new Set(found.filter((id): id is string => isStr(id, ANSWER_ID_RE)));
+      }),
+
+    canRelease: async (project) =>
+      seen === null ? guarded(false, async (releases) => releases && isStr(project, ID_RE)) : seen && isStr(project, ID_RE),
 
     liveAnswer: (project, item) => guarded<AnswerRow | null>(null, () => liveAnswerRead(project, item)),
 
@@ -1412,7 +1503,7 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
     },
 
     ready: (project, limit) =>
-      guarded<{ answers: AnswerRow[]; sessions: SessionRow[] }>({ answers: [], sessions: [] }, async () => {
+      guarded<{ answers: AnswerRow[]; sessions: SessionRow[] }>({ answers: [], sessions: [] }, async (releases) => {
         const none: { answers: AnswerRow[]; sessions: SessionRow[] } = { answers: [], sessions: [] };
         const n = rowsWanted(limit, MAC_ANSWERS_PER_CALL);
         const key = trustedKey();
@@ -1420,7 +1511,7 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
         // Only rows whose session holds the trusted key: rows under a retired key never fill the window.
         const rows = await all(
           q(
-            `SELECT a.* FROM answers a JOIN sessions s ON s.id = a.session AND s.project = a.project WHERE a.project = ? AND s.key = ? AND a.at <= ${holdEdge('a.project')} AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id) ORDER BY a.at, a.id LIMIT ?`,
+            `SELECT a.* FROM answers a JOIN sessions s ON s.id = a.session AND s.project = a.project WHERE a.project = ? AND s.key = ? AND ${waitOver(releases)} AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = a.id) ORDER BY a.at, a.id LIMIT ?`,
             project,
             key,
             REVERIFY_PER_CALL,

@@ -270,6 +270,9 @@ export function fieldRows(item) {
     const text = firstField(item, name);
     if (text) rows.push({ label, text });
   }
+  // Every line, not the first: a tap signs the whole item, so each is in the item's rows. On a narrow tap card those
+  // rows are closed at first, so the guide tells adapters to leave this field empty for now.
+  for (const f of item.fields) if (f.name === 'settles' && f.text !== '') rows.push({ label: 'This settles', text: f.text });
   return rows;
 }
 

@@ -13,6 +13,7 @@ import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnv } from '../lib/tree.mjs';
 import { mkTmp, sh, write, succeeds, row, BRIEF, turn, brief, PRINCIPAL_ANSWER, makeRepo, landYaml } from './land-kit.mjs';
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
+import { PROJECT_CHECK, holdScripts } from './handover-kit.mjs';
 
 const STATUS_CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'status.mjs');
 
@@ -20,7 +21,7 @@ const OLD_HASH = `sha256:${'a'.repeat(64)}`;
 const PAGE = '# Rules\n\nPlain text of the project.\n';
 const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
 
-const yamlOn = (version, hash = OLD_HASH) => landYaml()
+const yamlOn = (version, hash = OLD_HASH) => landYaml({ check: PROJECT_CHECK })
   .replace(/^wideawake: .*$/m, `wideawake: ${version}   # pinned here`)
   .replace(/^core_hash: .*$/m, `core_hash: ${hash}  # of that version`);
 const pageFor = (yaml) => placeRuleBlock(PAGE, readProject(yaml).value).value;
@@ -46,6 +47,7 @@ function scenario() {
       'docs/product/briefs/pay-online.md': brief({ name: 'pay-online', turns: [turn(1, { needs: 'Marlo', answer: '' })] }),
     },
   });
+  holdScripts(dir);
   write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths })], state: 'closed' }) });
   return { home, tmp, copy, upstream, dir, from, to, yaml, env: { HOME: home, TMPDIR: tmp }, msgs: mkTmp('msg-') };
 }

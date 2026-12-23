@@ -7,7 +7,7 @@ import { answer, offSession, onSession, type SpoolAnswer, type SpoolAnswerKind, 
 import { fakeBin, testCopy } from './courier/harness.ts';
 import { ID_RE, DAY_RE } from '../format/display.ts';
 import * as contract from '../format/contract.js';
-import { ANSWER_SHAPES, check, type Options } from './selftest.ts';
+import { ANSWER_SHAPES, check, checkH4, type Options } from './selftest.ts';
 
 // The self-test's stage-1 cases: the three new H7 courier checks, H8's version-2 display, and H4's exemption of the answers' revs.
 // Its own copy of the small world `mac/selftest.test.ts` builds (that file is not touched); the courier copy has the shipped clock.
@@ -237,7 +237,26 @@ const put = (w: World, rel: string, v: unknown) => {
   mkdirSync(join(w.at(rel), '..'), { recursive: true });
   writeFileSync(w.at(rel), typeof v === 'string' ? v : JSON.stringify(v));
 };
-const h4 = async (w: World) => h(await lines(w), 'H4')[0]!;
+const h4 = (w: World) => checkH4(w.o);
+
+// The rows about H4 ask for H4 alone. These two keep that the whole self-test's H4 line is that same line.
+describe('H4 asked for alone', () => {
+  it('when H4 is ok, the whole self-test gives the line checkH4 gives', async () => {
+    const w = world();
+    put(w, 'spool/answers.json', goodAnswers());
+    const alone = await checkH4(w.o);
+    expect(alone).toMatch(/^ok H4 /);
+    expect(h(await lines(w), 'H4')).toEqual([alone]);
+  });
+
+  it('when H4 fails, the whole self-test gives the line checkH4 gives', async () => {
+    const w = world();
+    put(w, 'spool/x', `a ${HEX} b`);
+    const alone = await checkH4(w.o);
+    expect(alone).toMatch(/^FAIL H4 /);
+    expect(h(await lines(w), 'H4')).toEqual([alone]);
+  });
+});
 
 describe('H4 and the answers\' revs', () => {
   it('a well-shaped spool/answers.json with revs passes H4', async () => {

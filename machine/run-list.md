@@ -106,7 +106,7 @@ Checked by: Rules page.
 
 ## 4. The managed settings
 
-The managed settings switch the sandbox on and make it fail closed, forbid bypass mode, make deploy, push-to-main, force-push and merge commands ask first, and keep every session out of your private key folder.
+The managed settings switch the sandbox on and make it fail closed, forbid bypass mode, refuse `git -c` and a changed hooks path, make deploy, push-to-main, force-push and merge commands ask first, and keep every session out of your private key folder.
 
 **Yours**: your admin password, and the list of network hosts your machine needs, which you add yourself.
 
@@ -131,7 +131,7 @@ If it prints `STOP`, this Mac already has managed settings. On a work Mac they m
 sudo cp -p "/Library/Application Support/ClaudeCode/managed-settings.json" "/Library/Application Support/ClaudeCode/managed-settings.json.$(date +%Y-%m-%d-%H%M%S)"
 ```
 
-Then merge by hand in the editor below: keep every entry already there, add the entries of `machine/templates/managed-settings.json`, and keep the file valid JSON.
+Then merge by hand in the editor below: keep every entry already there, add the entries of `machine/templates/managed-settings.json`, and keep the file valid JSON. If your ask list has `Bash(git -c *)` or `Bash(git config *hooksPath*)`, take it out: the deny list covers both now. A refusal gives no way out, so your rules page needs the line on `git -c` under "Never" in `machine/templates/rules-page.md`: add it if it is not there.
 
 ```bash
 sudo nano '/Library/Application Support/ClaudeCode/managed-settings.json'
@@ -141,7 +141,9 @@ sudo nano '/Library/Application Support/ClaudeCode/managed-settings.json'
 sudo chown root:wheel "/Library/Application Support/ClaudeCode/managed-settings.json" && sudo chmod 644 "/Library/Application Support/ClaudeCode/managed-settings.json"
 ```
 
-Checked by: Managed settings. The row reads this file and any files in the `managed-settings.d` folder beside it, and names every required entry that is missing or different.
+Checked by: Managed settings. The row reads this file and any files in the `managed-settings.d` folder beside it, and names every required entry that is missing or different, and the two replaced entries if an ask list still has them.
+
+The git entries are a reminder to a session, not a wall: they match the text of a command, and the same command written another way passes.
 
 ## 5. The machine list
 

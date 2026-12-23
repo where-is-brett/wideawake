@@ -1275,7 +1275,11 @@ describe('fix wave A: staged code, the inbox, recovery', () => {
     writeFileSync(join(open, 'candidate.jsonl'), '{"made":"up"}\n', { mode: 0o444 });
     const link = join(b.stage, 'inputs/link.jsonl');
     symlinkSync(cand, link);
-    for (const p of [join(open, 'candidate.jsonl'), link, join(b.prefix, 'Library/Wideawake', PROJECT, 'outbox/../../../../', STAGE_REL, 'inputs/candidate.jsonl')]) {
+    // the staged file itself, reached through the sessions' outbox: the dots are
+    // the one reason to refuse it, so the path is written out (join() would fold them away) and holds no link
+    const dotted = `${realpathSync(b.prefix)}/Library/Wideawake/${PROJECT}/outbox/../../../../${STAGE_REL}/inputs/candidate.jsonl`;
+    expect(realpathSync(dotted)).toBe(realpathSync(cand));
+    for (const p of [join(open, 'candidate.jsonl'), link, dotted]) {
       const r = run(b, `${p}\n${p}\n${p}\n${p}\n${p}\n${p}\n`, args);
       expect(r.code, p).toBe(1);
       expect(r.out, p).toContain('not a plain file in a root-owned folder chain closed to the sessions');

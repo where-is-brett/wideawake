@@ -2,7 +2,8 @@
 // place and run with the Node its install record names. The tests run a copy of each script with
 // four lines replaced (SYS, ROOT_UID, UP, TRUST), over a root the installer's test mode made, which the
 // test then makes read-only to itself, as the real one is to the sessions' user.
-import test, { after } from 'node:test';
+import { after } from 'node:test';
+import { test } from './clean-node.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

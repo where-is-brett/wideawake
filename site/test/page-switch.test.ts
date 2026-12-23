@@ -501,6 +501,8 @@ describe('the prepared switch in hand', () => {
     for (let k = 1; k <= 7; k++) {
       await advance(k === 1 ? RENEW_MS - 600 : RENEW_MS);
       expect(await until(() => f.beginCalls() === k + 1)).toBe(true);
+      // The page sets the renewal and the expiry only when the real hash is back: without this wait the made-up clock can jump past both.
+      await until(() => vi.getTimerCount() === 2);
     }
     await advance(3_600_000 - 7 * RENEW_MS);
     await sleep(20);

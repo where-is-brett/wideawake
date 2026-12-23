@@ -187,7 +187,7 @@ describe('the card lines', () => {
 
   it.each(MODES)('through the real hold and send, $mode: a 422 read-back, asked about and not held, draws the could-not-store line with Confirm kept; a 422 mode draws W35 with Confirm kept', async (m) => {
     for (const [word, line, kept, error, urls] of [
-      ['read-back', 'Not delivered: the site could not store it. Confirm again.', true, 'unstored', ['/api/answers', '/api/answers/held']],
+      ['read-back', 'Not delivered: the site could not store it. Answer again.', true, 'unstored', ['/api/answers', '/api/answers/held']],
       ['mode', 'Not delivered: the site refused it (the Face ID setting did not match)', true, 'mode', ['/api/answers']],
     ] as const) {
       resetHoldState();

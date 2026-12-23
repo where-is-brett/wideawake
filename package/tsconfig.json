@@ -1,0 +1,23 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "declaration": true,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "..",
+    "types": ["node"]
+  },
+  "include": [],
+  "files": [
+    "adapter.ts",
+    "testing.ts",
+    "bin.ts",
+    "../format/contract.js",
+    "../format/certificate.js",
+    "../heavy/proof.mjs",
+    "../guard/client.mjs",
+    "../mac/wideawake.ts",
+    "../site/src/index.ts"
+  ]
+}

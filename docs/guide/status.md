@@ -14,8 +14,9 @@ For Wideawake 0.1.0. The README gives the short version; this page gives the who
 
 - **The `system` form of install is optional and for developers only.** Its installer runs as root and comes from the version being installed, which sessions can write. Before you run it, read that installer at the published release's tag, never at `main`: [the system install guide](system-install.md) has the steps. No landing moves a project onto the form yet, so every project runs on the `user` form, which catches drift and is not a wall. No project should use the `system` form for real before [two things exist](../design/threat-model.md#what-the-gate-does-not-stop): a fixed, root-owned installer, and a published repository where only its owner can write release tags.
 - [The records page](records.md) gives the record formats and the refusals met most. There is no page that lists every refusal yet.
-- The dashboard has no hosted version for you. Running it for real needs a hosting account, a sign-in gate and jobs installed on your Mac at the admin login. Only a local, read-only [preview](#the-dashboard-preview) is offered, on made-up data or on your own project.
-- **This repository does not yet run under its own method.** It has no `wideawake.yaml`; a change lands here when `scripts/check` passes on it combined with `main`.
+- The dashboard has no hosted version for you. From 0.2.0 (not released yet) you can put a read-only page online yourself, with a hosting account and a domain of your own: [a dashboard of your own](dashboard.md). Answering from your phone also needs keys and jobs installed on your Mac at the admin login, and has no steps yet. In 0.1.0 only a local, read-only [preview](#the-dashboard-preview) is offered, on made-up data or on your own project.
+- The dashboard's [live chat](live-chat.md) cannot be used yet: the site can store and check messages and tell its open lines of them, but it is off, nothing answers a message, and the page has no chat for it.
+- **This repository does not yet run under its own method.** It has no `wideawake.yaml`; a change reaches `main` here once the `check` workflow is green on it.
 - The guard is not yet called by `scripts/land`, so a landing made with the core today is not in its ledger.
 - Two extras are not in this version: `signed_answers` and `guard`. A project file that names either stops with `extra "<name>" is not in this version`.
 - Nobody outside its first project has used it.
@@ -62,13 +63,13 @@ Use git 2.45 or later, as `git --version` prints it: the preview runs the first 
 
 ## Running the tests
 
-The tests were written first. At the last run of both suites (22 December 2026, in a clean install of the public copy with `npm ci --ignore-scripts`), 10,929 Vitest tests and 3,615 `node:test` tests passed, none failed, and 30 tests were skipped, each on purpose:
+The tests were written first. At the last count, for version 0.1.0 (both suites on 22 December 2026, in a clean install with `npm ci --ignore-scripts`), 10,929 Vitest tests and 3,615 `node:test` tests passed, none failed, and 30 tests were skipped, each on purpose:
 
 - Some of the core's tests wait for an extra this version does not have, or are old placeholders for extras it has.
 - The dashboard's CPU-timing cases skip themselves when `CPU_TIMING_OFF=1` is set, as `scripts/check` sets it for Vitest, and while a full run holds the run lock: on a busy machine they fail falsely.
 - The cases that time the page at twice the length, and the Mac side's cases on the shipped clock, run only when `WIDEAWAKE_QUIET=1` says the machine is quiet.
 - One case checks nothing: it writes a data file, and runs only when asked.
-- Some cases skip themselves where the machine running them cannot test them: git has a system attributes file (Apple's command-line tools ship one), the run is as root, the disk is case-sensitive, or git's system settings set a hooks path.
+- Some cases skip themselves where the machine running them cannot test them: git has a system attributes file (Apple's command-line tools ship one), the run is as root, your own account can write Node or a folder it sits in, the disk is case-sensitive, or git's system settings set a hooks path.
 - One known gap in the dashboard is kept as a skipped test until it is fixed: across a reload, an answer just sent can be missing until a later update lists it.
 
 The core's tests:

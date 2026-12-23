@@ -4,7 +4,8 @@
 // the rule page's new block is made by the installed copy's own block.mjs run by the record's Node.
 // Every move needs the principal's dated words. Each case runs end to end in a throwaway repository
 // through the system form's test entry, land-system-at.mjs.
-import { test, after } from 'node:test';
+import { after } from 'node:test';
+import { test } from './clean-node.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +17,9 @@ import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
 import { sh, write, head, show, porcelain, lockDir, makeRepo, landYaml, DOC, BRIEF, AGREED, turn, brief, PRINCIPAL_ANSWER } from './land-kit.mjs';
 import { wideawakeRepo } from './install-kit.mjs';
-import { makeSource, runInstaller, installArgs, answers } from './installer-kit.mjs';
+import { repoSource, runInstaller, installArgs, answers } from './installer-kit.mjs';
+import { PROJECT_CHECK, holdScripts, scriptFor } from './handover-kit.mjs';
+import { HANDOVER } from '../lib/move.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), 'land-system-at.mjs');
@@ -49,21 +52,22 @@ function plain(label) {
   return d;
 }
 
-// A made-up installed copy: its block.mjs leaves a marker, and returns the page with a line added.
+// The installed copy is this tree's own, with two edits: its block.mjs leaves a marker and returns the
+// page with a line added, and its three scripts name the test's root.
 const BLOCK = `import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 fs.writeFileSync(\`\${process.env.TMPDIR}/marker.txt\`, \`\${process.execPath}\\n\${process.cwd()}\\n\${Object.keys(process.env).sort().join(',')}\\n\${process.env.PATH}\\n\${process.env.HOME}\\n\${process.argv0}\\n\`);
 fs.writeFileSync(\`\${process.env.TMPDIR}/execargv.json\`, JSON.stringify(process.execArgv));
 process.stdout.write(JSON.stringify({ value: \`\${input.page}\\nMade by the installed copy.\\n\`, problems: [] }) + '\\n');
 `;
-// Sources are made once and read by every installer run.
-const sources = new Map();
-const sourceFor = (version) => {
-  if (!sources.has(version)) sources.set(version, makeSource(version, { edit: { 'core/scripts/block.mjs': BLOCK } }));
-  return sources.get(version);
-};
+const sourceFor = (version, script) => repoSource(version, {
+  edit(dir) {
+    fs.writeFileSync(path.join(dir, 'core/scripts/block.mjs'), BLOCK);
+    for (const n of HANDOVER) fs.writeFileSync(path.join(dir, 'core/scripts/handover', n), script(n));
+  },
+});
 
-const yamlOn = (version, hash = OLD_HASH) => `${landYaml()
+const yamlOn = (version, hash = OLD_HASH) => `${landYaml({ check: PROJECT_CHECK })
   .replace(/^wideawake: .*$/m, `wideawake: ${version}   # pinned here`)
   .replace(/^core_hash: .*$/m, `core_hash: ${hash}  # of that version`)}core_from: system\n`;
 const pageFor = (yaml) => placeRuleBlock(PAGE, readProject(yaml).value).value;
@@ -76,7 +80,8 @@ function scenario({ from = '0.1.0', to = '0.1.1', projects, entries, install } =
   const base = plain('root');
   const sys = path.join(base, 'sysroot');
   fs.mkdirSync(sys);
-  const src = sourceFor(to);
+  const script = (n) => scriptFor(n, { sys, uid: ME, up: [base], trust: base });
+  const src = sourceFor(to, script);
   const r = runInstaller(installArgs(sys, src, install), { input: answers(projects ?? { [ID]: ['none', 'none'] }) });
   assert.equal(r.status, 0, `the installer's test mode: ${r.stderr}`);
   const upstream = wideawakeRepo(entries ?? [{ version: to, hash: src.hash }]);
@@ -86,6 +91,7 @@ function scenario({ from = '0.1.0', to = '0.1.1', projects, entries, install } =
     turns: [turn(1, { needs: 'Marlo', answer: '', protectedPaths })],
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': pageFor(yaml) },
   });
+  holdScripts(dir, { text: script });
   write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths })], state: 'closed' }) });
   lock(base);
   const home = plain('home');

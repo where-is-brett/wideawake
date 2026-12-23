@@ -69,8 +69,10 @@ async function main(): Promise<void> {
   const answeringArg = flag(args, '--answering') ?? 'on';
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('bad --port');
   if (answeringArg !== 'on' && answeringArg !== 'off' && answeringArg !== 'register') throw new Error('--answering must be on, off or register');
+  const lookArg = flag(args, '--look') ?? 'off';
+  if (lookArg !== 'on' && lookArg !== 'off') throw new Error('--look must be on or off');
   const plug = await loadPlug(flag(args, '--plug'));
-  const world = await makeWorld({ answering: answeringArg as Answering });
+  const world = await makeWorld({ answering: answeringArg as Answering, ...(lookArg === 'on' ? { look: true as const } : {}) });
 
   const server = createServer((incoming, out) => {
     const chunks: Buffer[] = [];

@@ -108,6 +108,8 @@ The core's own tests need nothing more either:
 node --import ./core/scripts/test/isolated-home.mjs --test core/scripts/test/
 ```
 
+Where your own account can write Node or a folder it sits in, as with Homebrew, or a version manager you installed yourself, the tests that install with that Node are skipped, each naming the folder; that run then does not show that the system form's installer, its hand-over scripts and its upgrade work.
+
 [The worked first piece](docs/guide/first-piece.md) shows each step and what it printed, and [the set-up guide](docs/guide/set-up.md) walks putting your own project on the method.
 
 ## Tests
@@ -116,6 +118,6 @@ Thousands of automated tests, written test first. A few dozen are skipped on pur
 
 ## More
 
-[Folders](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md): one maintainer, issues read as time allows, changes arrive with releases · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+[Folders](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md): one maintainer, issues read as time allows, changes land on `main` and come in a version with the next release · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
 Licence: [Apache-2.0](LICENSE).

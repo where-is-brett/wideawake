@@ -30,10 +30,12 @@ export function d1Calls(db: D1Like): number {
   return CALLS.get(db)?.n ?? 0;
 }
 
-export function answersD1(opts?: { answers?: boolean }): { db: D1Like; raw: DatabaseSync; log: string[] } {
+/** `releases: true` runs schema-release.sql as well; without it the store has no table of releases. */
+export function answersD1(opts?: { answers?: boolean; releases?: boolean }): { db: D1Like; raw: DatabaseSync; log: string[] } {
   const raw = new DatabaseSync(':memory:');
   raw.exec(SCHEMA);
   if (opts?.answers !== false) raw.exec(SCHEMA_ANSWERS);
+  if (opts?.releases === true) raw.exec(readFileSync(join(import.meta.dirname, '..', 'schema-release.sql'), 'utf8'));
   clockedStrftime(raw);
   const log: string[] = [];
   const calls = { n: 0 };

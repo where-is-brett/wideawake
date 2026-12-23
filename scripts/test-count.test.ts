@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatCounts, readCounts, type Counts } from './test-count.ts';
+import { formatCounts, readCounts, readPartCounts, type Counts } from './test-count.ts';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('./test-count.ts', import.meta.url));
@@ -209,5 +209,53 @@ describe('node scripts/test-count.ts', () => {
     expect(r.stdout).toBe('');
     expect(r.stderr.trimEnd().split('\n')).toHaveLength(1);
     expect(r.stderr).toMatch(/^usage: node scripts\/test-count\.ts <dir>$/m);
+  });
+});
+
+describe('the counts of one part', () => {
+  const run = (args: string[]) => spawnSync('node', [script, ...args], { encoding: 'utf8', env: cleanEnv() });
+  const vitestLine = 'Vitest: 2 passed, 0 failed, 0 skipped, 2 in all, 100 ms';
+  const nodeLine = 'node:test: 2 passed, 0 failed, 0 skipped, 2 in all, 51 ms';
+  const all = 'In all: 2 passed, 0 failed, 0 skipped, 2 in all';
+
+  it.each(['courier', 'rest', 'guard'])('%s reads vitest.json alone', (part) => {
+    const dir = folder(`part-${part}`, { 'vitest.json': goodJson });
+    expect(formatCounts(readPartCounts(dir, part))).toBe(`${vitestLine}\n${all}`);
+    expect(run([dir, '--part', part]).stdout).toBe(`${vitestLine}\n${all}\n`);
+  });
+  it.each(['core-a', 'core-b', 'core-sha256', 'core-sha256-upgrade'])('%s reads node-test.tap alone', (part) => {
+    const dir = folder(`part-${part}`, { 'node-test.tap': goodTap });
+    expect(run([dir, '--part', part]).stdout).toBe(`${nodeLine}\n${all}\n`);
+  });
+  it.each([['rest', { 'node-test.tap': goodTap }, /vitest\.json/], ['core-a', { 'vitest.json': goodJson }, /node-test\.tap/]] as const)('%s without its own report fails', (part, files, re) => {
+    const r = run([folder(`part-lost-${part}`, files), '--part', part]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(re);
+  });
+  const noTestsJson = JSON.stringify({ numTotalTests: 0, numPassedTests: 0, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, testResults: [] });
+  it.each([['rest', { 'vitest.json': noTestsJson }], ['core-a', { 'node-test.tap': '# tests 0\n# pass 0\n# fail 0\n' }]] as const)('%s with a report of no test exits 1 and says so', (part, files) => {
+    const r = run([folder(`part-empty-${part}`, files), '--part', part]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toBe(`the part ${part} ran no test: its report counts 0\n`);
+  });
+  const skippedJson = JSON.stringify({ numTotalTests: 3, numPassedTests: 0, numFailedTests: 0, numPendingTests: 2, numTodoTests: 1, testResults: [] });
+  it.each([
+    ['rest', { 'vitest.json': skippedJson }],
+    ['core-a', { 'node-test.tap': '# tests 2\n# pass 0\n# fail 0\n# skipped 2\n' }],
+  ] as const)('%s with every test skipped exits 1 and says so', (part, files) => {
+    const r = run([folder(`part-skipped-${part}`, files), '--part', part]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toBe(`the part ${part} passed no test\n`);
+  });
+  it('an unknown part, a lost name or a further argument is a usage line', () => {
+    for (const args of [[real, '--part', 'nope'], [real, '--part'], [real, 'rest'], [real, '--part', 'rest', 'more']]) {
+      const r = run(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stdout).toBe('');
+      expect(r.stderr).toMatch(/^usage: /);
+    }
   });
 });

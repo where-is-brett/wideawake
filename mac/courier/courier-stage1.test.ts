@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import { join } from 'node:path';
 import { answer, answerId, body, offSession, onSession } from './answers-body.ts';
 import { runZsh } from './harness.ts';
+import { exampleDisplay } from '../../format/example-display.ts';
 import { KEY, KEY_ID, SLEEPING_PLUTIL, stage1World } from './fake-site.ts';
 
 // The run at stage 1: the waiting reply behind a header, and answer receipts in the outbox. Nothing here reaches a network.
@@ -20,7 +21,7 @@ const names = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort() : []);
 describe('with Part A\'s waiting reply it is Part A\'s courier', { timeout: 120_000 }, () => {
   it('the same calls in the same order, the header on the waiting call only, and nothing new', () => {
     const w = stage1World();
-    w.display();
+    w.display(exampleDisplay);
     w.outbox(REPLY, '{"item":"q-1","text":"hello"}');
     const r = w.run();
     expect(r).toMatchObject({ code: 0, out: '', err: '' });

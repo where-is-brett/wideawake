@@ -26,6 +26,36 @@ export function parseRun(output: string): Run {
   };
 }
 
+/** Reads the two largest-plan lines of the same output. */
+export function parseLargest(output: string): { on: number[]; off: number[] } {
+  const text = output.replace(ANSI, '');
+  const on = text.match(/^state-cpu on, largest plan: (.+?) µs\s*$/m);
+  const off = text.match(/^state-cpu off, largest plan: (.+?) µs\s*$/m);
+  return { on: on ? figures(on[1]) : [], off: off ? figures(off[1]) : [] };
+}
+
+export function largestProblems(l: { on: number[]; off: number[] }): string[] {
+  const problems: string[] = [];
+  if (l.on.length === 0) problems.push('state-cpu on, largest plan: figure missing');
+  if (l.off.length === 0) problems.push('state-cpu off, largest plan: figure missing');
+  return problems;
+}
+
+// The limits of site/test/state-cpu.test.ts, where LIMIT_MICROS holds the median and CEILING_MICROS each single run.
+const LIMIT_MICROS = 5_000;
+const CEILING_MICROS = 7_500;
+
+/** Which limit a line of figures missed, and by what figure; empty when it missed none. */
+export function overLimit(name: string, figures: number[]): string[] {
+  if (figures.length === 0) return [];
+  const problems: string[] = [];
+  const median = [...figures].sort((a, b) => a - b)[Math.floor(figures.length / 2)]!;
+  if (median >= LIMIT_MICROS) problems.push(`${name}: median ${median} µs, not under ${LIMIT_MICROS} µs`);
+  const over = figures.filter((n) => n >= CEILING_MICROS);
+  if (over.length > 0) problems.push(`${name}: single run ${over.join(', ')} µs, not under ${CEILING_MICROS} µs`);
+  return problems;
+}
+
 /** Why the child did not finish cleanly, or null when it exited 0. */
 export function exitProblem(res: { status: number | null; signal: string | null; error?: Error }): string | null {
   if (res.error) return `vitest did not run: ${res.error.message}`;
@@ -63,12 +93,21 @@ function main(): number {
     const load1 = loadavg()[0];
     busy = busy ?? loadNote(load1, cpus);
     const res = spawnSync('npx', ['vitest', 'run', 'site/test/state-cpu.test.ts', 'site/test/lock-cost.test.ts', '--silent=false'], { encoding: 'utf8', env });
-    const r = parseRun(`${res.stdout ?? ''}\n${res.stderr ?? ''}`);
-    const problems = runProblems(r, exitProblem(res));
+    const output = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+    const r = parseRun(output);
+    const largest = parseLargest(output);
+    const problems = [
+      ...runProblems(r, exitProblem(res)),
+      ...largestProblems(largest),
+      ...overLimit('state-cpu on', r.on),
+      ...overLimit('state-cpu off', r.off),
+      ...overLimit('state-cpu on, largest plan', largest.on),
+      ...overLimit('state-cpu off, largest plan', largest.off),
+    ];
     if (problems.length > 0) failed = true;
     const fmt = (a: number[]) => (a.length > 0 ? `${a.join(', ')} µs` : 'missing');
     console.log(
-      `run ${n}: load ${load1.toFixed(2)}; state-cpu on: ${fmt(r.on)}; state-cpu off: ${fmt(r.off)}; lock-cost cpu: ${r.lockCost === null ? 'missing' : `${r.lockCost} µs`}; ${problems.length === 0 ? 'pass' : 'fail'}`,
+      `run ${n}: load ${load1.toFixed(2)}; state-cpu on: ${fmt(r.on)}; state-cpu off: ${fmt(r.off)}; state-cpu on, largest plan: ${fmt(largest.on)}; state-cpu off, largest plan: ${fmt(largest.off)}; lock-cost cpu: ${r.lockCost === null ? 'missing' : `${r.lockCost} µs`}; ${problems.length === 0 ? 'pass' : 'fail'}`,
     );
     for (const p of problems) console.log(`  problem: ${p}`);
   }

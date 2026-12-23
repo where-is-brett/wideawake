@@ -61,8 +61,12 @@ function withIndex(root, fn) {
   }
 }
 
+// A blob holding exactly these bytes (a Buffer): no filter and no line-ending conversion.
+export const writeBlob = (root, bytes) => gitIn(root, ['hash-object', '-w', '--no-filters', '--stdin'], { input: bytes }).trim();
+
 // A real tree object: base with edits laid over it. An edit is a string (a text file), { oid, mode }
-// (a blob already in the repository) or null (delete). Nothing but the object store is touched.
+// (a blob already in the repository; `replace` on it says how it is written to the checkout) or null
+// (delete). Nothing but the object store is touched.
 export function treeWith(root, baseTree, edits) {
   return withIndex(root, (env) => {
     gitIn(root, ['read-tree', baseTree], { env });

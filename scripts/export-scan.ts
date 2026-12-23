@@ -1,3 +1,4 @@
+import { classify, escapeRegex, pathKey } from './export-lists.ts';
 import type { Lists, Matcher } from './export-lists.ts';
 
 export type Kind =
@@ -11,6 +12,7 @@ export type Kind =
   | 'account-host'
   | 'host'
   | 'id-shape'
+  | 'ip-address'
   | 'key-shape'
   | 'time-zone'
   | 'ai-attribution'
@@ -82,16 +84,35 @@ const HOME_PATH =
   /(?:[/]Users[/]|[/]home[/]|[A-Za-z]:[\\]Users[\\]|-Users-|[\\][/]Users[\\][/]|%2[Ff]Users%2[Ff])([A-Za-z0-9._]+)/g;
 // The whole name after /Users/ or /home/: up to the next slash, white space, quote, bracket or backslash.
 const HOME_WHOLE = /[/](?:Users|home)[/]([^/\s'"`()[\]{}<>\\]+)/g;
-const HOME_ALLOWED = ['owner', 'someone', 'shared', 'example', 'user', 'runner'];
+export const HOME_ALLOWED = ['owner', 'someone', 'shared', 'example', 'user', 'runner'];
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*[.][A-Za-z]{2,})/g;
 const EMAIL_ZONES = ['example.com', 'example.net', 'example.org'];
 const EMAIL_TLDS = ['.test', '.example', '.invalid', '.localhost'];
 const ACCOUNT_HOST =
   /(?<![A-Za-z0-9-])([a-z0-9-]+)[.](?:workers[.]dev|pages[.]dev|cloudflareaccess[.]com|r2[.]dev|vercel[.]app|netlify[.]app|fly[.]dev|herokuapp[.]com|github[.]io)/gi;
 const CONFIG_EXT = /[.](?:toml|jsonc?|ya?ml|ini|conf|env|vars)$/i;
+// A UUID in code is left to the ids list; only settings files and messages flag the shape.
 const UUID = /(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])/g;
 const HEX_RUN = /(?<![0-9A-Fa-f])[0-9A-Fa-f]{32,}(?![0-9A-Fa-f])/g;
+const HEX_32 = /(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])/g;
+// Four numbers of up to three digits. A dot may be escaped with one or two backslashes, or
+// written '[.]'. Not after a digit, a digit and a dot, or a 'v' with no letter before it, nor
+// before a digit or a dot and a digit: those are versions or longer dotted runs.
+const DOT = String.raw`(?:\\{0,2}[.]|\[[.]\])`;
+const IPV4 = new RegExp(
+  String.raw`(?<![0-9]|[0-9]${DOT}|(?<!\p{L})[vV])(?:[0-9]{1,3}${DOT}){3}[0-9]{1,3}(?![0-9]|${DOT}[0-9])`,
+  'gu',
+);
+const DOTS = new RegExp(DOT, 'u');
+// GitHub's installation tokens of the newer form, 'ghs_', the app's number, '_' and a JWT, and
+// a JWT on its own. The first is known by the start of its JWT, so that a token that goes on over
+// the next line is still found.
+export const TOKEN_FORMS = [
+  /ghs_[0-9]+_eyJ/g,
+  /eyJ[A-Za-z0-9_-]{4,}[.][A-Za-z0-9_-]{4,}[.][A-Za-z0-9_-]{4,}/g,
+];
 const KEY_PATTERNS = [
+  ...TOKEN_FORMS,
   /-----[ ]*BEGIN(?! PUBLIC KEY-----)[ A-Z0-9]*-----/gi,
   /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}/g,
   /(?<![A-Za-z0-9_-])sk_live_[A-Za-z0-9]{10,}/g,
@@ -121,6 +142,8 @@ const ATTRIBUTION = [
   /(?<![a-z])gpt-[0-9]/i,
   /(?:claude|gpt|gemini) (?:opus|sonnet|haiku|fable|[0-9])/i,
   /noreply@anthropic[.]com/i,
+  // A link to an agent session: a dot or slash may be escaped or doubled, the host may hold a port.
+  /claude(?:\\{0,2}[.]|\[[.]\])ai(?::[0-9]+)?(?:\\{0,2}[/])+code(?:\\{0,2}[/])+session/i,
 ];
 const INVISIBLE =
   /[\u{0}-\u{8}\u{B}\u{C}\u{E}-\u{1F}\u{7F}-\u{9F}\u{AD}\u{200B}-\u{200F}\u{2028}\u{2029}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{2069}\u{FEFF}\u{FE00}-\u{FE0F}\u{E0000}-\u{E007F}]/u;
@@ -129,7 +152,74 @@ function underVectors(path: string, lists: Lists): boolean {
   return lists.vectors.some((v) => (v.endsWith('/') ? path.startsWith(v) : path === v));
 }
 
-function isConfigFile(path: string): boolean {
+// Loopback, unspecified, private, link-local, documentation and broadcast addresses.
+function reservedAddress(a: number, b: number, c: number, d: number): boolean {
+  const all = (n: number): boolean => a === n && b === n && c === n && d === n;
+  if (all(0) || all(255) || a === 10 || a === 127) return true;
+  if ((a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) return true;
+  return (
+    (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
+  );
+}
+
+// Where each address that is not reserved starts.
+function addressesAt(text: string): number[] {
+  const at: number[] = [];
+  for (const m of text.matchAll(IPV4)) {
+    const [a, b, c, d] = m[0].split(DOTS).map(Number);
+    if (Math.max(a, b, c, d) <= 255 && !reservedAddress(a, b, c, d)) at.push(m.index ?? 0);
+  }
+  return at;
+}
+
+const PATH_RUN = /[\p{L}\p{N}_./-]+/gu;
+
+// True when the line names a path under a private entry and that path is not public. An entry
+// starts at a path boundary: an '_' counts as one when no letter or digit stands before it.
+// An entry with no slash at all must also be a whole word that holds a dot or is longer than
+// 8 characters, so that a common word does not stop a message. A folder entry with a slash
+// inside it also matches without its last slash. The whole path around a match is judged once.
+export function namesPrivate(line: string, lists: Lists): boolean {
+  const text = pathKey(line);
+  const open = { allow: lists.allow.map(pathKey), private: lists.private.map(pathKey) };
+  const published = new Set([...(lists.documents?.keys() ?? [])].map(pathKey));
+  const isPublic = (path: string): boolean => {
+    // Without a leading './' and the dots and '_' that may end a sentence or italics.
+    const ended = path.replace(/[._]+$/, '').replace(/^(?:[.][/])+/, '');
+    // A private path stays private, whatever allow holds above it.
+    if (classify(ended, open) === 'private' && !published.has(ended)) return false;
+    // A closing '_' says the opening one is Markdown's, not part of the name.
+    const named = /_[.]*$/.test(path) ? ended.replace(/^_+/, '').replace(/^(?:[.][/])+/, '') : ended;
+    if (named.includes('..')) return false;
+    if (published.has(named)) return true;
+    // A private folder's own name is not public, though an allow entry holds the folder above.
+    return classify(named, open) === 'allow' && !open.private.includes(`${named}/`);
+  };
+  const runs = Array.from(text.matchAll(PATH_RUN), (m) => [m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  return open.private.some((key) => {
+    if (!key.includes('/') && !key.includes('.') && key.length <= 8) return false;
+    const bare = key.endsWith('/') && key.slice(0, -1).includes('/') ? key.slice(0, -1) : key;
+    const end = bare.endsWith('/') ? '' : '(?![\\p{L}\\p{N}-]|_+[\\p{L}\\p{N}]|[.]_*[\\p{L}\\p{N}])';
+    const re = new RegExp(`(?<![\\p{L}\\p{N}.-]|[\\p{L}\\p{N}]_)${escapeRegex(bare)}${end}`, 'gu');
+    let run = 0;
+    let judged = 0;
+    for (const m of text.matchAll(re)) {
+      const from = m.index ?? 0;
+      if (from < judged) continue;
+      // The path runs from the start of the run the match begins in to the end of the one it ends in.
+      const to = from + m[0].length;
+      while (run < runs.length && runs[run][1] <= from) run++;
+      let last = run;
+      while (last < runs.length && runs[last][1] < to) last++;
+      const start = Math.min(runs[run]?.[0] ?? from, from);
+      judged = last < runs.length && runs[last][0] < to ? runs[last][1] : to;
+      if (!isPublic(text.slice(start, judged))) return true;
+    }
+    return false;
+  });
+}
+
+export function isConfigFile(path: string): boolean {
   const base = path.slice(path.lastIndexOf('/') + 1);
   return base.startsWith('.env') || base.match(CONFIG_EXT) !== null;
 }
@@ -148,18 +238,19 @@ function hasLongKeyRun(line: string): boolean {
   return false;
 }
 
-// Host names outside the lists. What still passes: a bare name in code files; a bare name
-// whose last label is not in BARE_TLDS; a URL host with one label, or whose last label is
-// not two or more letters; an IP address; reserved names; a listed public service or its
-// subdomain; a URL whose scheme is longer than 32 characters or glued to a letter or digit
-// before it; a URL with no ':/' or ':\' after its scheme; a URL with one slash or with
-// backslashes as its separator (https:/x, https:\\x); a provider host (account-host owns
-// those); a name an owned list matches on that line; three or more slashes after the
-// scheme; a non-ASCII host (cut at the first non-ASCII letter); a host glued to a file
-// extension by a dot (its last label is not a TLD).
+// Host names outside the lists. A dotted IPv4 address belongs to ip-address. What still
+// passes: an IPv6 address; a number as a host; an address followed by a dot and a port; a
+// bare name in code files; a bare name whose last label is not in BARE_TLDS; a URL host with
+// one label, or whose last label is not two or more letters; reserved names; a listed public
+// service or its subdomain; a URL whose scheme is longer than 32 characters or glued to a
+// letter or digit before it; a URL with no ':/' or ':\' after its scheme; a URL with one
+// slash or with backslashes as its separator (https:/x, https:\\x); a provider host
+// (account-host owns those); a name an owned list matches on that line; three or more slashes
+// after the scheme; a non-ASCII host (cut at the first non-ASCII letter); a host glued to a
+// file extension by a dot (its last label is not a TLD).
 const URL_HOST = /(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/([^\s/?#\\]*)/g;
 const BARE_NAME = /(?<![@A-Za-z0-9_-]|[A-Za-z0-9_-][.])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+/g;
-const PROSE_EXT = /[.](?:md|markdown|txt|html|htm)$/i;
+export const PROSE_EXT = /[.](?:md|markdown|txt|html|htm)$/i;
 const BARE_TLDS = [
   'com', 'net', 'org', 'io', 'co', 'biz', 'dev', 'app', 'info', 'me', 'ai', 'uk', 'nl', 'de', 'eu',
   'cloud', 'xyz', 'site', 'tech',
@@ -218,7 +309,7 @@ function isOrEnds(name: string, zone: string): boolean {
 }
 
 // lineOwned: the list matchers that match the line, worked out once per line.
-function hostCounts(name: string, lineOwned: Matcher[], filePath: string): boolean {
+export function hostCounts(name: string, lineOwned: Matcher[], filePath: string): boolean {
   if (name === 'localhost' || RESERVED_ENDS.some((t) => name.endsWith(t))) return false;
   if (RESERVED_ZONES.some((z) => isOrEnds(name, z))) return false;
   if (lineOwned.some((m) => hasMatch(name, m.re) >= 0)) return false;
@@ -257,7 +348,7 @@ function candidates(raw: string, lastOk: (last: string) => boolean): string[] {
 const URL_LAST_OK = (last: string): boolean => /^[a-z]{2,}$/.test(last);
 const BARE_LAST_OK = (last: string): boolean => BARE_TLDS.includes(last);
 
-function hostFound(path: string, line: string, lists: Lists): boolean {
+export function hostFound(path: string, line: string, lists: Lists): boolean {
   let lineOwned: Matcher[] | undefined;
   const counts = (name: string): boolean => {
     if (lineOwned === undefined) {
@@ -287,10 +378,13 @@ function shapeKinds(
   path: string,
   line: string,
   lists: Lists,
-  authorEmail: string | undefined,
+  opts: ScanOpts | undefined,
 ): Kind[] {
+  const authorEmail = opts?.authorEmail;
   const out: Kind[] = [];
   if (lists.zones.some((m) => hasMatch(line, m.re) >= 0)) out.push('time-zone');
+  // An address is found under vectors too.
+  if (addressesAt(line).length > 0) out.push('ip-address');
   if (underVectors(path, lists)) {
     if (line.match(INVISIBLE) !== null) out.push('invisible');
     return out;
@@ -318,8 +412,13 @@ function shapeKinds(
     break;
   }
   if (hostFound(path, line, lists)) out.push('host');
-  if (isConfigFile(path)) {
-    if (hasMatch(line, UUID) >= 0 || hasMatch(line, HEX_RUN) >= 0) out.push('id-shape');
+  const config = isConfigFile(path);
+  if (
+    ((config || opts?.message) && hasMatch(line, UUID) >= 0) ||
+    (config && hasMatch(line, HEX_RUN) >= 0) ||
+    (opts?.message && hasMatch(line, HEX_32) >= 0)
+  ) {
+    out.push('id-shape');
   }
   if (KEY_PATTERNS.some((re) => hasMatch(line, re) >= 0) || hasLongKeyRun(line)) out.push('key-shape');
   if (ATTRIBUTION.some((re) => line.match(re) !== null)) out.push('ai-attribution');
@@ -399,11 +498,14 @@ export function decodeLine(line: string): string {
   return cur;
 }
 
+// message: every UUID and every run of 32 hex digits is an id-shape, and a private path is named.
+type ScanOpts = { authorEmail?: string; message?: boolean };
+
 export function scanText(
   path: string,
   text: string,
   lists: Lists,
-  opts?: { authorEmail?: string },
+  opts?: ScanOpts,
 ): Finding[] {
   const raw = scanForms(path, text, lists, opts);
   const decodedText = text.split('\n').map(decodeLine).join('\n');
@@ -424,11 +526,16 @@ export function scanText(
   );
 }
 
+// A message has no path: it is read as prose, and no vectors entry applies to it.
+export function scanMessage(text: string, lists: Lists): Finding[] {
+  return scanText('message.md', text, { ...lists, vectors: [] }, { message: true });
+}
+
 function scanForms(
   path: string,
   text: string,
   lists: Lists,
-  opts?: { authorEmail?: string },
+  opts?: ScanOpts,
 ): Finding[] {
   const lineStarts = [0];
   for (let i = 0; i < text.length; i++) if (text[i] === '\n') lineStarts.push(i + 1);
@@ -459,7 +566,8 @@ function scanForms(
     for (const [kind, matchers] of groups(lists)) {
       for (const m of matchers) if (hasMatch(line, m.re) >= 0) add(i + 1, kind);
     }
-    for (const kind of shapeKinds(path, line, lists, opts?.authorEmail)) add(i + 1, kind);
+    for (const kind of shapeKinds(path, line, lists, opts)) add(i + 1, kind);
+    if (opts?.message && namesPrivate(line, lists)) add(i + 1, 'unlisted-path');
   });
 
   // Joined form: literal joins removed, each kept character mapped to its original offset.
@@ -485,6 +593,10 @@ function scanForms(
       for (const m of matchers) {
         for (const hit of joined.matchAll(m.re)) add(joinedLine(hit.index ?? 0), kind);
       }
+    }
+    // Addresses are the one shape also looked for across literals, through the plain joins.
+    if (joinRe === JOIN_PLAIN) {
+      for (const at of addressesAt(joined)) add(joinedLine(at), 'ip-address');
     }
   }
 
@@ -691,6 +803,7 @@ function gifHasMetadata(bytes: Uint8Array): boolean {
 }
 
 function isListedImage(path: string, lists: Lists): boolean {
+  if (lists.pictures?.has(path)) return true;
   return lists.images.some((e) => (e.endsWith('/') ? path.startsWith(e) : path === e));
 }
 

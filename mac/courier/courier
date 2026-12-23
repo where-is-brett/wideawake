@@ -333,9 +333,9 @@ expected_type() {
     return 0
   fi
   case ${(j:.:)norm} in
-    project|built|usage|usage.allowance|groups.N|groups.N.track|groups.N.news.N|items.N|items.N.fields.N|decided.N|usage.byModel.N|usage.byPlace.N|usage.outputByDay.N|plan|plan.now|plan.next.N) REPLY=dictionary ;;
-    groups|items|decided|groups.N.news|groups.N.track.stages|items.N.fields|usage.byModel|usage.byPlace|usage.outputByDay|plan.next|plan.later) REPLY=array ;;
-    project.id|project.name|built.commit|built.at|groups.N.id|groups.N.name|groups.N.working|groups.N.waitsOn|groups.N.track.stages.N|groups.N.news.N.day|groups.N.news.N.text|items.N.id|items.N.group|items.N.answerAt|items.N.fields.N.name|items.N.fields.N.text|decided.N.id|decided.N.group|decided.N.text|decided.N.day|usage.weekStart|usage.allowance.at|usage.byModel.N.label|usage.byPlace.N.label|usage.outputByDay.N.day|plan.now.id|plan.now.title|plan.next.N.id|plan.next.N.title|plan.later.N) REPLY=string ;;
+    project|built|usage|usage.allowance|groups.N|groups.N.track|groups.N.news.N|items.N|items.N.fields.N|decided.N|usage.byModel.N|usage.byPlace.N|usage.outputByDay.N|plan|plan.now|plan.next.N|plan.now.pieces.N|plan.past.N) REPLY=dictionary ;;
+    groups|items|decided|groups.N.news|groups.N.track.stages|items.N.fields|usage.byModel|usage.byPlace|usage.outputByDay|plan.next|plan.later|plan.now.pieces|plan.now.pieces.N.waits|plan.past|plan.asks) REPLY=array ;;
+    project.id|project.name|built.commit|built.at|groups.N.id|groups.N.name|groups.N.working|groups.N.waitsOn|groups.N.track.stages.N|groups.N.news.N.day|groups.N.news.N.text|items.N.id|items.N.group|items.N.answerAt|items.N.fields.N.name|items.N.fields.N.text|decided.N.id|decided.N.group|decided.N.text|decided.N.day|usage.weekStart|usage.allowance.at|usage.byModel.N.label|usage.byPlace.N.label|usage.outputByDay.N.day|plan.now.id|plan.now.title|plan.next.N.id|plan.next.N.title|plan.later.N|decided.N.by|decided.N.question|decided.N.why|plan.now.short|plan.now.pieces.N.id|plan.now.pieces.N.title|plan.now.pieces.N.group|plan.now.pieces.N.state|plan.now.pieces.N.day|plan.now.pieces.N.waits.N|plan.past.N.id|plan.past.N.title|plan.past.N.day|plan.asks.N) REPLY=string ;;
   esac
   return 0
 }
@@ -432,10 +432,10 @@ screen_text() {
 # place_of <kp>: REPLY is ident, commit, time or day for a place held by shape, or empty.
 place_of() {
   case $1 in
-    project.id|groups.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).group|decided.(0|[1-9][0-9](#c0,3)).id|decided.(0|[1-9][0-9](#c0,3)).group|plan.now.id|plan.next.(0|[1-9][0-9](#c0,3)).id) REPLY=ident ;;
+    project.id|groups.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).group|decided.(0|[1-9][0-9](#c0,3)).id|decided.(0|[1-9][0-9](#c0,3)).group|plan.now.id|plan.next.(0|[1-9][0-9](#c0,3)).id|plan.now.pieces.(0|[1-9][0-9](#c0,3)).id|plan.now.pieces.(0|[1-9][0-9](#c0,3)).group|plan.now.pieces.(0|[1-9][0-9](#c0,3)).waits.(0|[1-9][0-9](#c0,3))|plan.past.(0|[1-9][0-9](#c0,3)).id|plan.asks.(0|[1-9][0-9](#c0,3))) REPLY=ident ;;
     built.commit) REPLY=commit ;;
     built.at|usage.allowance.at) REPLY=time ;;
-    groups.(0|[1-9][0-9](#c0,3)).news.(0|[1-9][0-9](#c0,3)).day|decided.(0|[1-9][0-9](#c0,3)).day|usage.weekStart|usage.outputByDay.(0|[1-9][0-9](#c0,3)).day) REPLY=day ;;
+    groups.(0|[1-9][0-9](#c0,3)).news.(0|[1-9][0-9](#c0,3)).day|decided.(0|[1-9][0-9](#c0,3)).day|usage.weekStart|usage.outputByDay.(0|[1-9][0-9](#c0,3)).day|plan.past.(0|[1-9][0-9](#c0,3)).day) REPLY=day ;;
     *) REPLY= ;;
   esac
 }

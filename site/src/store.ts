@@ -36,6 +36,7 @@ export interface Store {
 // The author label of the owner's messages, and of the lead's replies.
 export const OWNER_AUTHOR = 'owner';
 export const LEAD_AUTHOR = 'lead';
+export const STAND_IN_AUTHOR = 'stand-in';
 
 interface MessageRow { id: string; item: string; author: string; text: string; at: string; picked_up_at: string | null }
 

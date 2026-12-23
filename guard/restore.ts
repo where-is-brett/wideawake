@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readChain } from './ledger.ts';
+import { commitOfMain, NotMain } from './main-commit.ts';
 import { readMain } from './main-reader.ts';
 import type { Pins } from './pins.ts';
 import { walkDir } from './safe-path.ts';
@@ -25,7 +26,8 @@ const USER_KEY = /^(name|email)\s*=\s*([^\\"#;]*?)\s*$/i;
 
 export type RestoreResult = { ok: true; stray?: string } | { ok: false; why: string };
 
-function runGit(repo: string, args: string[], input?: string): string {
+/** One git command; its output as git gave it. */
+function rawGit(repo: string, args: string[], input?: string): string {
   const env: Record<string, string> = {
     PATH: '/usr/bin:/bin',
     GIT_CONFIG_NOSYSTEM: '1',
@@ -53,8 +55,16 @@ function runGit(repo: string, args: string[], input?: string): string {
       ...args,
     ],
     { cwd: repo, env, encoding: 'utf8', input, timeout: 120_000, maxBuffer: 16 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], shell: false },
-  ).trim();
+  );
 }
+
+const runGit = (repo: string, args: string[], input?: string): string => rawGit(repo, args, input).trim();
+
+/** Output that is one line over and over, as that line once; any other output as it is. */
+const onceIfSame = (out: string): string => {
+  const [first, ...rest] = out.match(/[^\n]*\n/g) ?? [];
+  return first !== undefined && rest.every((l) => l === first) && out.endsWith('\n') ? first : out;
+};
 
 const exists = (path: string): boolean => {
   try {
@@ -256,6 +266,16 @@ export function restore(p: Pins, opts: { now?: () => number } = {}): RestoreResu
       if ((e as { status?: number }).status !== 1) throw e;
     }
     if (runGit(repoPath, ['symbolic-ref', '-q', 'HEAD']) !== MAIN) return fail('the checkout is not on main');
+    // Before anything compares with main: a tag or another branch must not answer for it. A main packed twice at one
+    // commit leaves no doubt which commit it is, so main still moves; the reader names the duplicate at the end.
+    let current: string;
+    try {
+      current = commitOfMain((args) => onceIfSame(rawGit(repoPath, args)));
+    } catch (e) {
+      const second = e instanceof NotMain ? [...e.listed.matchAll(/^\S+ \S+ (refs\/heads\/main) /gim)].map((m) => m[1]!).filter((n) => n !== MAIN) : [];
+      if (second.length > 0) return fail(`a branch has the name main in other letters: ${second.join(', ')}`);
+      throw e;
+    }
     // Assume-unchanged and skip-worktree bits could hide a changed file from the dirty check: clear them first.
     const flagged = runGit(repoPath, ['ls-files', '-v', '-z'])
       .split('\0')
@@ -263,7 +283,6 @@ export function restore(p: Pins, opts: { now?: () => number } = {}): RestoreResu
       .map((e) => e.slice(2));
     if (flagged.length > 0) runGit(repoPath, ['update-index', '--no-assume-unchanged', '--no-skip-worktree', '-z', '--stdin'], flagged.join('\0') + '\0');
     if (runGit(repoPath, ['status', '--porcelain', '--untracked-files=no']) !== '') return fail('the checkout is dirty');
-    const current = runGit(repoPath, ['rev-parse', '--verify', MAIN]);
     const known = chain.lines.some((l) => l.new === current);
     let stray: string | undefined;
     if (!known) {

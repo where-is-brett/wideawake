@@ -1,8 +1,11 @@
 import { lstatSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ACTION_ID_RE, MAX_LIFETIME_MS } from '../format/display.ts';
 import type { Display, HeavyEntry, Usage } from '../format/display.ts';
+import type { CertificateRecords } from './certificates.ts';
+import { Refused, shownError, visibleLine } from './shown.ts';
 
 export interface NewsFile { snapshot: unknown; lines: { group: string; day: string; text: string }[] }
 export interface HeavyAction {
@@ -14,20 +17,41 @@ export interface HeavyAction {
   runner: string | null;
   target: string | null;
 }
-export interface AdapterModule {
-  SPOOL: string;
-  defaultRepo: string;
-  MARKER_FOLDERS: string[];
-  build: (input: { repo: string; now: Date; news: never; allowance: Usage['allowance']; projectsDir: string; leftOut?: Set<string> }) => { display: Display; news: unknown };
-  HEAVY_ACTIONS: HeavyAction[];
-  heavy: (input: { repo: string; now: Date }) => Promise<{ entries: HeavyEntry[]; leaveOut: Set<string> }>;
-  heavyOn: () => boolean;
-  heavyGroup: (action: string, params: Record<string, string>) => string | null;
-  heavyText: (action: string, params: Record<string, string>, repo: string) => Promise<string[] | null>;
-  heavyPins: (repo: string, from: string) => Promise<{ hostname: string; spki: string; project: string } | null>;
+export interface BuildInput { repo: string; now: Date; news: NewsFile; allowance: Usage['allowance']; projectsDir: string; leftOut?: Set<string> }
+export interface BuildOutput { display: Display; news?: NewsFile }
+// What a project's adapter exports: only the time zone and the build must be there.
+export interface Adapter {
   timeZone: string;
+  // A method on purpose: the snapshot in the news is a project's own shape, so its build may name a narrower type than
+  // unknown. The heavy functions are properties, whose parameters are checked strictly.
+  build(input: BuildInput): BuildOutput;
+  SPOOL?: string;
+  defaultRepo?: string;
+  MARKER_FOLDERS?: string[];
+  // No program reads this when an adapter loads. A project holds it with
+  // checkHeavyActions(HEAVY_ACTIONS, BARRED_TARGETS) in a test of its own.
   BARRED_TARGETS?: string[];
+  // heavyOn, HEAVY_ACTIONS, heavyGroup, heavyText and heavyPins go together with heavy: without one of those five
+  // nothing is approved.
+  HEAVY_ACTIONS?: HeavyAction[];
+  heavyOn?: () => boolean;
+  heavy?: (input: { repo: string; now: Date }) => Promise<{ entries: HeavyEntry[]; leaveOut: Set<string> }>;
+  heavyGroup?: (action: string, params: Record<string, string>) => string | null;
+  heavyText?: (action: string, params: Record<string, string>, repo: string) => Promise<string[] | null>;
+  heavyPins?: (repo: string, from: string, host?: string, project?: string) => Promise<{ hostname: string; spki: string; project: string } | null>; // an error named ShallowRepository says the repository is a shallow clone
+  certificates?: (input: { repo: string; hostname: string; project: string }) => CertificateRecords | null; // as `main` stands now; throws when `main` cannot be read
 }
+export interface AnswersIO { spool: string; project?: { id: string; repo: string; host: string | null }; out: (s: string) => void; err: (s: string) => void }
+export type AnswersCommand = (args: string[], io: AnswersIO) => Promise<number>;
+
+// The parts the loader fills in when an adapter leaves them out.
+type Filled = 'SPOOL' | 'MARKER_FOLDERS' | 'HEAVY_ACTIONS' | 'heavyOn' | 'heavy' | 'heavyGroup' | 'heavyText' | 'heavyPins';
+// The adapter as loaded: those parts are there; the others, defaultRepo among them, are only what the adapter has.
+export type AdapterModule = Omit<Adapter, 'build'> &
+  Required<Pick<Adapter, Filled>> & {
+    // Looser than Adapter's: an adapter may give news whose type is not known.
+    build: (input: { repo: string; now: Date; news: never; allowance: Usage['allowance']; projectsDir: string; leftOut?: Set<string> }) => { display: Display; news: unknown };
+  };
 
 const NEVER_TARGETS = ['access', 'dns', 'zone', 'dashboard', 'wideawake', 'courier', 'wake', 'launchd', 'keychain'];
 
@@ -54,10 +78,20 @@ export function checkHeavyActions(actions: HeavyAction[], extra: string[] = []):
 
 const NAME_RE = /^[a-z0-9-]+$/;
 
-// The folder the adapters live in, read on every call: WIDEAWAKE_ADAPTERS when set (absolute), else this repository's adapters folder.
+// The project's folder: this repository until the installed command names the folder it is run in.
+let named: string | undefined;
+export const projectFolder = (): string => named ?? join(import.meta.dirname, '..');
+// True only for the installed command, so that what this repository prints stays as it was.
+export const folderWasNamed = (): boolean => named !== undefined;
+export function useProjectFolder(dir: string): void {
+  if (!isAbsolute(dir)) throw new Error('the project folder must be an absolute folder');
+  named = dir;
+}
+
+// The folder the adapters live in, read on every call: WIDEAWAKE_ADAPTERS when set (absolute), else the project's adapters folder.
 export function adaptersRoot(): string {
   const set = process.env['WIDEAWAKE_ADAPTERS'];
-  if (set === undefined) return join(import.meta.dirname, '..', 'adapters');
+  if (set === undefined) return join(projectFolder(), 'adapters');
   if (set === '' || !isAbsolute(set)) throw new Error('WIDEAWAKE_ADAPTERS must be an absolute folder');
   return set;
 }
@@ -86,11 +120,36 @@ export function projects(): string[] {
 // A file inside one adapter's folder, for a project the registry lists.
 export const adapterFile = (project: string, rel: string): string => join(adaptersRoot(), project, rel);
 
+// Only a part that is undefined counts as left out; any other value is passed on as it is.
+const or = <T>(part: T | undefined, fallback: T): T => (part === undefined ? fallback : part);
+
 async function importAdapter(project: string): Promise<AdapterModule> {
   const mod = (await import(/* @vite-ignore */ pathToFileURL(adapterFile(project, 'index.ts')).href)) as Partial<AdapterModule>;
   if (typeof mod.build !== 'function') throw new Error(`adapter ${project} has no build`);
   if (typeof mod.timeZone !== 'string') throw new Error(`adapter ${project} has no time zone`);
-  return mod as AdapterModule;
+  // Every other export is kept. No default approves anything.
+  return {
+    ...(mod as AdapterModule),
+    SPOOL: or(mod.SPOOL, join(homedir(), 'wideawake', project, 'spool')),
+    MARKER_FOLDERS: or(mod.MARKER_FOLDERS, []),
+    HEAVY_ACTIONS: or(mod.HEAVY_ACTIONS, []),
+    heavyOn: or(mod.heavyOn, () => false),
+    heavy: or(mod.heavy, async () => ({ entries: [], leaveOut: new Set<string>() })),
+    heavyGroup: or(mod.heavyGroup, () => null),
+    heavyText: or(mod.heavyText, async () => null),
+    heavyPins: or(mod.heavyPins, async () => null),
+  };
 }
 
-export const loadAdapter = (project: string): Promise<AdapterModule> | undefined => (projects().includes(project) ? importAdapter(project) : undefined);
+// The installed command says in one line that an adapter cannot be loaded; this repository's own lets the error through.
+async function loaded(project: string): Promise<AdapterModule> {
+  try {
+    return await importAdapter(project);
+  } catch (e) {
+    if (!folderWasNamed()) throw e;
+    const { kind, says } = shownError(e);
+    throw new Refused(`wideawake: cannot load ${visibleLine(adapterFile(project, 'index.ts'))}: ${kind}`, says);
+  }
+}
+
+export const loadAdapter = (project: string): Promise<AdapterModule> | undefined => (projects().includes(project) ? loaded(project) : undefined);

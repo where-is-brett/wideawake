@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exampleDisplay } from '../format/example-display.ts';
@@ -9,11 +9,12 @@ import type { Finding } from '../format/screen.ts';
 import { prepareDisplayWrite } from '../format/store-sql.ts';
 import type { PreparedWrite } from '../format/store-sql.ts';
 import { buildDisplay } from './build.ts';
-import { loadAdapter } from './registry.ts';
+import { folderWasNamed, loadAdapter, projectFolder } from './registry.ts';
 
 export type Source =
   | { kind: 'build'; project: string; now: Date; repo?: string; projectsDir?: string }
-  | { kind: 'file'; path: string; sha256: string; now?: Date }
+  // project: the one named on the command, when one is.
+  | { kind: 'file'; path: string; sha256: string; now?: Date; project?: string }
   | { kind: 'example'; now: Date };
 
 export interface Runner {
@@ -22,7 +23,7 @@ export interface Runner {
 
 export type Plan = { statements: string[]; sha256: string; items: number };
 // exit 1: refused or differs; exit 2: a bad argument or a source that cannot be read.
-export type PlanError = { error: string; exit: 1 | 2; status?: number; findings?: Finding[] };
+export type PlanError = { error: string; exit: 1 | 2; status?: number; findings?: Finding[]; reason?: string; shown?: string };
 
 export interface PushIO {
   out?: (text: string) => void;
@@ -30,11 +31,16 @@ export interface PushIO {
 }
 
 const SHA_RE = /^[0-9a-f]{64}$/;
-const WRANGLER = join(import.meta.dirname, '..', 'node_modules', '.bin', 'wrangler');
+// The project's own copy of the deploy tool, never a global one.
+export const deployTool = (): string => join(projectFolder(), 'node_modules', '.bin', 'wrangler');
+
+// Why the site's own check refuses a list: a place in the list and fixed words. The one word of the list's own, the name
+// of an unexpected key, is left out; the place it is in stays.
+export const fixedReason = (reason: string): string => reason.replace(/^(?:(.+)\.)?[A-Za-z]{1,40}: unexpected key$/, (_all, place?: string) => `${place ?? 'display'}: unexpected key`);
 
 function planned(prepared: PreparedWrite): Plan | PlanError {
   if (!prepared.ok) {
-    return { error: `refused: ${prepared.error}`, exit: 1, status: prepared.status, ...(prepared.findings === undefined ? {} : { findings: prepared.findings }) };
+    return { error: `refused: ${prepared.error}`, exit: 1, status: prepared.status, ...(prepared.findings === undefined ? { reason: prepared.error } : { findings: prepared.findings }) };
   }
   return { statements: prepared.statements, sha256: prepared.sha256, items: prepared.display.items.length };
 }
@@ -56,27 +62,35 @@ export async function planPush(src: Source): Promise<Plan | PlanError> {
     }
     const actual = await sha256Hex(bytes);
     if (actual !== wanted) return { error: `the file's sha256 differs from --sha256 (file is ${actual}); nothing was pushed`, exit: 1 };
-    return planned(await prepareDisplayWrite(bytes.toString('utf8'), (src.now ?? new Date()).toISOString()));
+    const prepared = await prepareDisplayWrite(bytes.toString('utf8'), (src.now ?? new Date()).toISOString());
+    if (folderWasNamed() && src.project !== undefined && prepared.ok && prepared.display.project.id !== src.project) {
+      return { error: `wideawake: the file's project id is "${prepared.display.project.id}" and the project named is "${src.project}"; nothing was pushed`, exit: 1 };
+    }
+    return planned(prepared);
   }
   const loading = loadAdapter(src.project);
   if (loading === undefined) return { error: `unknown project: ${src.project}`, exit: 2 };
   const adapter = await loading;
+  const repo = src.repo ?? adapter.defaultRepo;
+  if (repo === undefined) return { error: 'wideawake: which repository? Set defaultRepo in the adapter', exit: 2 };
   const built = await buildDisplay({
     project: src.project,
-    repo: src.repo ?? adapter.defaultRepo,
+    repo,
     now: src.now,
     projectsDir: src.projectsDir ?? join(homedir(), '.claude', 'projects'),
   });
   if ('findings' in built) return { error: 'refused: display holds an email address or phone number', exit: 1, status: built.status, findings: built.findings };
-  if ('error' in built) return { error: built.error, exit: 1, ...(built.status === undefined ? {} : { status: built.status }) };
+  if ('error' in built) return { ...built, exit: 1 };
   return { statements: built.prepared.statements, sha256: built.prepared.sha256, items: built.prepared.display.items.length };
 }
 
 const lastLine = (text: string): string => text.split('\n').map((l) => l.trim()).filter((l) => l !== '').pop() ?? '';
 
-// The real deploy tool: the repo's own copy, never a global one, never asked a question.
+// The real deploy tool, never asked a question.
 export const wranglerRunner: Runner = (args, env) => {
-  const r = spawnSync(WRANGLER, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10 * 60 * 1000 });
+  const tool = deployTool();
+  if (folderWasNamed() && !existsSync(tool)) return { status: 1, stdout: '', stderr: 'the deploy tool is not installed in this project: npm install --save-dev wrangler' };
+  const r = spawnSync(tool, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10 * 60 * 1000 });
   if (r.error !== undefined) return { status: 1, stdout: '', stderr: (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? 'the deploy tool timed out after 10 minutes' : r.error.message };
   return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 };
@@ -91,8 +105,9 @@ export async function runPush(src: Source, opts: { database: string; config: str
     if (plan.status !== undefined) {
       out(`refused: status ${plan.status}\n`);
       for (const f of plan.findings ?? []) out(`refused: ${f.path} ${f.rule}\n`);
+      if (folderWasNamed() && plan.reason !== undefined) out(`refused: ${fixedReason(plan.reason)}\n`);
     } else {
-      err(`${plan.error}\n`);
+      err(`${plan.error}\n${plan.shown ?? ''}`);
     }
     return plan.exit;
   }

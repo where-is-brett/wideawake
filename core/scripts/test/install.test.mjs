@@ -12,127 +12,17 @@ import { placeRuleBlock, BLOCK_BEGIN } from '../lib/pages.mjs';
 import { dirHash } from '../lib/version.mjs';
 import { mkTmp, write } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
-
-const BRANCH = 'piece/wideawake-install';
+import {
+  BRANCH, BASE, STATUS_FILES, tipOf, show, porcelain, scenario, commitOn, editYaml, messageFor, install, assertRefused,
+} from './install-land-kit.mjs';
 const INSTALL_NOTE = "land install ran no project check: it lands only the method's own files.";
 const OTHER = `sha256:${'b'.repeat(64)}`;
-const BASE = { 'src/a.txt': 'a\n' };
-const WORDS = 'Principal-words: "install it" (2026-12-01)';
-const STATUS_FILES = ['docs/product/status.json', 'docs/product/status.md'];
 const CHECK_FILE = { 'tools/check': '#!/bin/sh\necho ran > ran.marker\n' };
 
 const wordsOf = (key) => `${key}: "install it" (2026-12-01)`;
-function maybe(fn) {
-  try {
-    return fn();
-  } catch {
-    return null;
-  }
-}
-const tipOf = (repo, ref) => maybe(() => kitGit(repo, 'rev-parse', '--verify', '-q', ref).trim());
-const show = (repo, ref, p) => kitGit(repo, 'show', `${ref}:${p}`);
 const listTree = (repo, ref) => kitGit(repo, 'ls-tree', '-r', ref).split('\n').filter(Boolean);
-const porcelain = (repo) => kitGit(repo, 'status', '--porcelain', '-uall');
-
-// A project with init run in it, a wideawake repository with the change log, the version copy.
-// `files`, `claude`, `settings`: what main holds before init (none given: an empty repository,
-// no main). `check`: the project file's check path. `changelog(hash)`: { entries } or { raw }.
-// `exec`: a path of `files` made executable on main.
-function scenario({ files, claude, settings, check, changelog, exec } = {}) {
-  const home = tmpHome();
-  const tmp = mkTmp('tmp-');
-  const copy = versionCopy(home, '0.1.0');
-  const log = changelog ? changelog(copy.hash) : { entries: [{ version: '0.1.0', hash: copy.hash }] };
-  const upstream = wideawakeRepo(log.entries ?? [], { raw: log.raw });
-  const given = files !== undefined || claude !== undefined || settings !== undefined;
-  const repo = exec ? execOnMain(files, exec) : projectRepo(given ? { files, claude, settings } : {});
-  const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: tmp };
-  const init = spawnSync(process.execPath, [path.join(copy.dir, 'core', 'scripts', 'init.mjs'), ...initAnswers(check ? { check } : {})], {
-    cwd: repo, env, encoding: 'utf8', timeout: 120_000,
-  });
-  assert.equal(init.status, 0, `init: exit ${init.status}, stderr ${init.stderr}`);
-  return { home, tmp, copy, upstream, repo, env, hasMain: given };
-}
-
-// The file that makes a path in the project executable on main, then the branch cut again from it.
-function execOnMain(files, p) {
-  const repo = projectRepo({ files });
-  fs.chmodSync(path.join(repo, p), 0o755);
-  kitGit(repo, 'checkout', '-q', 'main');
-  kitGit(repo, 'add', '--', p);
-  kitGit(repo, 'commit', '-q', '--amend', '--no-edit');
-  kitGit(repo, 'branch', '-f', BRANCH, 'main');
-  kitGit(repo, 'checkout', '-q', BRANCH);
-  return repo;
-}
 
 const withCheck = () => scenario({ files: { ...BASE, ...CHECK_FILE }, check: 'tools/check', exec: 'tools/check' });
-
-// Folds these files (null removes one) into init's one commit on the install branch, so the branch
-// stays one commit as init makes it.
-function commitOn(s, files, { chmod } = {}) {
-  write(s.repo, files);
-  kitGit(s.repo, 'add', '-A', '--', ...Object.keys(files));
-  if (chmod) {
-    for (const p of Object.keys(files)) fs.chmodSync(path.join(s.repo, p), chmod === '--chmod=+x' ? 0o755 : 0o644);
-    kitGit(s.repo, 'update-index', chmod, '--', ...Object.keys(files));
-  }
-  kitGit(s.repo, 'commit', '-q', '--amend', '--no-edit');
-}
-
-// Rewrites the branch's wideawake.yaml and re-places the rule page's block for it; `extra` files
-// go into the same commit.
-function editYaml(s, fn, extra = {}) {
-  const yaml = fn(fs.readFileSync(path.join(s.repo, 'wideawake.yaml'), 'utf8'));
-  const project = readProject(yaml, 'wideawake.yaml').value;
-  const files = { ...extra, 'wideawake.yaml': yaml };
-  if (project !== null && project.core_from !== 'system') {
-    files['CLAUDE.md'] = placeRuleBlock(fs.readFileSync(path.join(s.repo, 'CLAUDE.md'), 'utf8'), project).value;
-  }
-  commitOn(s, files);
-}
-
-// The message the principal's words make: the file as it was read to them, then the dated trailer.
-function messageFor(s, { trailer = WORDS, file = true, edit } = {}) {
-  let yaml = show(s.repo, BRANCH, 'wideawake.yaml');
-  if (edit) yaml = edit(yaml);
-  return `Install Wideawake 0.1.0\n\n${file ? `${yaml}\n` : ''}${trailer === null ? '' : `${trailer}\n`}`;
-}
-
-// Runs `land install` from the copy; on main when it exists, as a project is when it is installed.
-function install(s, { msg = messageFor(s), from = s.upstream, copyDir = s.copy.dir, args, stayOn } = {}) {
-  if (s.hasMain && stayOn === undefined) kitGit(s.repo, 'checkout', '-q', 'main');
-  s.before = stateOf(s);
-  s.mainBefore = tipOf(s.repo, 'refs/heads/main');
-  s.tip = tipOf(s.repo, `refs/heads/${BRANCH}`);
-  const file = path.join(s.tmp, 'message.txt');
-  fs.writeFileSync(file, msg);
-  const argv = args ?? ['install', ...(from === null ? [] : ['--from', from]), '-F', file];
-  return spawnSync(process.execPath, [path.join(copyDir, 'core', 'scripts', 'test', 'land-at.mjs'), '2026-12-01', ...argv], {
-    cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 120_000,
-  });
-}
-
-const stateOf = (s) => ({
-  main: tipOf(s.repo, 'refs/heads/main'),
-  branch: tipOf(s.repo, `refs/heads/${BRANCH}`),
-  head: maybe(() => kitGit(s.repo, 'symbolic-ref', '--short', 'HEAD').trim()),
-  porcelain: porcelain(s.repo),
-});
-
-// One `land: refused:` line matching the pattern, and the repository as it was.
-function assertRefused(s, run, pattern) {
-  const r = run();
-  const before = s.before; // taken by install(), once the checkout is where the landing runs from
-  assert.equal(r.status, 1, `exit ${r.status}, stdout ${r.stdout}, stderr ${r.stderr}`);
-  assert.equal(r.stdout, '');
-  const lines = r.stderr.trim().split('\n');
-  assert.equal(lines.length, 1, r.stderr);
-  assert.match(lines[0], /^land: refused: /);
-  assert.match(lines[0], pattern);
-  assert.deepEqual(stateOf(s), before, 'main, the branch, HEAD and the checkout are as they were');
-  return lines[0];
-}
 
 function assertLanded(s, r) {
   assert.equal(r.status, 0, `exit ${r.status}, stderr ${r.stderr}`);
@@ -212,6 +102,7 @@ test('an untracked rule page is refused at init, so install never meets it', () 
 // A rule page that is not UTF-8 is refused by init, and by land install.
 const LATIN1_PAGE = Buffer.from('# Caf\xe9 rules\n', 'latin1');
 const NOT_UTF8 = 'CLAUDE.md is not UTF-8; Wideawake places its block only in a UTF-8 page';
+
 test('a rule page that is not UTF-8 is refused by init, and by land install on a branch built by hand', () => {
   const home = tmpHome();
   const tmp = mkTmp('tmp-');
@@ -404,152 +295,4 @@ test('install refuses a dirty checkout, a branch not from main, and no --from', 
   assert.equal(r.status, 2);
   assert.equal(r.stdout, '');
   assert.ok(r.stderr.includes('land install --from <wideawake repo> (-m <message> | -F <file>)'), r.stderr);
-});
-
-// Moves the records from the default root to `root` on the branch: the project file names it, the
-// pages move (their text following), the rule block is re-placed; core_hash still matches.
-function moveRoot(s, root) {
-  const old = 'docs/product';
-  const moved = {};
-  for (const p of kitGit(s.repo, 'ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', `${old}/`).split('\0').filter(Boolean)) {
-    moved[p] = null;
-    moved[`${root}/${p.slice(old.length + 1)}`] = fs.readFileSync(path.join(s.repo, p), 'utf8').split(`${old}/`).join(`${root}/`);
-  }
-  assert.ok(Object.keys(moved).length > 0, 'the branch holds the records');
-  editYaml(s, (y) => `${y}records:\n  root: ${root}\n`, moved);
-  assert.equal(readProject(show(s.repo, BRANCH, 'wideawake.yaml'), 'wideawake.yaml').value?.records.root, root, 'the project file reads the root back');
-}
-
-test('install never lands under .claude/ or .git/, or .mcp.json, whatever the project file says', async (t) => {
-  for (const root of ['.claude/commands', '.CLAUDE/commands', '．ｃｌａｕｄｅ/commands']) {
-    await t.test(`records.root: ${root}`, () => {
-      const s = scenario({ files: BASE });
-      moveRoot(s, root);
-      const line = assertRefused(s, () => install(s), /refused/);
-      assert.ok(line.includes(`${root}/`), line);
-    });
-  }
-});
-
-test('install lists every path with no main, gitlinks included', () => {
-  const s = scenario();
-  const sha = tipOf(s.repo, 'HEAD');
-  kitGit(s.repo, 'update-index', '--add', '--cacheinfo', `160000,${sha},vendor/lib`);
-  kitGit(s.repo, 'commit', '-q', '--amend', '--no-edit');
-  fs.mkdirSync(path.join(s.repo, 'vendor', 'lib'), { recursive: true });
-  assert.equal(porcelain(s.repo), '', 'the checkout is clean with the gitlink');
-  assertRefused(s, () => install(s), /vendor\/lib/);
-});
-
-test('install lands only init\'s one commit', async (t) => {
-  for (const [label, given] of [['with main', { files: BASE }], ['with no main', {}]]) {
-    await t.test(label, () => {
-      const s = scenario(given);
-      kitGit(s.repo, 'commit', '-q', '--allow-empty', '-m', 'more');
-      assertRefused(s, () => install(s), /one commit/);
-    });
-  }
-});
-
-test("install refuses a main whose CLAUDE.md is a link", () => {
-  const s = scenario({ files: BASE, claude: '# Tea\nOur rules.\n' });
-  // main's CLAUDE.md made a link, and init's commit put on top of that main again
-  const tree = kitGit(s.repo, 'rev-parse', `${BRANCH}^{tree}`).trim();
-  kitGit(s.repo, 'checkout', '-q', 'main');
-  const target = path.join(s.tmp, 'target');
-  fs.writeFileSync(target, 'README.md');
-  const blob = kitGit(s.repo, 'hash-object', '-w', target).trim();
-  kitGit(s.repo, 'update-index', '--cacheinfo', `120000,${blob},CLAUDE.md`);
-  kitGit(s.repo, 'commit', '-q', '--amend', '--no-edit');
-  kitGit(s.repo, 'reset', '-q', '--hard');
-  assert.ok(fs.lstatSync(path.join(s.repo, 'CLAUDE.md')).isSymbolicLink());
-  const tip = kitGit(s.repo, 'commit-tree', tree, '-p', 'main', '-m', 'Install Wideawake 0.1.0').trim();
-  kitGit(s.repo, 'update-ref', `refs/heads/${BRANCH}`, tip);
-  assertRefused(s, () => install(s), /CLAUDE\.md is not a regular file on main/);
-});
-
-test('install finds the file he was read only on whole lines', () => {
-  const s = scenario({ files: BASE });
-  editYaml(s, (y) => y.replace(/\n$/, ''));
-  const yaml = show(s.repo, BRANCH, 'wideawake.yaml');
-  assert.ok(!yaml.endsWith('\n'));
-  assertRefused(s, () => install(s, { msg: `Install Wideawake 0.1.0\n\n${yaml}e\n\n${WORDS}\n` }), /wideawake\.yaml/);
-});
-
-test('install refuses when the running version has no VERSION', () => {
-  const s = scenario({ files: BASE });
-  fs.rmSync(path.join(s.copy.dir, 'VERSION'));
-  assertRefused(s, () => install(s), /VERSION/);
-});
-
-test('install writes nothing over an ignored file or through a link in the checkout', () => {
-  // an ignored file where a status file would go
-  let s = scenario({ files: BASE });
-  kitGit(s.repo, 'checkout', '-q', 'main');
-  fs.mkdirSync(path.join(s.repo, '.git', 'info'), { recursive: true });
-  fs.appendFileSync(path.join(s.repo, '.git', 'info', 'exclude'), 'docs/product/status.json\n');
-  write(s.repo, { 'docs/product/status.json': 'mine\n' });
-  assertRefused(s, () => install(s, { stayOn: true }), /docs\/product\/status\.json exists in the checkout and is not tracked/);
-  assert.equal(fs.readFileSync(path.join(s.repo, 'docs', 'product', 'status.json'), 'utf8'), 'mine\n');
-  // an ignored link on the way to the records
-  s = scenario({ files: BASE });
-  kitGit(s.repo, 'checkout', '-q', 'main');
-  fs.mkdirSync(path.join(s.repo, '.git', 'info'), { recursive: true });
-  fs.appendFileSync(path.join(s.repo, '.git', 'info', 'exclude'), '/docs\n');
-  const away = mkTmp('away-');
-  fs.symlinkSync(away, path.join(s.repo, 'docs'));
-  assertRefused(s, () => install(s, { stayOn: true }), /docs is a link in the checkout/);
-  assert.deepEqual(fs.readdirSync(away), []);
-  assert.ok(fs.lstatSync(path.join(s.repo, 'docs')).isSymbolicLink());
-});
-
-const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-// The landed records are the skeleton init writes, with no principal value.
-test('install lands the records only as init writes them', async (t) => {
-  const STREAM = 'docs/product/streams/tea-stand.md';
-  const TOP = 'docs/product/product.md';
-  const BULLET = '- Every cup is paid for at the gate. (Marlo, "pay first", 2026-12-01)';
-  const cases = [
-    ['state: agreed', STREAM, 'state: proposed\n', 'state: agreed\n'],
-    ['state: active', STREAM, 'state: proposed\n', 'state: active\n'],
-    ['a filled scope_agreed', STREAM, 'scope_agreed:\n', 'scope_agreed: Marlo, "go", 2026-12-01\n'],
-    ['a Holds bullet', TOP, '## Holds for every stream\n', `## Holds for every stream\n${BULLET}\n`],
-    ['an In force bullet', STREAM, '## In force\n', `## In force\n${BULLET}\n`],
-  ];
-  for (const [label, page, from, to] of cases) {
-    await t.test(label, () => {
-      const s = scenario({ files: BASE });
-      const text = fs.readFileSync(path.join(s.repo, page), 'utf8');
-      assert.ok(text.includes(from), `${page} holds ${JSON.stringify(from)}`);
-      commitOn(s, { [page]: text.replace(from, to) });
-      assertRefused(s, () => install(s), new RegExp(`${literal(page)} is not the page init writes`));
-    });
-  }
-});
-
-// Puts `files` on a new main commit and init's one commit back on top of it, with the files in its
-// tree, so the branch is still one commit on main's head and changes only init's files.
-function onMainFirst(s, files) {
-  kitGit(s.repo, 'checkout', '-q', 'main');
-  write(s.repo, files);
-  kitGit(s.repo, 'add', '--', ...Object.keys(files));
-  kitGit(s.repo, 'commit', '-q', '-m', 'status');
-  kitGit(s.repo, 'checkout', '-q', BRANCH);
-  kitGit(s.repo, 'checkout', 'main', '--', ...Object.keys(files));
-  kitGit(s.repo, 'reset', '-q', '--soft', 'main');
-  kitGit(s.repo, 'commit', '-q', '-m', 'Install Wideawake 0.1.0');
-  assert.equal(porcelain(s.repo), '');
-}
-
-// The status files are land install's to write.
-test('install refuses a main that holds a status file', async (t) => {
-  for (const p of STATUS_FILES) {
-    await t.test(p, () => {
-      const s = scenario({ files: BASE });
-      onMainFirst(s, { [p]: 'mine\n' });
-      assertRefused(s, () => install(s), new RegExp(`^${literal(`land: refused: ${p} is on main already; land install writes the status files`)}$`));
-      assert.equal(show(s.repo, 'main', p), 'mine\n');
-    });
-  }
 });

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exampleDisplay } from '../../format/example-display.ts';
 import { fakeBin, runZsh, testCopy } from './harness.ts';
+import { smallDisplay } from './small-display.ts';
 
 const script = join(import.meta.dirname, 'courier');
 const KEY = 'a'.repeat(64);
@@ -145,7 +146,7 @@ function world(o: Opts = {}) {
       w.dirs();
       writeFileSync(join(w.spool, 'outbox', name), text);
     },
-    display(d: unknown = exampleDisplay) {
+    display(d: unknown = smallDisplay) {
       w.dirs();
       writeFileSync(join(w.spool, 'display.json'), typeof d === 'string' ? d : JSON.stringify(d));
     },
@@ -286,7 +287,7 @@ describe('the run', () => {
 describe('the display', () => {
   it('is sent once, sent again when changed, and a 422 is not retried until the file changes', () => {
     const w = world();
-    w.display();
+    w.display(exampleDisplay);
     w.run();
     expect(w.field('display')).toBe('sent');
     expect(w.calls().filter((c) => c.includes('-X PUT')).length).toBe(1);

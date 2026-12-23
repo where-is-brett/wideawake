@@ -1,16 +1,68 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [ -n "${CHECK_REPORTS:-}" ]; then mkdir -p "$CHECK_REPORTS"; fi
-npm run typecheck
-CPU_TIMING_OFF=1 npm test
-node scripts/no-project-names.ts
-node scripts/installed-files.ts
-if [ -n "${CHECK_REPORTS:-}" ]; then
-  node --import ./core/scripts/test/isolated-home.mjs --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap "--test-reporter-destination=$CHECK_REPORTS/node-test.tap" core/scripts/test/ shadow/
-else
-  node --import ./core/scripts/test/isolated-home.mjs --test core/scripts/test/ shadow/
+# Without an argument: everything. With --part <name>: one of the parts in scripts/check-parts.ts.
+part=all
+if [ $# -gt 0 ]; then
+  if [ $# -ne 2 ] || [ "$1" != "--part" ]; then
+    echo "usage: scripts/check [--part <name>]" >&2
+    exit 2
+  fi
+  case "$2" in
+    courier|rest|guard|core-a|core-b|core-sha256|core-sha256-upgrade) part="$2" ;;
+    *) echo "scripts/check: there is no part of that name" >&2; exit 2 ;;
+  esac
 fi
+# Set below for one part only: one left in the environment must not thin the whole check.
+unset CHECK_VITEST_PART
+if [ -n "${CHECK_REPORTS:-}" ]; then mkdir -p "$CHECK_REPORTS"; fi
+
+node_tests() {
+  if [ -n "${CHECK_REPORTS:-}" ]; then
+    node --import ./core/scripts/test/isolated-home.mjs --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap "--test-reporter-destination=$CHECK_REPORTS/node-test.tap" "$@"
+  else
+    node --import ./core/scripts/test/isolated-home.mjs --test "$@"
+  fi
+}
+
+# A core part is node:test files and nothing else. No file would mean every test, so that is an error.
+case "$part" in
+  core-*)
+    list="$(node scripts/check-parts.ts "$part")"
+    files=()
+    while IFS= read -r line; do
+      if [ -n "$line" ]; then files+=("$line"); fi
+    done <<< "$list"
+    if [ ${#files[@]} -eq 0 ]; then
+      echo "scripts/check: the part $part has no test file" >&2
+      exit 1
+    fi
+    node_tests "${files[@]}"
+    exit 0
+    ;;
+esac
+
+# What is left is courier, guard, rest or everything. The parts courier and guard are their own tests and no more;
+# the part rest is its tests and all that stands around them.
+tests_only=no
+case "$part" in courier|guard) tests_only=yes ;; esac
+if [ "$tests_only" = no ]; then npm run typecheck; fi
+if [ "$part" != all ]; then export CHECK_VITEST_PART="$part"; fi
+CPU_TIMING_OFF=1 npm test
+if [ "$tests_only" = yes ]; then exit 0; fi
+unset CHECK_VITEST_PART
+node scripts/no-project-names.ts
+# An extra check, only where there is one (this repository may have none). A good run shows its last lines only,
+# a failing one all but that list.
+if [ -f scripts/origins.ts ]; then
+  if ! origins="$(node scripts/origins.ts)"; then
+    printf '%s\n' "$origins" | grep -v '^known: ' >&2 || true
+    exit 1
+  fi
+  printf '%s\n' "$origins" | tail -n 2
+fi
+node scripts/installed-files.ts
+if [ "$part" = all ]; then node_tests core/scripts/test/ shadow/; fi
 for cfg in examples/adapters/*/deploy/wrangler.toml; do
   [ -f "$cfg" ] || continue
   WRANGLER_SEND_METRICS=false WRANGLER_LOG_PATH="${TMPDIR:-/tmp}/wrangler-logs" npx --no-install wrangler deploy --dry-run --outdir "${TMPDIR:-/tmp}/wideawake-dry/$(basename "$(dirname "$(dirname "$cfg")")")" --config "$cfg"

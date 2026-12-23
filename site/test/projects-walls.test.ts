@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { rev } from '../../format/contract.js';
 import { exampleDisplayV2 } from '../../format/example-display-v2.ts';
@@ -10,10 +12,13 @@ import { INLINE_ROUTES, slotRoutes } from '../src/routes.ts';
 import type { Deps } from '../src/routes.ts';
 import { d1Store } from '../src/store.ts';
 import { AT, idOf } from './answer-chains.ts';
-import { NOW, projectsWorld } from './projects-world.ts';
+import { makeRoom } from './fake-room.ts';
+import { NOW, ORIGIN, projectsWorld } from './projects-world.ts';
 import type { Who } from './projects-world.ts';
 
 type World = Awaited<ReturnType<typeof projectsWorld>>;
+
+const RELEASE_SQL = readFileSync(join(import.meta.dirname, '..', 'schema-release.sql'), 'utf8');
 
 const CONFIRM = 'v2-confirm';
 const TAP = 'v2-tap';
@@ -23,6 +28,10 @@ const PROFILE = exampleDisplayV2.items.find((i) => i.id === TAP)!.fields;
 // The ids the world seeds for alpha (beta's are one more); the heavy rows below follow the same plan.
 const ALPHA = { message: idOf(10), session: idOf(20), switch: idOf(30), issued: idOf(40), answer: idOf(50), approval: idOf(60), receipt: idOf(80) };
 const HEAVY_KEY = { alpha: 'a'.repeat(64), beta: 'b'.repeat(64) };
+// The live chat's rows that `seedLive` keeps for alpha (beta's are one more).
+const LIVE = { waiting: idOf(90), stopped: idOf(92), answered: idOf(94), reply: idOf(96), card: idOf(98) };
+const LIVE_AT = '2026-12-03T10:05:00.000Z';
+const badlySigned = { session: ALPHA.session, at: LIVE_AT, signature: 'A'.repeat(86) };
 const MADE_UP = (n: number): string => idOf(9000 + n);
 
 interface Case {
@@ -35,6 +44,8 @@ interface Case {
   body?: unknown | ((w: World) => unknown);
   /** A route that is not under a project's prefix. */
   unprefixed?: true;
+  /** It takes its session from the lock header itself, so it is signed where no lock stands in front too. */
+  signed?: true;
 }
 
 const alphaDisplay = JSON.stringify({ ...exampleDisplayV2, project: { id: 'alpha', name: 'alpha display' } });
@@ -80,6 +91,7 @@ const CASES: readonly Case[] = [
   },
   { list: 'reader', method: 'POST', path: '/api/answers/held', body: { ids: [ALPHA.answer] } },
   { list: 'reader', method: 'POST', path: '/api/answers/withdraw', body: { id: ALPHA.issued } },
+  { list: 'reader', method: 'POST', path: '/api/answers/now', body: { id: ALPHA.answer } },
   { list: 'mac', method: 'GET', path: '/mac/answers' },
   { list: 'mac', method: 'POST', path: '/mac/answer-receipts', body: { receipts: [{ id: ALPHA.answer, state: 'picked-up', commit: null, reason: null }] } },
   { list: 'reader', method: 'POST', path: '/api/answering/switch/begin', body: { to: 'on' } },
@@ -96,6 +108,18 @@ const CASES: readonly Case[] = [
   { list: 'reader', method: 'POST', path: '/api/heavy/withdraw', body: { id: ALPHA.approval } },
   { list: 'mac', method: 'GET', path: '/mac/heavy' },
   { list: 'mac', method: 'POST', path: '/mac/heavy-receipts', body: { ids: [ALPHA.receipt] } },
+  { list: 'reader', method: 'POST', path: `/api/live/chats/${TAP}`, body: { id: idOf(111), text: 'a line for the lead', model: null, effort: null, ...badlySigned } },
+  { list: 'reader', method: 'POST', path: `/api/live/chats/${TAP}/again`, body: { id: idOf(112), messages: [LIVE.stopped], ...badlySigned } },
+  { list: 'reader', method: 'GET', path: `/api/live/chats/${TAP}` },
+  { list: 'reader', method: 'POST', path: `/api/live/cards/${LIVE.card}`, body: badlySigned },
+  { list: 'mac', method: 'GET', path: '/mac/live/waiting' },
+  { list: 'mac', method: 'POST', path: '/mac/live/read', body: { messages: [LIVE.waiting] } },
+  { list: 'mac', method: 'POST', path: '/mac/live/replies', body: { id: idOf(110), chat: TAP, text: 'a reply from the lead', answers: [LIVE.waiting], card: null } },
+  { list: 'mac', method: 'POST', path: '/mac/live/stopped', body: { messages: [{ id: LIVE.waiting, again: null }], reason: 'stop' } },
+  { list: 'mac', method: 'POST', path: '/mac/live/cards', body: { card: LIVE.card, state: 'had', item: null, line: null } },
+  { list: 'reader', method: 'POST', path: '/api/live/ticket', body: {}, signed: true },
+  { list: 'reader', method: 'GET', path: '/api/live' },
+  { list: 'mac', method: 'GET', path: '/mac/live' },
   { list: 'mac', method: 'PUT', path: '/mac/display', body: alphaDisplay },
   { list: 'reader', method: 'POST', path: '/api/answering/stop', body: { session: ALPHA.session } },
 ];
@@ -128,6 +152,7 @@ const REACH: Record<string, readonly [number, number]> = {
   'POST /api/answers': [422, 404],
   'POST /api/answers/held': [200, 404],
   'POST /api/answers/withdraw': [200, 404],
+  'POST /api/answers/now': [200, 404],
   'GET /mac/answers': [200, 404],
   'POST /mac/answer-receipts': [200, 404],
   'POST /api/answering/switch/begin': [201, 404],
@@ -140,6 +165,19 @@ const REACH: Record<string, readonly [number, number]> = {
   'GET /mac/heavy': [200, 404],
   'POST /mac/heavy-receipts': [204, 404],
   'POST /api/answering/stop': [204, 404],
+  'POST /api/live/chats/v2-tap': [422, 404],
+  'POST /api/live/chats/v2-tap/again': [422, 404],
+  'GET /api/live/chats/v2-tap': [200, 404],
+  [`POST /api/live/cards/${LIVE.card}`]: [422, 404],
+  'GET /mac/live/waiting': [200, 404],
+  'POST /mac/live/read': [200, 404],
+  'POST /mac/live/replies': [201, 404],
+  'POST /mac/live/stopped': [200, 404],
+  'POST /mac/live/cards': [204, 404],
+  // The cases send no `Upgrade`, so a line's route is reached and opens none.
+  'POST /api/live/ticket': [201, 404],
+  'GET /api/live': [426, 404],
+  'GET /mac/live': [426, 404],
 };
 const reachOf = (c: Case, run: number, unlocked: boolean): number | undefined => {
   // The routes the lock's gate lets through unsigned.
@@ -149,10 +187,22 @@ const reachOf = (c: Case, run: number, unlocked: boolean): number | undefined =>
 };
 const bodyOf = (c: Case, w: World): unknown => (typeof c.body === 'function' ? (c.body as (w: World) => unknown)(w) : c.body);
 
+/** A room for each project, made when it is first asked for. */
+function roomsByProject() {
+  const made = new Map<string, ReturnType<typeof makeRoom>>();
+  return (project: string): ReturnType<typeof makeRoom> => {
+    let room = made.get(project);
+    if (room === undefined) made.set(project, (room = makeRoom(() => Date.parse(NOW))));
+    return room;
+  };
+}
+
 /** A world whose held reads sleep by moving its own clock on, so no run waits in real time. */
 async function liveWorld(opts: Parameters<typeof projectsWorld>[0] = {}): Promise<World> {
   let w!: World;
-  w = await projectsWorld({ ...opts, sleep: async (ms) => w.advance(ms) });
+  const room = roomsByProject();
+  w = await projectsWorld({ live: true, rooms: (project) => room(project).port, ...opts, sleep: async (ms) => w.advance(ms) });
+  w.raw.exec(RELEASE_SQL);
   return w;
 }
 
@@ -177,7 +227,27 @@ function seedHeavy(w: World): void {
   }
 }
 
-const EXTRA = ['heavy_items', 'heavy_approvals', 'heavy_receipts', 'paused', 'pulse'] as const;
+/** The live chat's rows of both projects: a waiting message, a stopped one, an answered one with its reply, a sent card. */
+function seedLive(w: World): void {
+  const message = w.raw.prepare(
+    'INSERT INTO live_message (project, id, chat, kind, author, text, names, at, received_at, session, signature, state, reason, reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  const card = w.raw.prepare(
+    'INSERT INTO live_card (project, id, chat, reply, words, settles, why, state, session, signature, at, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const [i, p] of (['alpha', 'beta'] as const).entries()) {
+    const session = idOf(20 + i);
+    const say = (id: string, text: string, state: string, reason: string | null, reply: string | null) =>
+      message.run(p, id, TAP, 'say', 'owner', text, null, LIVE_AT, LIVE_AT, session, `a signature of ${p}`, state, reason, reply);
+    say(idOf(90 + i), `a waiting message of ${p}`, 'waiting', null, null);
+    say(idOf(92 + i), `a stopped message of ${p}`, 'stopped', 'stop', null);
+    say(idOf(94 + i), `an answered message of ${p}`, 'answered', null, idOf(96 + i));
+    message.run(p, idOf(96 + i), TAP, 'reply', 'stand-in', `an old reply for ${p}`, JSON.stringify([idOf(94 + i)]), LIVE_AT, LIVE_AT, null, null, 'kept', null, null);
+    card.run(p, idOf(98 + i), TAP, idOf(96 + i), `the words for ${p}`, '[]', `a reason for ${p}`, 'sent', session, `a card signature of ${p}`, LIVE_AT, LIVE_AT);
+  }
+}
+
+const EXTRA = ['heavy_items', 'heavy_approvals', 'heavy_receipts', 'paused', 'pulse', 'live_message', 'live_card', 'releases'] as const;
 /** Every row of a project in every table, the world's own and the heavy and counter ones. */
 function snapshot(w: World, project: string, counters = true): Record<string, unknown[]> {
   const tables = EXTRA.filter((t) => counters || t !== 'pulse');
@@ -201,7 +271,7 @@ function betaOnly(w: World): string[] {
   return [...keep, 'beta display'];
 }
 
-const ALL_ON = { ANSWERS: 'on', CHECK_OFF: 'on', HEAVY: 'on', CHAT: 'on', MAC_ROUTES: 'on' };
+const ALL_ON = { ANSWERS: 'on', CHECK_OFF: 'on', HEAVY: 'on', CHAT: 'on', MAC_ROUTES: 'on', LIVE: 'on', SEND_NOW: 'on' };
 const RUNS = [
   { name: 'answering, check-off and heavy on', env: ALL_ON },
   // Registration excludes answering, so it is the other run.
@@ -238,11 +308,12 @@ describe('walls between projects', () => {
       it(`no route under alpha touches beta (${run.name}, ${unlocked ? 'unlocked for tests' : 'gated'})`, async () => {
         const w = await liveWorld({ pulse: true, heavy: true, unlocked, env: run.env });
         seedHeavy(w);
+        seedLive(w);
         const before = snapshot(w, 'beta');
         const leaks = betaOnly(w);
         expect(leaks.length).toBeGreaterThan(10);
         for (const c of prefixed) {
-          const lock = c.list === 'reader' && !unlocked ? ('alpha' as const) : undefined;
+          const lock = c.list === 'reader' && (!unlocked || c.signed === true) ? ('alpha' as const) : undefined;
           const res = await w.call(callerOf(c, 'alpha'), c.method, under('alpha', c), bodyOf(c, w), lock);
           const text = await res.text();
           // The case reached the handler it is for, so a clean beta says something about that handler.
@@ -268,12 +339,14 @@ describe('walls between projects', () => {
       w = await projectsWorld({
         pulse: true,
         heavy: true,
+        live: true,
         sleep: async (ms) => {
           slept.push(ms);
           await gate;
           w.advance(ms);
         },
       });
+      w.raw.exec(RELEASE_SQL);
       seedHeavy(w);
       const seq = (project: string): number => (w.raw.prepare(`SELECT ${held.column} AS n FROM pulse WHERE project = ?`).get(project) as { n: number }).n;
       const alphaSeq = seq('alpha');
@@ -333,6 +406,27 @@ describe('walls between projects', () => {
       }
     }
     expect(w.calls()).toBe(before);
+  });
+
+  it("a ticket and a Mac's line of alpha never reach beta's room", async () => {
+    const room = roomsByProject();
+    const w = await liveWorld({ env: ALL_ON, rooms: (project) => room(project).port });
+    const asked = await w.call('owner', 'POST', '/api/p/alpha/live/ticket', {}, 'alpha');
+    expect(asked.status).toBe(201);
+    const { ticket } = (await asked.json()) as { ticket: string };
+    const phone = (project: string): Promise<Response> =>
+      w.callWith('owner', 'GET', `/api/p/${project}/live`, undefined, { Upgrade: 'websocket', Origin: ORIGIN, 'Sec-WebSocket-Protocol': `live-chat.v1, t.${ticket}` });
+    const macLine = (who: Who): Promise<Response> => w.callWith(who, 'GET', '/mac/p/alpha/live', undefined, { Upgrade: 'websocket' });
+
+    expect((await macLine('betaMac')).status).toBe(403);
+    expect((await macLine('alphaMac')).status).toBe(101);
+    expect(room('beta').calls).toEqual([]);
+    // Shown to beta, alpha's ticket is one its room never held.
+    expect((await phone('beta')).status).toBe(403);
+    expect((await phone('alpha')).status).toBe(101);
+
+    expect([room('alpha').fake.phones.length, room('alpha').fake.macs.length]).toEqual([1, 1]);
+    expect([room('beta').fake.phones.length, room('beta').fake.macs.length, room('beta').fake.shelf.kept.size]).toEqual([0, 0, 0]);
   });
 
   it('ids of alpha are misses under beta', async () => {
@@ -457,7 +551,8 @@ describe('walls between projects', () => {
   });
 
   it('the bound store of beta refuses the ids of alpha before it reads them', async () => {
-    const w = await projectsWorld({ heavy: true });
+    const w = await projectsWorld({ heavy: true, live: true });
+    w.raw.exec(RELEASE_SQL);
     seedHeavy(w);
     const deps = {
       store: d1Store(w.db),

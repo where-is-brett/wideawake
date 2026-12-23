@@ -27,6 +27,7 @@ When you ask a session for something, it does it, including anything under "Only
 
 - Read `~/.ssh` or other private key files, or sign in to your personal accounts.
 - Put a key, token or password in a file, a commit, a log or a message.
+- Write `git -c` or `--config-env`, or change the hooks path. The managed settings refuse it. In a scratch repository, set what you need once with `git config`, then use plain commands. If something truly needs `git -c`, the session says so to you or to its lead and waits; it never goes round it.
 
 ## Unattended work
 

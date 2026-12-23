@@ -168,7 +168,7 @@ test('no source line of no-project-names.ts holds a word from the private list',
   const source = readFileSync(new URL('./no-project-names.ts', import.meta.url), 'utf8').toLowerCase();
   const adapters = new URL('../adapters/', import.meta.url);
   const listed: string[] = [];
-  // A public copy may have no adapters folder.
+  // There may be no adapters folder.
   for (const d of existsSync(adapters) ? readdirSync(adapters, { withFileTypes: true }) : []) {
     if (!d.isDirectory()) continue;
     let text = '';

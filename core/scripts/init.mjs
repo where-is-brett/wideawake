@@ -15,10 +15,10 @@ import { NOT_UTF8, isUtf8 } from './lib/rule-place.mjs';
 import { git, cleanEnv, narrowProcessPath, narrowToTop, UNREADABLE_WORKTREES } from './lib/tree.mjs';
 import { norm } from './lib/protected.mjs';
 import { reachesKept } from './lib/targets.mjs';
+import { HANDOVER } from './lib/move.mjs';
 
 const BRANCH = 'piece/wideawake-install';
 const PROJECT_FILE = 'wideawake.yaml';
-const HANDOVER = ['land', 'check', 'status'];
 const USAGE =
   'usage: init --project <id> --principal <Name> --stream <stream> --stream-summary <text> --what-it-is <text> [--root <path>] [--top-page <name>.md] [--check <path>] [--core-from user]\n' +
   'example: node ~/.wideawake/versions/<v>/core/scripts/init.mjs --project tea-stand --principal Robin --stream shop --stream-summary "The shop\'s pages" --what-it-is "A tea stand\'s website"\n' +

@@ -10,11 +10,15 @@ zmodload zsh/stat
 # The installer. Typed once in the principal's admin login, from their own kept copy of this file:
 #   wideawake-install <checkout> <adapter> <hash>      the install
 #   wideawake-install --hash-only <checkout> <adapter> the admin read and the hashes; no root, nothing installed
-# Part one runs as their admin account: it reads each source (no link anywhere from the checkout down) into
-# a temporary folder that account owns. Part two runs as root through sudo and copies only from that
-# folder, never from the checkout: it stages the files, prints the manifest and its overall hash, and
-# puts the files in place only when the hash they typed is a prefix of the overall one.
-# The link check on the checkout is check-then-copy, so it is a courtesy: the hash is what binds the bytes.
+#   wideawake-install <project folder> <hash>          the install, from a project that installed the package
+#   wideawake-install --hash-only <project folder>     the same read and hashes, for that project
+# The sources are the checkout's own, three of them in the adapter's folder for the Mac; or, in a project folder,
+# the package's three under node_modules/wideawake/ and three in the project's own folder for the Mac.
+# Part one runs as their admin account: it reads each source (no link anywhere from the checkout or project
+# folder down) into a temporary folder that account owns. Part two runs as root through sudo and copies only
+# from that folder, never from the checkout or project folder: it stages the files, prints the manifest and its
+# overall hash, and puts the files in place only when the hash they typed is a prefix of the overall one.
+# The link check on the sources is check-then-copy, so it is a courtesy: the hash is what binds the bytes.
 # Test-only options, never typed by the principal: --as-is (part two without sudo, chown or launchctl), --prefix <dir>
 # (every destination under <dir>, with --as-is only) and --between <script> (run between the two parts).
 
@@ -48,6 +52,8 @@ die() { print -ru2 -- "wideawake-install: $1"; exit 1 }
 usage() {
   print -ru2 -- 'usage: wideawake-install <checkout> <adapter> <hash>'
   print -ru2 -- '       wideawake-install --hash-only <checkout> <adapter>'
+  print -ru2 -- '       wideawake-install <project folder> <hash>'
+  print -ru2 -- '       wideawake-install --hash-only <project folder>'
   exit 2
 }
 
@@ -72,23 +78,30 @@ make_manifest() {
 
 # ---- part one: as the admin account ----------------------------------------------------------
 
+# admin_part <checkout> <adapter>, or admin_part <project folder>: the only reader of the sources.
 admin_part() {
   emulate -L zsh
   setopt no_unset pipe_fail extendedglob
-  local checkout=$1 adapter=$2 i rel cur seg copy
+  local folder=$1 adapter=${2-} what=checkout i rel cur seg copy
+  (( $# == 2 )) || what='project folder'
   (( EUID != 0 )) || die 'run this in the admin login, not as root'
   [[ ! -L $ARG0 && -f $ARG0 ]] || die 'refused: this installer is a link or not a plain file'
-  [[ $checkout =~ '^/[A-Za-z0-9._/+-]+$' && $checkout != */ && $checkout != *..* ]] || die 'refused: the checkout path is misshapen'
-  [[ $adapter =~ $ID_RE ]] || die 'refused: the adapter name is misshapen'
-  SRCS=(mac/courier/courier mac/courier/wake mac/courier/empty-mcp.json
-    adapters/$adapter/deploy/mac/settings adapters/$adapter/deploy/mac/courier.plist adapters/$adapter/deploy/mac/wake.plist)
-  [[ ! -L $checkout && -d $checkout ]] || die 'refused: the checkout is a link or not a folder'
+  [[ $folder =~ '^/[A-Za-z0-9._/+-]+$' && $folder != */ && $folder != *..* ]] || die "refused: the $what path is misshapen"
+  if (( $# == 2 )); then
+    [[ $adapter =~ $ID_RE ]] || die 'refused: the adapter name is misshapen'
+    SRCS=(mac/courier/courier mac/courier/wake mac/courier/empty-mcp.json
+      adapters/$adapter/deploy/mac/settings adapters/$adapter/deploy/mac/courier.plist adapters/$adapter/deploy/mac/wake.plist)
+  else
+    SRCS=(node_modules/wideawake/mac/courier/courier node_modules/wideawake/mac/courier/wake node_modules/wideawake/mac/courier/empty-mcp.json
+      deploy/mac/settings deploy/mac/courier.plist deploy/mac/wake.plist)
+  fi
+  [[ ! -L $folder && -d $folder ]] || die "refused: the $what is a link or not a folder"
   [[ -n ${TMPDIR-} && ${TMPDIR} == /* ]] || die "TMPDIR is not set"
   TMP=$($MKTEMP -d ${TMPDIR%/}/wideawake-install.XXXXXXXX) || die 'could not make a temporary folder'
   $MKDIR -m 700 $TMP/prog $TMP/agents || die 'could not make the temporary folders'
   for i in {1..6}; do
     rel=${SRCS[i]}
-    cur=$checkout
+    cur=$folder
     for seg in ${(s:/:)rel}; do
       cur+=/$seg
       [[ ! -L $cur ]] || die "refused: a link at $cur"
@@ -251,22 +264,24 @@ if [[ -n $ROOT_DIR ]]; then
   exit 0
 fi
 
+# The number of arguments tells the forms apart: a checkout comes with an adapter name, a project folder alone.
 if (( HASH_ONLY )); then
-  (( $# == 2 )) || usage
-  admin_part $1 $2
+  (( $# == 1 || $# == 2 )) || usage
+  admin_part "$@"
   make_manifest $TMP || die 'could not hash the files'
   print -rn -- $MANIFEST
   print -r -- "overall $OVERALL"
   exit 0
 fi
 
-(( $# == 3 )) || usage
-[[ $3 =~ $HASH_RE ]] || die 'refused: the hash must be 32 to 64 hex characters'
-admin_part $1 $2
+(( $# == 2 || $# == 3 )) || usage
+readonly TYPED=${argv[-1]}
+[[ $TYPED =~ $HASH_RE ]] || die 'refused: the hash must be 32 to 64 hex characters'
+admin_part "${(@)argv[1,-2]}"
 if (( AS_IS )); then
   [[ -z $BETWEEN ]] || $ZSH -f $BETWEEN $1
-  $ENV -i PATH=$SAFE_PATH $ZSH -f $SELF --as-is --prefix $PFX --root $TMP $3
+  $ENV -i PATH=$SAFE_PATH $ZSH -f $SELF --as-is --prefix $PFX --root $TMP $TYPED
 else
-  $SUDO $ENV -i PATH=$SAFE_PATH $ZSH -f $SELF --root $TMP $3
+  $SUDO $ENV -i PATH=$SAFE_PATH $ZSH -f $SELF --root $TMP $TYPED
 fi
 exit $?

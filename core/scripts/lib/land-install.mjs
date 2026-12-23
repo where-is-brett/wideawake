@@ -22,6 +22,7 @@ import { refuseFilteredWrites } from './attrs.mjs';
 import { messageTrailers, readWordsTrailer } from './words.mjs';
 import { norm } from './protected.mjs';
 import { refuseHooksPath } from './hooks-path.mjs';
+import { HANDOVER } from './move.mjs';
 import {
   PROJECT_FILE, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireMain, requireNothingHidden, requireNoAttribution,
   composeMessage, statusEdits, steps, safe, refSnapshot, hookSnapshot, requireRefs, requireHooks, requireConfigSame, requireZone,
@@ -30,7 +31,6 @@ import {
 export const INSTALL_BRANCH = 'piece/wideawake-install';
 export const INSTALL_NOTE = "land install ran no project check: it lands only the method's own files.";
 export const SYSTEM_LINE = "core_from: system is installed by the principal; land install lands only the user form";
-const HANDOVER = ['land', 'check', 'status'];
 
 export function parseInstall(rest) {
   const i = rest.indexOf('--from');

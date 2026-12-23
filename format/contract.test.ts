@@ -70,7 +70,7 @@ const WRITTEN: [number, number][] = [
 const inWritten = (cp: number) => WRITTEN.some(([a, b]) => cp >= a && cp <= b);
 
 test('the lists', () => {
-  expect(FIELD_ORDER).toEqual(['question', 'proposal', 'option', 'why', 'otherwise', 'meanwhile', 'context', 'purpose', 'asked', 'by']);
+  expect(FIELD_ORDER).toEqual(['question', 'proposal', 'option', 'why', 'otherwise', 'meanwhile', 'context', 'purpose', 'asked', 'by', 'settles']);
   expect(SINGLE_FIELDS).toEqual(['question', 'proposal', 'why', 'otherwise', 'meanwhile', 'context', 'purpose', 'asked', 'by']);
   expect(V1_FIELD_NAMES).toEqual(['question', 'proposal', 'option', 'why', 'otherwise', 'meanwhile', 'context', 'purpose', 'asked']);
   expect(KINDS).toEqual(['tap', 'confirm', 'session']);
@@ -91,7 +91,7 @@ test('the lists', () => {
 });
 
 test('FieldName is not plain string', () => {
-  expectTypeOf<(typeof FIELD_ORDER)[number]>().toEqualTypeOf<'question' | 'proposal' | 'option' | 'why' | 'otherwise' | 'meanwhile' | 'context' | 'purpose' | 'asked' | 'by'>();
+  expectTypeOf<(typeof FIELD_ORDER)[number]>().toEqualTypeOf<'question' | 'proposal' | 'option' | 'why' | 'otherwise' | 'meanwhile' | 'context' | 'purpose' | 'asked' | 'by' | 'settles'>();
   expectTypeOf<(typeof FIELD_ORDER)[number]>().not.toEqualTypeOf<string>();
 });
 

@@ -170,7 +170,7 @@ describe('U1: late-display.count holding something other than digits', { timeout
   const live = (marker: string) => `path[$(>${marker})]`;
   const values = (marker: string): [string, string][] => [['the probe', live(marker)], ['the probe made with touch, its space stripped', probe(marker)], ...notDigits(marker).slice(1)];
   const plant = (w: World, count: string) => {
-    w.display();
+    w.display(exampleDisplay);
     writeFileSync(join(w.state, 'late-display.json'), JSON.stringify(exampleDisplay));
     writeFileSync(join(w.state, 'late-display.count'), count);
   };
@@ -1069,9 +1069,9 @@ describe('U10: a symbolic link planted mid-run is not written through', { timeou
   };
 
   /** The state folder's `.send`, planted by the hook on the display's PUT, for the reply the outbox then sends. */
-  const sendCase = (w: World) => {
+  const sendCase = (w: World, d?: unknown) => {
     const v = victimIn(w);
-    w.display();
+    w.display(d);
     w.outbox(REPLY, REPLY_BODY);
     w.can('hook_PUT_mac_display.sh', `rm -f '${w.state}/.send'; ln -s '${v}' '${w.state}/.send'`);
     return v;
@@ -1079,7 +1079,7 @@ describe('U10: a symbolic link planted mid-run is not written through', { timeou
 
   it('.send: the outbox file is kept, the victim is as it was, and no reply is sent', () => {
     const w = stage1World();
-    const v = sendCase(w);
+    const v = sendCase(w, exampleDisplay);
     const r = hrun(w, { place: 'U10a' });
     expect(r.code).toBe(0);
     expect(lstatSync(join(w.state, '.send')).isSymbolicLink()).toBe(true);

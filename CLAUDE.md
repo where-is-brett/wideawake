@@ -8,8 +8,8 @@ Wideawake runs projects with Claude Code sessions: a core that lands work on `ma
 - Never change an existing test to make it pass. A change to a rule, a gate, a refusal or an existing test needs the maintainer's approval in an issue first.
 - `core/` uses Node's own modules only: no new dependency there.
 - No real business, person, machine path, address, key, token or password in any file, test or commit. Made-up data only (`example.test`, `/Users/someone`).
-- No attribution lines in commits, code or documents. Each commit carries a `Signed-off-by:` line.
-- Never push to this repository's `main`, deploy, or move `main`. The maintainer lands changes.
+- No attribution lines in commits, code or documents. An outside contributor's commit carries a `Signed-off-by:` line.
+- Changes go to a branch. `main` only takes a change whose check is green. A change from outside is a pull request, which the maintainer merges.
 
 ## Running the checks
 

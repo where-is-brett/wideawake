@@ -1,7 +1,8 @@
 // The system form's installer, wideawake-install-version. It runs as root for the principal and is never
 // run as root here: its test mode (--test-root with --test-admin) is the only way it runs in these rows.
 // Every row builds its source and its root under $TMPDIR.
-import { describe, it } from 'node:test';
+import { describe } from 'node:test';
+import { it } from './clean-node.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { exampleDisplay } from '../../format/example-display.ts';
 import { stage1World } from './fake-site.ts';
 
 // F2: something that cannot be written at state/.send, planted while the run is on, must not make the courier delete the outbox or record a good
@@ -52,7 +53,7 @@ describe('F2: a .send that cannot be written is not a reason to drop the outbox 
 
   it('with nothing planted the same world sends, as before', () => {
     const w = stage1World();
-    w.display();
+    w.display(exampleDisplay);
     w.outbox(REPLY, '{"item":"q-1","text":"hello"}');
     w.outbox(RECEIPT, JSON.stringify({ ids: [MSG] }));
     w.run();

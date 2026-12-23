@@ -1,5 +1,6 @@
-// Test helpers only: made-up P-256 keys and signatures. Never imported by code that ships,
-// and no key made here is ever written to a file.
+// Test helpers only: made-up P-256 keys and signatures, also offered to a project's own tests through
+// `wideawake/testing`. Our own site and Mac code never import this file. No private key made here is ever written
+// to a file by this repository.
 import { createPublicKey, verify as nodeVerify } from 'node:crypto';
 import { isP256Spki, rawP256ToSpki } from './contract.js';
 

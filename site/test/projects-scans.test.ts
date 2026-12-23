@@ -37,12 +37,12 @@ describe('where the stores are made', () => {
 
   it('raw stores are opened only in bound.ts and index.ts', () => {
     // A definition is not an opening: each store's own file defines the maker that bound.ts and index.ts call.
-    const defined = /function\s+(d1Store|d1AnswerStore|heavyStore|reverifier)\(/g;
-    const opened = /\b(d1Store|d1AnswerStore|heavyStore|reverifier)\(/;
+    const defined = /function\s+(d1Store|d1AnswerStore|heavyStore|reverifier|liveStore)\(/g;
+    const opened = /\b(d1Store|d1AnswerStore|heavyStore|reverifier|liveStore)\(/;
     // From any relative path to pulse.ts (`./pulse.ts`, `../pulse.ts`), aliased or not.
     const imported = /import\s*(?:type\s*)?\{[^}]*\b(bump|markSeen|readSeq)\b[^}]*\}\s*from\s*['"](?:\.\.?\/)+pulse\.ts['"]/;
     // A maker brought in under any name, wherever it is imported from.
-    const importedMaker = /import\s*(?:type\s*)?\{[^}]*\b(d1Store|d1AnswerStore|heavyStore|reverifier)\b[^}]*\}\s*from/;
+    const importedMaker = /import\s*(?:type\s*)?\{[^}]*\b(d1Store|d1AnswerStore|heavyStore|reverifier|liveStore)\b[^}]*\}\s*from/;
     const bad: string[] = [];
     for (const f of src()) {
       if (f.file === 'bound.ts' || f.file === 'index.ts') continue;
@@ -63,7 +63,7 @@ describe('where the stores are made', () => {
 const TABLES = [
   'display_chunk', 'display_current', 'message', 'chat', 'hold', 'visit',
   'issued', 'sessions', 'switches', 'answers', 'answer_receipts', 'pending_key',
-  'pulse', 'heavy_items', 'heavy_approvals', 'heavy_receipts', 'paused',
+  'pulse', 'heavy_items', 'heavy_approvals', 'heavy_receipts', 'paused', 'live_message', 'live_card', 'releases',
 ];
 const NAMES_TABLE = new RegExp(`\\b(?:FROM|INTO|UPDATE|JOIN)\\s+(?:${TABLES.join('|')})\\b`);
 
@@ -186,7 +186,7 @@ const WITHOUT_PROJECT: { file: string; sql: string; reason: string; /** How many
 
 describe('the statements', () => {
   it('statements that do not name project are the listed ones', () => {
-    const files = ['store.ts', 'answers-store.ts', 'heavy-store.ts', 'pulse.ts'];
+    const files = ['store.ts', 'answers-store.ts', 'heavy-store.ts', 'pulse.ts', 'live-store.ts'];
     const without: { file: string; sql: string }[] = [];
     let named = 0;
     for (const file of files) {

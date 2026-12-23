@@ -3,6 +3,7 @@
 
 import { statSync } from 'node:fs';
 import type { Display } from '../../format/display.ts';
+import { NotMain, commitOfMain } from '../../mac/main-commit.ts';
 import { cleanNote } from './clean.ts';
 import { clearEnvFor, cleanEnv, gitTry, refTree, useEnvFor } from './core.ts';
 import { mapRecords } from './map.ts';
@@ -44,6 +45,16 @@ function isPartialClone(config: string): boolean {
   });
 }
 
+// Why git's list of refs/heads/main was not the one line of a plain branch, in words. Each line of the list is a hash,
+// what it names, the ref, and the ref it points at if it is symbolic.
+function whyNotMain(listed: string): string {
+  if (!/ refs\/heads\/main /.test(listed)) return 'no branch main';
+  if (/^[0-9a-f]{64} /.test(listed)) return "main's commit is not 40 characters; the display takes a SHA-1 commit";
+  if (listed.indexOf('\n') !== listed.length - 1) return 'a second branch stands beside main under nearly the same name';
+  if (!listed.endsWith(' \n')) return 'main is a symbolic ref, not a branch of its own';
+  return 'main does not hold a commit';
+}
+
 export function readFolder(folder: string, now: Date): Result {
   const label = cleanNote(folder);
   const no = (reason: string): { refusal: string } => ({ refusal: `${label}: ${reason}` });
@@ -63,18 +74,19 @@ export function readFolder(folder: string, now: Date): Result {
     if (config === null) return no('main cannot be read');
     if (isPartialClone(config)) return no('a partial clone; its records may not all be here');
 
-    // 4. The commit of refs/heads/main, once.
-    const found = gitTry(folder, 'rev-parse', '--verify', '--end-of-options', 'refs/heads/main^{commit}');
-    if (found === null) return no('no branch main');
-    const commit = found.trim();
-    if (!/^[0-9a-f]{40}$/.test(commit)) return no("main's commit is not 40 characters; the display takes a SHA-1 commit");
+    // 4. The commit of refs/heads/main, once, by the one rule for it.
+    const commit = commitOfMain((args) => {
+      const out = gitTry(folder, ...args);
+      if (out === null) throw new Error('git');
+      return out;
+    });
 
     // 5 to 7. The core's tree at that commit, mapped.
     const mapped = mapRecords(refTree(folder, commit), { commit, at: now.toISOString() });
     if ('refusal' in mapped) return no(mapped.refusal);
     return mapped;
-  } catch {
-    return no('main cannot be read');
+  } catch (e) {
+    return no(e instanceof NotMain ? whyNotMain(e.listed) : 'main cannot be read');
   } finally {
     clearEnvFor(folder);
   }

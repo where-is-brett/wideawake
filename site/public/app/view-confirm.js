@@ -111,7 +111,7 @@ export function openChatAfterNone(view, key, chat) {
   location.hash = '#/chat/' + encodeURIComponent(view.itemId);
   return true;
 }
-export const W11 = 'Not delivered: answering had closed. Confirm again to open it.';
+export const W11 = 'Not delivered: answering had closed. Answer again to open it.';
 export const W35 = 'Not delivered: the site refused it: try again later.';
 export const W36 = 'Answering could not open: the site refused it: try again later.';
 /** The item's earlier answer is still being sent (or cancelled): the new answer is not held. */

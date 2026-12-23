@@ -207,7 +207,7 @@ describe.each(MODES)('the run counter counts an answer at once, $mode', (m: Mode
     await advance(60_000);
     expect(heldEntriesForTests().find((e) => e.id === ID(2))!.state).toBe('refused');
     expect(net.calls.filter((c) => c.url === '/api/answers/held').map((c) => c.body.ids)).toEqual([[ID(2)]]);
-    expect(lineFor(OTHER)?.line.textContent).toBe('Not delivered: the site could not store it. Confirm again. Dismiss');
+    expect(lineFor(OTHER)?.line.textContent).toBe('Not delivered: the site could not store it. Answer again. Dismiss');
     expect(count(renderRun(st, null, next, T0))).toBe(`${n} left`);
   });
 

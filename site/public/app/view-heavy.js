@@ -6,7 +6,7 @@
 import { h, nothingHere } from './h.js';
 import { TAP_GUARD_MS, dateText, shortTime, switchOffered } from './model.js';
 import { approveHeavy, heavyGroups, withdrawHeavy } from './heavy.js';
-import { W13, heldLine } from './view-held.js';
+import { W13, heldLine, useHeavyMoved } from './view-held.js';
 import { makePost, pageSha256 } from './visit-key.js';
 import { pageFetch } from './page-fetch.js';
 
@@ -150,6 +150,10 @@ export function renderHeavyCard(state, groupKey, _now) {
   /** @type {number | null} */
   let chosen = null;
   let changedAt = Date.now();
+  // Something outside the card moved its button: the guard starts again.
+  useHeavyMoved(() => {
+    changedAt = Date.now();
+  });
   const inFlight = () => flightMem.has(groupKey);
   /** @type {ReturnType<typeof setInterval> | null} */
   let timer = null;

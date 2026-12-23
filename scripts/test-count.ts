@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { PARTS } from './check-parts.ts';
+
 export interface RunnerCounts {
   passed: number;
   failed: number;
@@ -79,25 +81,42 @@ export function readCounts(dir: string): Counts {
   return { vitest: readVitest(dir), node: readNode(dir) };
 }
 
+// A part of scripts/check has one runner, so one report: that one must be there.
+export function readPartCounts(dir: string, part: string): Partial<Counts> {
+  const runner = PARTS.find((p) => p.name === part)?.runner;
+  if (runner === undefined) throw new Error('no part of that name');
+  const counts: Partial<Counts> = runner === 'vitest' ? { vitest: readVitest(dir) } : { node: readNode(dir) };
+  // Every part has tests, so a report of none means the run found nothing to run.
+  if ((counts.vitest ?? counts.node)?.total === 0) throw new Error(`the part ${part} ran no test: its report counts 0`);
+  // Tests that were all skipped prove as little.
+  const got = counts.vitest ?? counts.node;
+  if (got?.passed === 0 && got.failed === 0) throw new Error(`the part ${part} passed no test`);
+  return counts;
+}
+
 function line(label: string, c: RunnerCounts, withTime: boolean): string {
   const base = `${label}: ${c.passed} passed, ${c.failed} failed, ${c.skipped} skipped, ${c.total} in all`;
   return withTime ? `${base}, ${c.ms} ms` : base;
 }
 
-export function formatCounts(c: Counts): string {
-  const sum = (k: 'passed' | 'failed' | 'skipped' | 'total') => c.vitest[k] + c.node[k];
+export function formatCounts(c: Partial<Counts>): string {
+  const sum = (k: 'passed' | 'failed' | 'skipped' | 'total') => (c.vitest?.[k] ?? 0) + (c.node?.[k] ?? 0);
   const all: RunnerCounts = { passed: sum('passed'), failed: sum('failed'), skipped: sum('skipped'), total: sum('total'), ms: 0 };
-  return [line('Vitest', c.vitest, true), line('node:test', c.node, true), line('In all', all, false)].join('\n');
+  const lines: string[] = [];
+  if (c.vitest) lines.push(line('Vitest', c.vitest, true));
+  if (c.node) lines.push(line('node:test', c.node, true));
+  return [...lines, line('In all', all, false)].join('\n');
 }
 
 if (import.meta.main) {
-  const dir = process.argv[2];
-  if (!dir) {
+  const [dir, flag, part, ...more] = process.argv.slice(2);
+  const known = flag === '--part' && PARTS.some((p) => p.name === part) && more.length === 0;
+  if (!dir || (flag !== undefined && !known)) {
     console.error('usage: node scripts/test-count.ts <dir>');
     process.exit(1);
   }
   try {
-    console.log(formatCounts(readCounts(dir)));
+    console.log(formatCounts(part === undefined ? readCounts(dir) : readPartCounts(dir, part)));
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
     process.exit(1);

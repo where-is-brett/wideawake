@@ -145,7 +145,8 @@ describe('the same verdicts as the cases already pinned', () => {
   it('carries text as data, not code', () => {
     const marker = join(dir, 'MARKER-display');
     const d = display();
-    d.items[0]!.fields[0]!.text = `$(touch ${marker}) \`touch ${marker}\` %s %d\n"q" \\n $MARKER \${HOME}`;
+    // The text names the marker by itself, for the run's own folder is `dir`: a temp path in it may hold digits enough for a phone number.
+    d.items[0]!.fields[0]!.text = `$(touch MARKER-display) \`touch MARKER-display\` %s %d\n"q" \\n $MARKER \${HOME}`;
     expect(verdict(d)).toBe('0 ok');
     expect(existsSync(marker)).toBe(false);
   });
