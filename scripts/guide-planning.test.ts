@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -127,10 +127,14 @@ test('first-piece.md places the plan first', () => {
   expect(plan.indexOf('was not run')).toBeLessThan(plan.indexOf('```'));
 });
 
-test('both pages carry the planning date line', () => {
-  for (const file of [concepts, firstPiece]) {
-    const first = read(file).split('\n\n')[1];
-    expect(first, file).toContain('as of 21 December 2026, with the planning records');
+test('each page of the guide that says which version it is for names the present one', () => {
+  const version = read(resolve(root, 'VERSION')).trim();
+  const pages = readdirSync(guide).filter((f) => f.endsWith('.md')).map((f) => resolve(guide, f));
+  const said = pages.filter((file) => /^For Wideawake \d/m.test(read(file)));
+  expect(said).toEqual(expect.arrayContaining([concepts, firstPiece]));
+  for (const file of said) {
+    const lines = read(file).split('\n').filter((line) => /^For Wideawake \d/.test(line));
+    for (const line of lines) expect(/^For Wideawake (\d+\.\d+\.\d+)[.,]/.exec(line)?.[1], file).toBe(version);
   }
 });
 
