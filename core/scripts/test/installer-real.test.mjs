@@ -449,6 +449,32 @@ row('M9: a command run as the account has no terminal', (t) => {
   t.diagnostic(`with plain sudo the account got: ${probe('old', OLD_AS).join(' ')}`);
 });
 
+// Temporary, on the trial branch alone: what the row above got, since a run on GitHub shows its log to nobody
+// without a sign-in. Its lines begin with a word that the workflow's note takes up. It judges nothing, and as a
+// row more than the workflow counts it keeps the run red.
+row('M9 look: what the row before got, and what there is to see', (t) => {
+  const say = (what, got) => t.diagnostic(`fail look ${what}: ${JSON.stringify(got).slice(0, 700)}`);
+  const lines = fs.readFileSync(PROGRAM, 'utf8').split('\n');
+  const [apart, as] = ['apart=', 'as() '].map((begin) => lines.find((l) => l.startsWith(begin)));
+  const file = path.join(mkTmp('look-'), 'probe');
+  const probe = (what, asLine, words) => {
+    // The probe of the row, and then the terminal itself: whose it is, and whether the account can open it by name.
+    fs.writeFileSync(
+      file,
+      `set -u\n${apart}\n${asLine}\nacct=$1\nif (: </dev/tty) 2>/dev/null; then echo root=terminal; else echo root=none; fi\nout=$(as /bin/sh -c "$2")\nprintf '%s\\n' "$out"\nt=$(/usr/bin/tty)\n/usr/bin/stat -f 'terminal=%N %Su:%Sg %Sp' "$t"\nas /bin/sh -c 'if (: <"$1") 2>/dev/null; then echo byname=opens; else echo byname=refused; fi; if (: >"$1") 2>/dev/null; then echo writename=opens; else echo writename=refused; fi; echo "ps=$(/bin/ps -o tty= -p $$)"' sh "$t"\n`,
+    );
+    // A minute each, since the lines of a row are told only when it ends.
+    const r = go('/usr/bin/perl', ['-e', 'alarm 60; exec @ARGV', ...words, '/usr/bin/sudo', '-n', '/bin/sh', '-p', file, STANDARD, TERMINAL_PROBE]);
+    say(what, [r.status, r.signal, r.stdout, r.stderr]);
+  };
+  const script = ['/usr/bin/script', '-q', '/dev/null'];
+  say('versions', [go('/usr/bin/sw_vers', ['-productVersion']).stdout, go('/usr/bin/sudo', ['-V']).stdout.split('\n')[0], process.version]);
+  probe('shipped', as, script);
+  probe('plain sudo', OLD_AS, script);
+  // With an input that does not end before the command does, script(1) types no end-of-file.
+  probe('shipped, input open', as, ['/bin/sh', '-c', '/bin/sleep 10 | "$@"', 'sh', ...script]);
+});
+
 // Ctrl-C typed at a real terminal while the installer waits for a command of the account's. The command
 // is a stand-in given as Node, which the installer starts once as the account: it sleeps, or first stops
 // itself. script(1) takes its keys through cat, since it takes no terminal or pipe from Node itself.
