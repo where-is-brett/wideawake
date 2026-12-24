@@ -142,14 +142,20 @@ export function homeModel(state, now) {
   return { count: display.items.length, needs, moving, newsDot, decidedNew, allowance, stale: staleLine(state, now) };
 }
 
-/** @param {string} s */
+/**
+ * A text without what makes no other answer of it: case, how many spaces stand together or at the ends, and one mark
+ * that ends it. Every other sign counts, as in "-5%" and "5%".
+ * @param {string} s
+ */
 function normal(s) {
-  return s.normalize('NFC').trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  // NFC comes last: it writes the Greek question mark as a semicolon. U+FEFF is in \s and shows as nothing.
+  const spaced = s.toLowerCase().replace(/[^\S\uFEFF]+/gu, ' ').replace(/^ | $/gu, '');
+  return (/[^\s.,;:!][.,;:!]$/.test(spaced.slice(-2)) ? spaced.slice(0, -1) : spaced).normalize('NFC');
 }
 
 /**
  * The options other than the proposal: an option is left out only when it equals the proposal
- * once case and punctuation are ignored.
+ * by `normal`. In doubt it stays: an option left out is one the person cannot choose.
  * @param {string | null} proposal @param {string[]} options
  */
 export function otherOptions(proposal, options) {
@@ -300,7 +306,7 @@ export function fieldRows(item) {
 export function datedRows(item) {
   return fieldRows(item).map((r) => ({
     ...r,
-    text: r.text.replace(/(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])/g, (all, y, mo, d) => (realDay(Number(y), Number(mo), Number(d)) ? dayLabel(all) : all)),
+    text: r.text.replace(/(^|[^\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])/g, (all, before, y, mo, d) => (realDay(Number(y), Number(mo), Number(d)) ? before + dayLabel(all.slice(before.length)) : all)),
   }));
 }
 

@@ -86,8 +86,8 @@ describe('itemModel', () => {
 });
 
 describe('otherOptions', () => {
-  it('drops an option equal to the proposal once case and punctuation are ignored', () => {
-    expect(otherOptions('Yes, do it.', ['yes do it', 'No'])).toEqual(['No']);
+  it('drops an option equal to the proposal once case and a mark at the end are ignored', () => {
+    expect(otherOptions('Yes, do it.', ['yes, do it', 'No'])).toEqual(['No']);
   });
   it('keeps an option that only contains the proposal', () => {
     expect(otherOptions('Keep A', ['Keep A and B'])).toEqual(['Keep A and B']);
