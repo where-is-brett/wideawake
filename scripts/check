@@ -37,8 +37,13 @@ case "$part" in
       echo "scripts/check: the part $part has no test file" >&2
       exit 1
     fi
-    node_tests "${files[@]}"
-    exit 0
+    code=0
+    node_tests "${files[@]}" || code=$?
+    # GitHub shows a log only to somebody signed in; the names of the failed tests go where everybody sees them.
+    if [ "$code" -ne 0 ] && [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${CHECK_REPORTS:-}" ]; then
+      node scripts/failed-tests.ts "$CHECK_REPORTS/node-test.tap" || true
+    fi
+    exit "$code"
     ;;
 esac
 
