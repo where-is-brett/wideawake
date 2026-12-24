@@ -13,10 +13,12 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
-import { sh, write, head, show, porcelain, lockDir, exclude, makeRepo, landYaml, BRIEF, turn, brief, PRINCIPAL_ANSWER } from './land-kit.mjs';
+import { sh, write, head, show, porcelain, lockDir, exclude, makeRepo, landYaml, turn } from './land-kit.mjs';
+import { askMove } from './move-kit.mjs';
 import { wideawakeRepo } from './install-kit.mjs';
 import { repoSource, installVersion } from './root-installer-kit.mjs';
 import { PROJECT_CHECK, holdScripts, scriptFor } from './handover-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 import { HANDOVER } from '../lib/move.mjs';
 
 const LIMIT = { timeout: 600_000 };
@@ -28,7 +30,7 @@ const ID = 'tea-stand';
 const VERSION = '0.1.1';
 const NOTE = '# a tea stand note\n';
 const SCRIPT_PATHS = HANDOVER.map((n) => `scripts/${n}`);
-const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
+const WORDS = 'Principal-words: order-form#T1: "yes" (2026-11-22)';
 
 // Bases are made here, not by mkTmp: a locked tree needs write back before it can be removed.
 const bases = [];
@@ -76,7 +78,7 @@ function scenario({ pinned, installedEdit = () => {}, from = VERSION, check } = 
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': placeRuleBlock(PAGE, readProject(yaml).value).value },
   });
   holdScripts(dir, { text: script, check });
-  write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: paths })], state: 'closed' }) });
+  askMove(dir, { move: from === VERSION ? 'settle' : 'version', cur: from, to: VERSION, hash: src.hash, protectedPaths: paths, name: 'order-form', day: '2026-11-22' });
   lock(base);
   const home = plain('home');
   const tmp = plain('tmp');
@@ -102,7 +104,7 @@ function scenario({ pinned, installedEdit = () => {}, from = VERSION, check } = 
 const landSystem = (s) => spawnSync('node', [ENTRY, '2026-12-01', JSON.stringify(s.system), 'upgrade', VERSION, '--from', s.upstream, '-F', s.file], {
   cwd: s.dir,
   encoding: 'utf8',
-  env: { ...cleanEnvCarryingNothing(), HOME: s.home, TMPDIR: s.tmp },
+  env: { ...cleanEnvCarryingNothing(), HOME: s.home, TMPDIR: s.tmp, ...DEV_TOOLS },
   timeout: 300_000,
 });
 const listing = (s) => execFileSync('/bin/ls', ['-lRe', s.sys], { encoding: 'utf8' });

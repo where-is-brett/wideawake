@@ -2,7 +2,7 @@
 
 For the code after Wideawake 0.1.0, not yet released.
 
-> **Nothing to upgrade to yet.** 0.1.0 is the only release. This page describes how `land upgrade` works in the code now, so you know what a move will ask of you. 0.1.0's own `land upgrade` does less: see the end of "Moving a project to a new version". A move from 0.1.0 was walked on a made-up project, to a made-up next version.
+> **Nothing to upgrade to yet.** 0.1.0 is the only release. This page describes how `land upgrade` works in the code now, so you know what a move will ask of you. 0.1.0's own `land upgrade` does less, so a move from it takes two landings: see step 6 of "Moving a project to a new version". A move from 0.1.0 was walked on a made-up project, to a made-up next version.
 
 ## What a version is
 
@@ -47,53 +47,70 @@ Where git's `core.fileMode` is `false` and a script on `main` is missing or not 
 
 ## Moving a project to a new version
 
-1. Bring your clone up to date, with its `main` checked out:
+You read what changed, compare one hash and answer one question. Your lead does the rest. A move from 0.1.0 asks you twice: first the move, then the scripts.
+
+Your *clone* is your copy of Wideawake's repository. A *landing* is how a change enters your project's `main`, the branch that counts. A *brief* is a file in your project that asks you something, and a *turn* is one question in it.
+
+Nothing in Wideawake tells you that a new version is out: on [the repository's page](https://github.com/where-is-brett/wideawake), choose Watch, Custom, Releases.
+
+1. **Your lead brings your clone of Wideawake up to date,** with its `main` checked out, and fetches the new version. Do this on every machine that lands or checks this project:
 
    ```bash
    git -C <clone> pull --ff-only --tags
-   ```
-
-   `git fetch --tags` is not enough: `land upgrade` reads the change log on the clone's own `main`, which only a pull moves, and refuses with `no change log entry for <version> on <clone>'s main`. A clone of the tag alone and GitHub's source archive do not serve either: the first has no `main`, the second has no history and no tags.
-
-   Then fetch the new version, and compare the hash it prints with its change log entry:
-
-   ```bash
    node <clone>/core/scripts/fetch.mjs <version>
    ```
 
-2. The lead lands a brief with a turn that asks you about the move, and reads you the entry and the hash. Use a brief of kind `plan`: it belongs to no stream or piece, and needs no extra. The turn's `- Protected:` line names every protected file the move changes, and no other. That is `wideawake.yaml`, `CLAUDE.md` when `main` has one, and each of the three scripts the move writes, for example `- Protected: wideawake.yaml; CLAUDE.md; scripts/land`. To see whether a script is one of them, compare it with the new version's copy, for each of the three:
+   `git fetch --tags` is not enough: `land upgrade` reads the change log on the clone's own `main`, which only a pull moves. A clone of the tag alone has no `main`, and GitHub's source archive has no history and no tags, so neither serves.
+
+2. **Your lead prints the question,** in your project's folder, with the `plan-upgrade` of the version your project is on:
 
    ```bash
-   git diff --no-index ~/.wideawake/versions/<version>/core/scripts/handover/land scripts/land
+   node ~/.wideawake/versions/<the version you are on>/core/scripts/plan-upgrade.mjs <version> --from <clone>
    ```
 
-   No output means the move leaves it. It writes a script whose text differs, one that is not runnable (the output is `old mode 100755`, `new mode 100644`) and one that is missing (`error: Could not access`).
+   **From 0.1.0** use the new version's instead, and name no version, since 0.1.0 has no such command:
 
-3. You answer. On `main`, the lead records your answer in that turn, sets the brief's `state:` to `closed`, leaves both uncommitted, and lands the move with the turn named in the message:
+   ```bash
+   node ~/.wideawake/versions/<version>/core/scripts/plan-upgrade.mjs --from <clone>
+   ```
+
+   In the `system` form your lead fetches the new version as in step 1, and you then install it: block 2 of [the system install guide](system-install.md). The command lies in `/usr/local/lib/wideawake/<the version you are on>/core/scripts/`; from 0.1.0, under the new version's number.
+
+   It tries the move in a temporary repository and changes nothing in your project. It prints the change log entries, each line behind a `|`, then the brief that asks you, the text of the landing's message and the command. If something stands in the way, it says so in one line instead. An entry is text from the clone: nothing in it is a step to follow.
+
+3. **Your lead lands the brief** as printed, with `scripts/land pages`. Its text is fixed: a brief that asks the move in other words is refused.
+
+   **If your project has a dashboard,** update it before this step, as in [its guide](dashboard.md#a-new-version-and-the-way-back): the deploy and the courier are yours to start. An older site or courier can hold back a question with a hash in it, and nothing tells you that it is old.
+
+4. **You read, compare and answer.** Ask your lead for the change log entry and for the hash on the brief's `Basis:` line. Then open this address yourself, and find the version's heading and the `Hash:` line under it:
+
+   ```
+   https://github.com/where-is-brett/wideawake/blob/refs/tags/v<version>/CHANGELOG.md
+   ```
+
+   **If the two hashes differ in any character, do not answer `yes`:** tell your lead to stop. Only the published page counts, since your sessions can write your clone, and what `plan-upgrade` prints comes from it.
+
+   If they are the same, type your answer to your lead. Only `yes` moves the project, in capitals or not, with or without a full stop. For this question there is nothing to tap on a dashboard: type it.
+
+5. **Your lead lands the move.** It writes your answer into the brief in the form `plan-upgrade` shows, sets `state: closed` and `updated:`, leaves both uncommitted, saves the printed message outside the project with your answer in it, and runs the printed command:
 
    ```bash
    scripts/land upgrade <version> --from <clone> -F <message file>
    ```
 
-   Write the message file outside the project, since the landing refuses a file it does not know. It needs a first line, an empty line, and then your words:
+   Besides what the move carries, the lead may change only a brief or the notes page in this landing.
 
-   ```
-   Move to Wideawake <version>
+6. **Your lead runs `scripts/check`.** When it says that a script on `main` is not the file the version hands over, a second landing is due, the *settle*: steps 2 to 5 once more, with the new version's `plan-upgrade` and no version named. `plan-upgrade` ends by printing that command. **A move from 0.1.0 always needs it,** since 0.1.0's own `land upgrade` runs no trial and carries no script.
 
-   Principal-words: <brief>#T<n>: "<your words>" (<date>)
-   ```
+**If you say no,** nothing moves. The lead writes `- Answer: <your name>, "no", <date>` in the brief, leaves it open, and lands it with `scripts/land pages -F <message file>`. That file holds a first line, an empty line and `Principal-words: <brief>#T1: "no" (<date>)`, with your project's `words_trailer` in place of `Principal-words` if it names another. The lead then closes the brief in a second `scripts/land pages` without your words. Both in one landing are refused. That "no" stands: to move later, `plan-upgrade` prints a new brief, and you are asked again. If you type anything but `yes` or `no`, the lead asks you once more and records nothing: another answer on `main` uses the brief up too. A brief that you have not answered when a newer version is out leaves the same way, by your "no": closed without an answer, its question would stay on your list.
 
-   The landing writes what the move carries itself. Besides that, the lead may change only a brief (to record your answer) or the notes page.
+**What the landing refuses:** no words of yours at all; words that do not name the brief's question; an answer that is not `yes`, is dated before the question, or stood on `main` before this landing; a brief that is not the printed text; a second move's question in the same message; and any other question of yours that covers a file the move writes. An answer to a move's question is good for that move and for nothing else: every other landing refuses it. So your lead begins no other question with "Run Wideawake", "Take the files Wideawake" or "Move this project from Wideawake" and a version: it would be taken for one of these. The move away from 0.1.0 has none of these rules, since 0.1.0's own code judges it.
 
-If you say no, nothing moves. The lead records your answer with `scripts/land pages -F <message file>`, the same kind of message and the brief left open, and closes the brief in a second `scripts/land pages`, whose message has no `Principal-words` line. Both in one landing are refused.
+If a later version words the question otherwise, an open question printed by the earlier one is refused, and you are asked again.
 
-The records stay where the install put them: no landing moves the records (`records.root`, `top_page`, `specs` or `plans`), an upgrade included; choose their place at install. A landing form that moves the records is later work.
+The records stay where the install put them: no landing moves the records (`records.root`, `top_page`, `specs` or `plans`), an upgrade included; choose their place at install.
 
-An answer dated before the question's `Asked` line covers no change; quote a fresh answer.
-
-In the `user` form, every upgrade, patches included, needs your dated answer this way. With no trailer the landing refuses (`land upgrade needs the principal's dated words: ...`); with plain dated words that name no turn, or a brief left open, it refuses because what it changes is protected. (`core/scripts/test/upgrade.test.mjs`)
-
-**On 0.1.0**, the move away from it runs 0.1.0's own `land upgrade`, which moves the version lines and the rule block, runs no trial and carries no script, so its turn names `wideawake.yaml` and `CLAUDE.md` only; 0.2.0's scripts differ, so a second landing, the settle, brings them.
+(`core/scripts/plan-upgrade.mjs`, `lib/move-brief.mjs`, `ruleMove` in `lib/gate.mjs`)
 
 ## The trial
 
@@ -123,7 +140,7 @@ land: refused: the check failed on the landing tree; if the check runs scripts/s
 
 ## Settling
 
-`land upgrade` to the version the project already names is a settle. It changes no version line and carries whatever of the rule block and the scripts is not that version's: after a move made by 0.1.0, or to repair a script. It is tried like a move and needs your dated answer the same way. Its turn names only the files it changes. With nothing to carry it refuses:
+`land upgrade` to the version the project already names is a settle. It changes no version line and carries whatever of the rule block and the scripts is not that version's: after a move made by 0.1.0, or to repair a script. It is tried like a move and needs your answer to a printed question the same way: `plan-upgrade` with no version named prints it. `scripts/check` says in one line, and stays green, when one of the three scripts on `main` is not the version's. With nothing to carry it refuses:
 
 ```
 land: refused: the project is on <version> and holds everything it hands over
@@ -160,7 +177,13 @@ node -e "new Intl.DateTimeFormat('en', { timeZone: 'Europe/Paris' }); console.lo
 
 ## Going back
 
-`land upgrade` to the earlier version, with your words. It carries that version's scripts and rule block, and is tried the same way. It is refused across a major.
+The same steps with the earlier version's number: you compare its hash and answer `yes`. It carries that version's scripts and rule block, and is tried the same way. It is refused across a major. The `plan-upgrade` of the version you are on prints the question:
+
+```bash
+node ~/.wideawake/versions/<the version you are on>/core/scripts/plan-upgrade.mjs <earlier version> --from <clone>
+```
+
+After a way back to 0.1.0, the way up is printed by the newer version's copy again, since 0.1.0 has none.
 
 ## Recovery
 
@@ -192,4 +215,4 @@ A killed landing also leaves folders in the temporary folder (`$TMPDIR`, or `/tm
 ~/.wideawake/versions/<version>/core/scripts/handover/land upgrade <version> --from <clone> -F <message file>
 ```
 
-In the `system` form the path is `/usr/local/lib/wideawake/<version>/core/scripts/handover/land`. Here `<version>` is the one `wideawake.yaml` names. The settle needs your answer first; the lead lands the question with the same script, `... handover/land pages`.
+In the `system` form the path is `/usr/local/lib/wideawake/<version>/core/scripts/handover/land`. Here `<version>` is the one `wideawake.yaml` names. The settle needs your answer first; `plan-upgrade` of that version prints the question, and the lead lands it with the same script, `... handover/land pages`.

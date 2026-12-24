@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { refTree, git, gitTry } from './tree.mjs';
-import { gitIn, treeId, headSha, diffNames, modeIn, treeWith, treeWithWorktree, mergeFile, porcelain } from './land-git.mjs';
+import { gitIn, treeId, diffNames, modeIn, treeWith, treeWithWorktree, mergeFile, porcelain } from './land-git.mjs';
 import { setRowCells, setBriefClosed } from './records.mjs';
 import { messageTrailers, mainRecords } from './words.mjs';
 import { norm } from './protected.mjs';
@@ -19,12 +19,13 @@ import { RULE_PAGE } from './rule-block.mjs';
 import { landOutside } from './land-outside.mjs';
 import { landInstall, parseInstall } from './land-install.mjs';
 import { landUpgrade, parseUpgrade } from './land-upgrade.mjs';
+import { NotPlain, commitOfBranch } from './main-ref.mjs';
 import { isUtf8, blobBytes, NOT_UTF8 } from './rule-place.mjs';
 import {
   PROJECT_FILE, Refusal, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireAfterCommit, landingDay, requireClean, loadBranch, mergeBase, requireNoAttribution, requireIndexIs, requirePinned,
   versionLinesRefusal,
   requireHeadIs, runRules, statusEdits, materialize, stage, commit, armCleanUndo, startMerge, finishMerge, composeMessage, withProtectedNote,
-  bodyTrailerKeys, noteFor, steps, safe, backOnMain, removeWritten, reportLeft,
+  bodyTrailerKeys, noteFor, steps, safe, backOnMain, mainBack, removeWritten, reportLeft,
 } from './landing.mjs';
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -223,13 +224,17 @@ export function pagePaths(c) {
 }
 
 // The branch that owns a stream, or null: a local stream/<s>, or a piece/<p> of the stream with
-// work that is not on main.
-function streamOwner(root, s, pieces) {
-  const own = (gitTry(root, 'rev-parse', '--verify', '-q', `refs/heads/stream/${s}^{commit}`) || '').trim();
-  if (own && gitTry(root, 'merge-base', '--is-ancestor', own, 'HEAD') === null) return `stream/${s}`;
-  for (const p of pieces) {
-    const tip = (gitTry(root, 'rev-parse', '--verify', '-q', `refs/heads/piece/${p}^{commit}`) || '').trim();
-    if (tip && gitTry(root, 'merge-base', '--is-ancestor', tip, 'HEAD') === null) return `piece/${p}`;
+// work that is not on main. A branch that is there and is not plain refuses, naming the page.
+function streamOwner(root, page, s, pieces) {
+  for (const name of [`stream/${s}`, ...[...pieces].map((p) => `piece/${p}`)]) {
+    let tip = null;
+    try {
+      tip = commitOfBranch((args) => git(root, ...args), name);
+    } catch (e) {
+      if (!(e instanceof NotPlain)) throw e;
+      refuse(`${page}: its owner cannot be told: ${e.message}`);
+    }
+    if (tip !== null && gitTry(root, 'merge-base', '--is-ancestor', tip, 'HEAD') === null) return name;
   }
   return null;
 }
@@ -263,8 +268,9 @@ export async function landPages(c) {
       }
     }
     for (const s of [...streams].sort()) {
-      const owner = streamOwner(root, s, pieces.get(s) ?? []);
-      if (owner) refuse(`${c.ctx.streamsDir}${s}.md belongs to ${owner}, which has work that is not on main`);
+      const page = `${c.ctx.streamsDir}${s}.md`;
+      const owner = streamOwner(root, page, s, pieces.get(s) ?? []);
+      if (owner) refuse(`${page} belongs to ${owner}, which has work that is not on main`);
     }
   }
   if (tree1 === c.mainTree) refuse('nothing to land');
@@ -314,7 +320,7 @@ export async function landPages(c) {
   });
   live.undo = steps(
     safe(() => backOnMain(root)),
-    () => headSha(root) !== c.head && gitTry(root, 'reset', '-q', '--soft', c.head),
+    safe(() => mainBack(c)),
     () => gitTry(root, 'read-tree', savedIndex),
     ...saved.map(([p, content]) => () => {
       if (content === undefined || !c.written.has(p)) return;

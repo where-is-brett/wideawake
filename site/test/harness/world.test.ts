@@ -114,3 +114,31 @@ test('/index.html is a 307 to /', async () => {
   expect(r.status).toBe(307);
   expect(r.headers.get('Location')).toBe('/');
 });
+
+/** What a world has of the second tap: the setting, the table, the state's word and the route's status. */
+const secondTap = async (w: World) => {
+  const state = (await (await get(w, '/api/state')).json()) as Record<string, unknown>;
+  const route = await post(w, '/api/answers/now', w.origin(HOST), { id: '0'.repeat(25) + '1' });
+  return {
+    setting: w.env.SEND_NOW,
+    table: w.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'releases'").get() !== undefined,
+    said: 'sendNow' in state ? state.sendNow : 'nothing',
+    route: route.status,
+  };
+};
+const NONE_OF_IT = { setting: undefined, table: false, said: 'nothing', route: 404 };
+
+test('the second tap comes with the look and answering on', async () => {
+  const look = await makeWorld({ answering: true, look: true });
+  expect(await secondTap(look)).toEqual({ setting: 'on', table: true, said: true, route: 200 });
+});
+
+test('without the look the world is what it is today', async () => {
+  expect(await secondTap(on)).toEqual(NONE_OF_IT);
+});
+
+test('the look with answering off, or registering, has no second tap', async () => {
+  for (const answering of ['off', 'register'] as const) {
+    expect(await secondTap(await makeWorld({ answering, look: true })), answering).toEqual(NONE_OF_IT);
+  }
+});

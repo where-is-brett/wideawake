@@ -125,6 +125,25 @@ A day is the day in your project's time zone.
 
 When the program is stopped it closes the chats first, for at most 5 seconds. A second signal stops it at once.
 
+## Starting it as a job
+
+A job that starts the program at login, in every account of the Mac, uses an entry of its own:
+
+```
+node mac/keeper-job.ts --list <absolute path of the machine's list>
+```
+
+It does the same as `mac/keeper.ts`, with two settings in the job's environment:
+
+| Setting | What it is |
+|---|---|
+| `WIDEAWAKE_UID` | The number of the account it works in, as `id -u` prints it. **It must be there.** In any other account the program ends at once, with 0, and does nothing |
+| `WIDEAWAKE_LOG` | The full path of the file its lines go to, in a folder that is there. When the file has grown over 262,144 bytes it is moved to the same name with `.1`, in the place of the one before. Without this setting the lines go to the output. The file must lie in that account's own home: a job without `WIDEAWAKE_UID` runs in every account, and the first one there would own the file |
+
+Let the job start it again only after an end that is not 0. A signal such as `kill` ends it with another number, so that it comes back. **To stop it, unload the job.**
+
+In this log a build that failed is told by the name of its error, by the number of a refusal, or by the place and the rule a list broke. It is never told by the error's own words: a path or a person's name could be among them. `wideawake build` shows you the whole. This holds for this file alone: Node prints an error that nobody caught, with its words, on the error output, so let the job send that to `/dev/null`.
+
 ## Keeping the Mac awake
 
 While a reply is being written the program asks the Mac not to go to sleep, with the system's own `caffeinate`. It goes on asking for up to a minute where the site does not take the finished reply, and stops 10 seconds after nothing is left to do. A reply the site has not taken by then is still sent, when the Mac is awake and the site answers.
@@ -133,7 +152,7 @@ It does not wake a Mac that sleeps, and it does not keep one awake to wait for m
 
 ## What the log says
 
-The program writes its log to its output: the time, the project's id, and a fixed line. A line never holds a message, a reply, a key or the words of a mistake in your own code. The lines that ask something of you:
+The program writes its log to its output, or to the file of `WIDEAWAKE_LOG`: the time, the project's id, and a fixed line. A line never holds a message, a reply, a key or the words of a mistake in your own code. The lines that ask something of you:
 
 | Line | What it means, and what to do |
 |---|---|
@@ -159,6 +178,8 @@ The program writes its log to its output: the time, the project's id, and a fixe
 | `the program cannot be started: its path holds "="` | The model's program lies in a folder with `=` in its name. Name another path in `WIDEAWAKE_PROGRAM` and start the program again |
 | `the wall broke: this program must be started anew` | See below |
 | `the Mac cannot be kept awake for the chat` | `caffeinate` ended early or could not be started. Said once. Replies are written all the same, unless the Mac goes to sleep |
+| `ends:` and a word | Only from the job's entry. A signal's name: something ended it, and the job starts it again. An error's name, perhaps with a code: a fault nobody caught, or a file of the program that is missing. If it comes back after each start, put the program in place again |
+| `ends: its Node is gone` | The program says this of itself too, with either entry: an upgrade took away the Node it runs on. Start it with the new one |
 | `the chat's part cannot be loaded` | The clone is not whole. Lists are built, and there is no chat |
 
 A fault that comes back with the same words is said once, not every 5 minutes. It is said again when the words change, or after a start that worked.

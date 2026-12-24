@@ -105,6 +105,63 @@ function loadKey(path: string, strict: boolean): KeyObject {
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** A second with nothing, and what was typed before the question is all read; input that goes on for the other is refused. */
+const QUIET_MS = 1000;
+const DROP_MS = 20_000;
+/** ^C as a key: a terminal set to give each key makes no signal of it. */
+const INTERRUPT = 3;
+
+/**
+ * Reads and drops what waits on a terminal, so that a yes typed before the question does not answer it. Key by key, so
+ * that a part of a line counts too. It goes by time and not by one look: sudo may stand between with a terminal of its
+ * own, and hands on what was typed when it gets to it. The terminal is then set as it was. False, and nothing may be
+ * asked, on ^C, when keys never stop coming, and when the terminal is gone or cannot be set.
+ */
+function dropTyped(input: typeof process.stdin): Promise<boolean> {
+  return new Promise((done) => {
+    let quiet: NodeJS.Timeout | undefined;
+    let most: NodeJS.Timeout | undefined;
+    let heard = 0;
+    let over = false;
+    const end = (go: boolean): void => {
+      if (over) return;
+      over = true;
+      clearTimeout(quiet);
+      clearTimeout(most);
+      input.off('data', typed).off('end', gone);
+      // What is typed from here on stays with the terminal until the line is read.
+      input.pause();
+      input.setRawMode(false);
+      done(go);
+    };
+    const gone = (): void => end(false);
+    const wait = (): void => {
+      clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        // A program that was stopped finds its time over before it has read what came: one more look at the input.
+        const before = heard;
+        setImmediate(() => {
+          if (heard === before) end(true);
+        });
+      }, QUIET_MS);
+    };
+    const typed = (keys: Buffer): void => {
+      heard += 1;
+      if (keys.includes(INTERRUPT)) end(false);
+      else wait();
+    };
+    // It stays for good: node says by an error event that a terminal cannot be set, also when it is set back, and one
+    // that nobody listens for ends the program where it stands.
+    input.on('error', gone);
+    input.setRawMode(true);
+    if (over) return;
+    input.on('data', typed).on('end', gone);
+    most = setTimeout(() => end(false), DROP_MS);
+    input.resume();
+    wait();
+  });
+}
+
 /** The first line of standard input, or '' at its end. */
 async function stdinLine(): Promise<string> {
   const rl = createInterface({ input: process.stdin, terminal: false });
@@ -301,6 +358,8 @@ async function runRecover(a: Extract<Parsed, { cmd: 'recover' }>, deps: CliDeps,
 
     out(`the candidate verifies: ${lines.length} lines, last seq ${last.seq}, head ${head}`);
     out(`new key fingerprint: ${newFp}`);
+    // Only a yes that answers the question counts. A pipe gives the one answer it has.
+    if (deps.readLine === undefined && process.stdin.isTTY && !(await dropTyped(process.stdin))) return refuse('not confirmed');
     out('type yes to append a key line for it and install this ledger');
     const answer = await (deps.readLine ?? stdinLine)();
     if (answer !== 'yes') return refuse('not confirmed');

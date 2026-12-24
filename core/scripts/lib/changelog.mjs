@@ -5,8 +5,9 @@
 //   Safe mid-piece: yes|no           at most one; absent is no
 //   Approved: <text>                 one, for a minor or major
 import fs from 'node:fs';
-import { hardGit } from './version.mjs';
-import { mainOf } from './main-ref.mjs';
+import { compareVersions, hardGit } from './version.mjs';
+import { quoted } from './fetch-hint.mjs';
+import { NO_MAIN, mainOf } from './main-ref.mjs';
 
 // No leading zero in any part of a version.
 const HEADING = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)) \((\d{4})-(\d{2})-(\d{2})\)$/;
@@ -93,15 +94,46 @@ export function readChangelog(text, opts) {
   return problems.length > 0 ? { value: null, problems } : { value, problems };
 }
 
+// The entries of a log that reads, after version `after` and up to `upTo`, newest first, each as the
+// log has it, from its heading to its last line.
+export function entryTexts(text, after, upTo) {
+  const found = [];
+  let cur = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    if (/^##(\s|$)/.test(line)) {
+      const version = HEADING.exec(line.slice(3))?.[1];
+      const wanted = version !== undefined && compareVersions(after, version) < 0 && compareVersions(version, upTo) <= 0;
+      cur = wanted ? { version, lines: [] } : null;
+      if (cur !== null) found.push(cur);
+    }
+    cur?.lines.push(line);
+  }
+  found.sort((a, b) => compareVersions(b.version, a.version));
+  return found.map(({ version, lines }) => ({ version, text: lines.join('\n').trimEnd() }));
+}
+
 // The entry for `version` on the repository's main, whatever is checked out or on other branches.
 export function entryOn(repo, version) {
-  const missing = { entry: null, problems: [`no change log entry for ${version} on ${repo}'s main`] };
-  let text;
+  const failed = (line) => ({ entry: null, problems: [line] });
+  // a pull brings an old main up to date; where there is no main, no pull helps
+  const missing = failed(`no change log entry for ${version} on ${repo}'s main; bring the clone up to date: git -C ${quoted(repo)} pull --ff-only --tags`);
+  const noMain = failed(`${repo} has no main to read the change log from; use a full clone, or a clone of the release's bundle`);
   try {
     // A folder inside some other repository is not itself a repository.
     const top = hardGit(repo, ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
-    if (fs.realpathSync.native(top) !== fs.realpathSync.native(repo)) return missing;
-    const commit = mainOf((args) => hardGit(repo, args));
+    if (fs.realpathSync.native(top) !== fs.realpathSync.native(repo)) return noMain;
+  } catch {
+    return noMain;
+  }
+  let commit;
+  try {
+    commit = mainOf((args) => hardGit(repo, args));
+  } catch (e) {
+    return e.message === NO_MAIN ? noMain : failed(`the change log on ${repo}'s main cannot be read: ${e.message}`);
+  }
+  let text;
+  try {
     text = hardGit(repo, ['show', `${commit}:${FILE}`]);
   } catch {
     return missing;

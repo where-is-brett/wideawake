@@ -9,11 +9,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
-import { mkTmp, sh, write, head, show, lockDir, makeRepo, landYaml, DOC, turn, brief, PRINCIPAL_ANSWER } from './land-kit.mjs';
+import { mkTmp, sh, write, head, show, lockDir, makeRepo, landYaml, DOC, turn, brief } from './land-kit.mjs';
+import { askMove } from './move-kit.mjs';
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
 import { PROJECT_CHECK, holdScripts, quickCommands as allQuick, shipped } from './handover-kit.mjs';
 import { HANDOVER } from '../lib/move.mjs';
 import { logUpgrade } from './sha256-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 
 export const LIMIT = { timeout: 600_000 };
 export const PAGE = '# Rules\n\nPlain text of the project.\n';
@@ -51,11 +53,10 @@ export const yamlOn = (version, hash, check) => landYaml({ check })
   .replace(/^wideawake: .*$/m, `wideawake: ${version}   # pinned here`)
   .replace(/^core_hash: .*$/m, `core_hash: ${hash}  # of that version`);
 export const pageFor = (yaml) => placeRuleBlock(PAGE, readProject(yaml).value).value;
-export const wordsFor = (name) => `Principal-words: ${name}#T1: "ship it" (2026-11-22)`;
+export const wordsFor = (name) => `Principal-words: ${name}#T1: "yes" (2026-11-22)`;
 
-export function answer(s, name, protectedPaths) {
-  const turns = [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths })];
-  write(s.dir, { [`docs/product/briefs/${name}.md`]: brief({ name, turns, state: 'closed' }) });
+export function answer(s, name, protectedPaths, { cur, to, hash }) {
+  askMove(s.dir, { move: cur === to ? 'settle' : 'version', cur, to, hash, protectedPaths, name, day: '2026-11-22' });
   fs.writeFileSync(s.msg, `Move to a version\n\n${wordsFor(name)}\n`);
 }
 
@@ -96,10 +97,10 @@ export function rig({
   }
   const s = {
     home, tmp, copy, before, upstream, dir: at, common: dir, from, to, yaml, hash,
-    env: { ...cleanEnvCarryingNothing(), HOME: home, TMPDIR: tmp },
+    env: { ...cleanEnvCarryingNothing(), HOME: home, TMPDIR: tmp, ...DEV_TOOLS },
     msg: path.join(mkTmp('msg-'), 'message.txt'),
   };
-  answer(s, 'order-form', protectedPaths);
+  answer(s, 'order-form', protectedPaths, { cur: from, to, hash: logged ?? copy.hash });
   return s;
 }
 export const settle = (o = {}) => rig({ from: '0.1.1', to: '0.1.1', edit: edits(quickCommands, noted), protectedPaths: SCRIPT_PATHS, ...o });
@@ -109,7 +110,7 @@ export const settle = (o = {}) => rig({ from: '0.1.1', to: '0.1.1', edit: edits(
 export const argv = (s, to = s.to) => ['upgrade', to, '--from', s.upstream, '-F', s.msg];
 export const landOf = (copy) => inVersion(copy.dir, 'land.mjs');
 export const run = (s, { copy = s.copy, cli = landOf(copy), to } = {}) => spawnSync(process.execPath, [cli, ...argv(s, to)], { cwd: s.dir, encoding: 'utf8', env: s.env, timeout: 300_000 });
-export const shellEnv = (s) => ({ PATH: '/usr/bin:/bin', HOME: s.home, TMPDIR: s.tmp });
+export const shellEnv = (s) => ({ PATH: '/usr/bin:/bin', HOME: s.home, TMPDIR: s.tmp, ...DEV_TOOLS });
 export const script = (s, name, args) => spawnSync(path.join(s.dir, 'scripts', name), args, { cwd: s.dir, encoding: 'utf8', env: shellEnv(s), timeout: 300_000 });
 
 // Every file of the checkout with its mode and bytes.

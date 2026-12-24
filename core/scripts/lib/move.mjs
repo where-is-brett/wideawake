@@ -8,6 +8,17 @@ import { readProject } from './project.mjs';
 import { norm } from './protected.mjs';
 import { RULE_PAGE } from './rule-block.mjs';
 import { NOT_UTF8, isUtf8, blobBytes } from './rule-place.mjs';
+import { mainRecords } from './words.mjs';
+
+// The pieces between plan confirmed and landed on main's tree, each once, sorted. A move to another
+// minor waits for them unless its change log entry says it need not.
+export function piecesInFlight(tree) {
+  const pieces = [];
+  for (const s of mainRecords(tree, tree).streams) {
+    for (const f of s.features) for (const r of f.rows) if (r.status === 'agreed' && r.plan) pieces.push(r.piece);
+  }
+  return [...new Set(pieces)].sort();
+}
 
 // The scripts a version hands to a project, under scripts/.
 export const HANDOVER = ['land', 'check', 'status'];
@@ -41,16 +52,24 @@ export function setVersionLines(text, version, hash) {
   return { value: out, problem: null };
 }
 
-// The scripts whose bytes or mode on the tree differ from the version's, or that are missing, as
-// edits that replace the file in the checkout. `files` is readVersion's, and holds all of them.
-export function scriptEdits(root, treeId, files) {
+// The names of the scripts that are missing on the tree, are not of mode 100755 there or hold other
+// bytes than the version's. `files` is readVersion's, and holds all of them. It reads only, and writes
+// no git object.
+export function staleScripts(root, treeId, files) {
   const tree = refTree(root, treeId);
-  const edits = new Map();
-  for (const name of HANDOVER) {
+  return HANDOVER.filter((name) => {
     const p = inProject(name);
+    if (modeIn(root, treeId, p)?.mode !== '100755') return true;
+    return !blobBytes(root, tree.oid(p)).equals(files.get(inVersion(name)).bytes);
+  });
+}
+
+// Those scripts, as edits that replace the file in the checkout.
+export function scriptEdits(root, treeId, files) {
+  const edits = new Map();
+  for (const name of staleScripts(root, treeId, files)) {
     const oid = writeBlob(root, files.get(inVersion(name)).bytes);
-    if (modeIn(root, treeId, p)?.mode === '100755' && tree.oid(p) === oid) continue;
-    edits.set(p, { oid, mode: '100755', replace: true });
+    edits.set(inProject(name), { oid, mode: '100755', replace: true });
   }
   return edits;
 }

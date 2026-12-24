@@ -51,8 +51,8 @@ const lines = (n: number) => Array.from({ length: n }, (_, i) => line(i));
 
 const example = (): Display => ({ ...structuredClone(exampleDisplay), built: { ...exampleDisplay.built, commit: 'a'.repeat(40) } });
 
-// Every kind of value the courier takes: a text, a number, null, an empty list, and the names that may be left out. It
-// refuses `heavy`, `reworked` and an item's `offersNone`, however short the list is.
+// A list of these kinds of value: a text, a number, null, an empty list, and names that may be left out. It holds no
+// `heavy`, `reworked` or item's `offersNone`.
 function everyKind(): Display {
   const d = realisticDisplay(12, 2);
   d.vocab.noneOption = 'None of these';

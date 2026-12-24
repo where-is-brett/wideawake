@@ -319,7 +319,10 @@ json_expect() {
 }
 
 # expected_type <kp>: REPLY is string, dictionary, array or empty, from the key path alone (numbers count as N).
-# Empty for a number or any other place.
+# Empty for a number or any other place. A place under heavy or reworked holds REPLY's type and nothing else, unless
+# place_of names it, and array reply holds its bounds, empty anywhere else: for a list or a text the least and most
+# entries or characters (a third number: the most bytes of the lines together), for a heavy entry's params the least
+# and most keys, and for an entry the keys it has.
 expected_type() {
   local -a seg
   local s
@@ -329,6 +332,21 @@ expected_type() {
     if [[ $s == (0|[1-9][0-9](#c0,3)) ]]; then norm+=(N); else norm+=($s); fi
   done
   REPLY=
+  reply=()
+  if [[ ${seg[1]} == (heavy|reworked) ]]; then
+    case ${(j:.:)norm} in
+      heavy) REPLY=array reply=(0 50) ;;
+      heavy.N) REPLY=dictionary reply=(action group key params project text title) ;;
+      heavy.N.params) REPLY=dictionary reply=(1 8) ;;
+      heavy.N.title) REPLY=string reply=(1 200) ;;
+      heavy.N.text) REPLY=array reply=(1 40 16384) ;;
+      heavy.N.text.N) REPLY=string reply=(1 8000) ;;
+      reworked) REPLY=array ;;
+      reworked.N) REPLY=dictionary reply=(day group id replacedBy replaces text) ;;
+      reworked.N.text) REPLY=string ;;
+    esac
+    return 0
+  fi
   if [[ ${seg[1]} == vocab ]]; then
     (( ${#seg} == 2 )) && REPLY=string
     (( ${#seg} == 1 )) && REPLY=dictionary
@@ -477,13 +495,21 @@ screen_text() {
 
 # ---- places and shapes ------------------------------------------------------------------
 
-# place_of <kp>: REPLY is ident, commit, time or day for a place held by shape, or empty.
+# place_of <kp>: for a place held by shape REPLY is ident (or null), ref (an ident and nothing else), true (only that
+# value), commit, time, day, hex64, action or name; otherwise empty.
 place_of() {
   case $1 in
     project.id|groups.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).id|items.(0|[1-9][0-9](#c0,3)).group|decided.(0|[1-9][0-9](#c0,3)).id|decided.(0|[1-9][0-9](#c0,3)).group|plan.now.id|plan.next.(0|[1-9][0-9](#c0,3)).id|plan.now.pieces.(0|[1-9][0-9](#c0,3)).id|plan.now.pieces.(0|[1-9][0-9](#c0,3)).group|plan.now.pieces.(0|[1-9][0-9](#c0,3)).waits.(0|[1-9][0-9](#c0,3))|plan.past.(0|[1-9][0-9](#c0,3)).id|plan.asks.(0|[1-9][0-9](#c0,3))) REPLY=ident ;;
     built.commit) REPLY=commit ;;
     built.at|usage.allowance.at) REPLY=time ;;
     groups.(0|[1-9][0-9](#c0,3)).news.(0|[1-9][0-9](#c0,3)).day|decided.(0|[1-9][0-9](#c0,3)).day|usage.weekStart|usage.outputByDay.(0|[1-9][0-9](#c0,3)).day|plan.past.(0|[1-9][0-9](#c0,3)).day) REPLY=day ;;
+    items.(0|[1-9][0-9](#c0,3)).offersNone) REPLY=true ;;
+    items.(0|[1-9][0-9](#c0,3)).replaces|reworked.(0|[1-9][0-9](#c0,3)).id|heavy.(0|[1-9][0-9](#c0,3)).project) REPLY=ref ;;
+    reworked.(0|[1-9][0-9](#c0,3)).(group|replaces|replacedBy)) REPLY=ident ;;
+    reworked.(0|[1-9][0-9](#c0,3)).day) REPLY=day ;;
+    heavy.(0|[1-9][0-9](#c0,3)).key) REPLY=hex64 ;;
+    heavy.(0|[1-9][0-9](#c0,3)).action) REPLY=action ;;
+    heavy.(0|[1-9][0-9](#c0,3)).group|heavy.(0|[1-9][0-9](#c0,3)).params.*) REPLY=name ;;
     *) REPLY= ;;
   esac
 }
@@ -511,12 +537,14 @@ number_fits() {
   esac
 }
 
-# shape_ok <kind> <value>: ident, commit, time, day, msgid, answerid, fingerprint, hex64, commit40, reason, pubkey,
-# rawsig, spki or certtime; the rules of ID_RE, COMMIT_RE, TIME_RE, DAY_RE, MESSAGE_ID_RE and the answering contract's
+# shape_ok <kind> <value>: ident (or ref), action, name, commit, time, day, msgid, answerid, fingerprint, hex64,
+# commit40, reason, pubkey, rawsig, spki or certtime; the rules of ID_RE, COMMIT_RE, TIME_RE, DAY_RE, MESSAGE_ID_RE and the answering contract's
 # shapes, with explicit ASCII ranges. A public key is 87 characters beginning B and then A to P (a first byte of exactly 0x04, an uncompressed point), a raw signature 86, an spki 122: the 26 bytes of the P-256 header and a first point byte of exactly 0x04, then 86 more, the last of them canonical (91 bytes leave four zero bits: A, Q, g or w).
 shape_ok() {
   case $1 in
-    ident) [[ $2 == [a-z0-9][a-z0-9._#-](#c0,95) ]] ;;
+    ident|ref) [[ $2 == [a-z0-9][a-z0-9._#-](#c0,95) ]] ;;
+    action) [[ $2 == [a-z][a-z0-9-](#c1,31) ]] ;;
+    name) [[ $2 == [A-Za-z0-9._#-](#c1,128) ]] ;;
     commit) [[ $2 == [0-9a-f](#c7,40) ]] ;;
     day) [[ $2 == [0-9](#c4)-[0-9](#c2)-[0-9](#c2) ]] ;;
     time) [[ $2 =~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})$' ]] ;;
@@ -745,8 +773,8 @@ table_text() {
 
 # table_read: fills DT and DV from one start. A place is named as walk names it. A value that is none of the
 # layout's gets the type bad, and a text plain_text does not decode gets string-asked: walk asks plutil for it.
-# A key that is not 1 to 40 letters is listed as -, so that walk refuses its dictionary, and the lines down to the end
-# of that dictionary are passed over. Returns 0; 1 for a line outside the layout; 2 past the deadline; 3 for more text
+# A key that is not 1 to 40 letters (in a heavy entry's params: letters and digits) is listed as -, so that walk
+# refuses its dictionary, and the lines down to the end of that dictionary are passed over. Returns 0; 1 for a line outside the layout; 2 past the deadline; 3 for more text
 # than TABLE_BYTES or more lines than 5,000 places can fill (three for an empty list, two for the root, one for format).
 table_read() {
   emulate -L zsh
@@ -799,7 +827,8 @@ table_read() {
     [[ $after != last && $line == ${ind}[^\ ]* ]] || return 1
     rest=${line#$ind}
     if [[ ${kind[d]} == dictionary ]]; then
-      if [[ $rest == '"'[A-Za-z](#c1,40)'" : '* ]]; then
+      if [[ $rest == '"'[A-Za-z](#c1,40)'" : '* ]] ||
+        [[ ${pth[d]} == heavy.(0|[1-9][0-9](#c0,3)).params && $rest == '"'[A-Za-z0-9](#c1,40)'" : '* ]]; then
         key=${${rest#\"}%%\"*}
         rest=${rest#*\" : }
         held[d]+=" $key"
@@ -836,7 +865,7 @@ table_read() {
         fi
         DV[$p]=$v ;;
       null) DT[$p]='(any)' ;;
-      true|false) DT[$p]=bool ;;
+      true|false) DT[$p]=bool DV[$p]=$rest ;;
       *)
         if [[ $rest == (|-)(0|[1-9][0-9]#)(|.[0-9]##)(|e[+-][0-9]##) ]]; then
           DT[$p]=number
@@ -851,12 +880,28 @@ table_read() {
 
 # ---- the display ------------------------------------------------------------------------
 
+# bytes_within <kp> <count> <most>: true when the texts of the list at kp are together at most that many bytes of UTF-8.
+bytes_within() {
+  emulate -L zsh
+  setopt no_unset no_multibyte
+  unsetopt err_return
+  local at
+  local -i i size=0
+  for ((i = 0; i < $2; i++)); do
+    at=$1.$i
+    (( size += ${#DV[$at]} ))
+  done
+  (( size <= $3 ))
+}
+
 # walk <kp> <depth>: one place in the display, read from the table. A place is held by shape; every other string is
 # screened. A number passes where one belongs, is refused where a text, a list or a dictionary belongs, and elsewhere is
-# screened as text.
+# screened as text. Of what only format 2 has, the places held by a word or a mirror, and vocab.noneOption, are refused when
+# format, the caller's, is not 2; a group's place and a decided entry's by, question and why pass on format 1 too and are
+# left to the site.
 walk() {
-  local kp=$1 depth=$2 ty want pk s n i k
-  local -a keys uniq
+  local kp=$1 depth=$2 ty want pk s n i k form
+  local -a keys uniq bound
   if (( ++NODES > 5000 )); then refuse $kp too-large; return 1; fi
   if (( EPOCHREALTIME > DEADLINE )); then refuse $kp late; return 1; fi
   ty=${DT[$kp]-}
@@ -869,11 +914,14 @@ walk() {
   esac
   expected_type $kp
   want=$REPLY
+  bound=("${reply[@]}")
   place_of $kp
   pk=$REPLY
+  if [[ $format != 2 ]] && [[ $pk == (true|ref) || $kp == vocab.noneOption ]]; then refuse $kp shape; return 1; fi
   if [[ -n $pk ]]; then
     case $ty in
       '(any)') [[ $pk == ident ]] || { refuse $kp shape; return 1 } ;;
+      bool) [[ $pk == true && ${DV[$kp]} == true ]] || { refuse $kp shape; return 1 } ;;
       string)
         shape_ok $pk "$s" || { refuse $kp shape; return 1 }
         ;;
@@ -881,9 +929,16 @@ walk() {
     esac
     return 0
   fi
+  if [[ $kp == ((heavy|reworked)(|.*)|vocab.noneOption) && $ty != "$want" ]]; then refuse $kp shape; return 1; fi
   case $ty in
     string)
       (( ${#s} <= 8000 )) || { refuse $kp too-long; return 1 }
+      if (( ${#bound} )); then
+        (( ${#s} >= bound[1] )) || { refuse $kp shape; return 1 }
+        (( ${#s} <= bound[2] )) || { refuse $kp too-long; return 1 }
+        # kept for the bytes of the lines together
+        DV[$kp]=$s
+      fi
       screen_into "$s"
       [[ -z $REPLY ]] || { refuse $kp $REPLY; return 1 }
       ;;
@@ -903,8 +958,17 @@ walk() {
       keys=(${=DV[$kp]})
       uniq=(${(u)keys})
       (( ${#uniq} == ${#keys} )) || { refuse $kp shape; return 1 }
+      form='^[A-Za-z]{1,40}$'
+      # Two bounds are a heavy entry's params; more are the keys of an entry.
+      if (( ${#bound} == 2 )); then
+        (( ${#keys} >= bound[1] && ${#keys} <= bound[2] )) || { refuse $kp shape; return 1 }
+        form='^[a-z][a-z0-9]{0,31}$'
+      elif (( ${#bound} )); then
+        uniq=(${(o)keys}) bound=(${(o)bound})
+        [[ "${uniq[*]}" == "${bound[*]}" ]] || { refuse $kp shape; return 1 }
+      fi
       for k in "${keys[@]}"; do
-        [[ $k =~ '^[A-Za-z]{1,40}$' ]] || { refuse $kp shape; return 1 }
+        [[ $k =~ $form ]] || { refuse $kp shape; return 1 }
       done
       # Past the budget at once: the first child certain to pass it is the one at place 5000 - NODES.
       if (( NODES + ${#keys} > 5000 )); then refuse $kp.${keys[5000 - NODES + 1]} too-large; return 1; fi
@@ -914,8 +978,14 @@ walk() {
       (( depth + 1 <= 6 )) || { refuse $kp shape; return 1 }
       n=${DV[$kp]}
       (( n <= 1000 )) || { refuse $kp shape; return 1 }
+      if (( ${#bound} )); then
+        (( n >= bound[1] && n <= bound[2] )) || { refuse $kp shape; return 1 }
+      fi
       if (( NODES + n > 5000 )); then refuse $kp.$(( 5000 - NODES )) too-large; return 1; fi
       for ((i = 0; i < n; i++)); do walk $kp.$i $((depth + 1)) || return 1; done
+      if (( ${#bound} == 3 )); then
+        bytes_within $kp $n ${bound[3]} || { refuse $kp too-long; return 1 }
+      fi
       ;;
     *) refuse $kp shape; return 1 ;;
   esac
@@ -940,6 +1010,8 @@ check_display() {
 
 typeset -gi NODES=0
 typeset -gF DEADLINE=0
+# When not 0, the end of the time a display's check has, set by a caller whose checks share it.
+typeset -gF CHECK_BY=0
 
 check_display_run() {
   emulate -L zsh
@@ -948,21 +1020,29 @@ check_display_run() {
   local k format=
   REFUSAL=
   NODES=0
-  (( DEADLINE = EPOCHREALTIME + STOP_DISPLAY ))
+  (( DEADLINE = CHECK_BY ? CHECK_BY : EPOCHREALTIME + STOP_DISPLAY ))
   check_open $1 display 1048576 || return 1
   # format is read from the file's own bytes: plutil writes 1.0 as 1. It is judged below.
   JF=-
   json_type $JF format && [[ $REPLY == integer ]] && json_string $JF format && format=$REPLY
   rewrite display 1048576 || return 1
-  local hasplan=0
+  if (( EPOCHREALTIME > DEADLINE )); then refuse display late; return 1; fi
+  local -a more=()
   if root_exact $JF format project built vocab groups items decided usage; then
     :
   elif root_exact $JF format project built vocab groups items decided usage plan; then
-    hasplan=1
-    [[ $format == 2 ]] || { refuse display shape; return 1 }
+    more=(plan)
   else
-    refuse display shape; return 1
+    # The eight are taken away once, then each of the other three that is there; nothing may be left.
+    local left next
+    left=$(setopt no_pipe_fail; print -rn -- $JB | rm_chain - format project built vocab groups items decided usage) ||
+      { refuse display shape; return 1 }
+    for k in plan heavy reworked; do
+      if next=$(setopt no_pipe_fail; print -rn -- $left | rm_chain - $k); then left=$next more+=($k); fi
+    done
+    [[ $left == '{}' ]] && (( ${#more} )) || { refuse display shape; return 1 }
   fi
+  (( ! ${#more} )) || [[ $format == 2 ]] || { refuse display shape; return 1 }
   [[ $format == (1|2) ]] || { refuse format shape; return 1 }
   table_read
   # Before the display is blamed for what the table holds, or does not, plutil is asked whether it still writes the
@@ -975,8 +1055,11 @@ check_display_run() {
     *) if layout_same; then refuse display shape; else refuse display plutil-layout; fi
       return 1 ;;
   esac
-  for k in project built vocab groups items decided usage; do walk $k 1 || return 1; done
-  (( hasplan )) && { walk plan 1 || return 1 }
+  # Each value is held by itself. What compares two places (a replaces and its mirror, equal ids, a group that exists,
+  # a heavy entry's project against the list's) is the site's to judge. So are a few single values: a character that is
+  # barred in a heavy title or text, the length of a title with emoji (the site counts UTF-16 units), a built.commit of
+  # fewer than 40 digits in format 2, and the names a decided by may hold.
+  for k in project built vocab groups items decided usage $more; do walk $k 1 || return 1; done
   return 0
 }
 
@@ -1543,6 +1626,7 @@ slurp() {
 }
 
 # put_file <file> <content>: creates or empties the file (mode 600) without following a link, then writes the content.
+# The caller quotes what can be empty, such as the bytes of a file: unquoted it is no argument, and that ends the run.
 put_file() {
   emulate -L zsh
   setopt no_unset extendedglob no_multibyte
@@ -1793,6 +1877,39 @@ display_is_mine() {
   return 1
 }
 
+# late_wait <bytes>: in the state folder; 0 when these bytes are in a pause, with their count of late runs in REPLY. After
+# three runs that the clock stopped, a display is tried again only after 2, 4, 8, 16 and then 30 minutes, counted from the
+# time of late-display.count. A time after now counts as due.
+late_wait() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local cur=$1 n
+  local -A st
+  local -a pauses=(2 4 8 16 30)
+  slurp late-display.json 1048577 && [[ $REPLY == "$cur" ]] || return 1
+  slurp late-display.count 20 || return 1
+  n=${REPLY//[[:space:]]/}
+  [[ $n == (0|[1-9][0-9](#c0,2)) ]] && (( n >= 3 )) || return 1
+  zstat -L -H st -- late-display.count 2>/dev/null || return 1
+  (( st[mtime] <= EPOCHSECONDS && EPOCHSECONDS < st[mtime] + 60 * pauses[n < 7 ? n - 2 : 5] )) || return 1
+  REPLY=$n
+  return 0
+}
+
+# drop_late_refusal: in the state folder. Bytes that refused-display.json and late-display.json both hold were refused for the
+# clock alone, since a refusal for anything else removes late-display.json: refused-display.json is removed.
+drop_late_refusal() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local late
+  slurp late-display.json 1048577 || return 0
+  late=$REPLY
+  slurp refused-display.json 1048577 && [[ $REPLY == "$late" ]] && rm -f refused-display.json
+  return 0
+}
+
 do_display() {
   emulate -L zsh
   setopt no_unset extendedglob no_multibyte
@@ -1800,6 +1917,8 @@ do_display() {
   local cur rc rule count
   local -a w
   DISPLAY_LOG=none
+  # whatever the spool holds, and before anything reads refused-display.json
+  enter state && drop_late_refusal
   enter spool || { WAITING_LOG=error:link; return 1 }
   slurp display.json 1048577
   rc=$?
@@ -1809,8 +1928,30 @@ do_display() {
   enter state || { WAITING_LOG=error:link; return 1 }
   slurp sent-display.json 1048577 && [[ $REPLY == "$cur" ]] && { DISPLAY_LOG=same; return 0 }
   slurp refused-display.json 1048577 && [[ $REPLY == "$cur" ]] && { DISPLAY_LOG=same; return 0 }
-  put_file .send $cur || { DISPLAY_LOG=refused:display:link; return 0 }
-  if ! check_display .send || ! display_is_mine; then
+  late_wait "$cur" && { DISPLAY_LOG=late:$REPLY; return 0 }
+  put_file .send "$cur" || { DISPLAY_LOG=refused:display:link; return 0 }
+  # One start of plutil that fails reads like a wrong shape, at whatever place it was asked for: the two checks are one
+  # attempt, a shape refusal is attempted once more, and the second answer counts. Both attempts have one time of
+  # STOP_DISPLAY seconds between them: a second one that does not start in it, is stopped by it, or ends past it with a shape
+  # refusal is late, at the first one's place. Another refusal it finds past the end stands.
+  local first
+  local -F CHECK_BY=0
+  (( CHECK_BY = EPOCHREALTIME + STOP_DISPLAY ))
+  check_display .send && display_is_mine
+  rc=$?
+  if (( rc )) && [[ $REFUSAL == *' shape' && -f .send && ! -L .send ]]; then
+    first=$REFUSAL
+    if (( EPOCHREALTIME < CHECK_BY )); then
+      check_display .send && display_is_mine
+      rc=$?
+      if (( rc )) && { [[ $REFUSAL == *' late' ]] || { [[ $REFUSAL == *' shape' ]] && (( EPOCHREALTIME > CHECK_BY )) } }; then
+        REFUSAL="${first% shape} late"
+      fi
+    else
+      REFUSAL="${first% shape} late"
+    fi
+  fi
+  if (( rc )); then
     SENT=
     DISPLAY_LOG=refused:$(refusal_text)
     # A refusal the file itself caused (.send is now a link or not a plain file) says nothing about the display: nothing is recorded.
@@ -1820,33 +1961,34 @@ do_display() {
     # A changed layout says nothing about the display either: the same one goes out once the reader fits.
     [[ $rule == plutil-layout ]] && return 0
     if [[ $rule == late ]]; then
-      # A display the clock stopped is tried again; the third run in a row that it stops is remembered.
+      # A display the clock stopped is tried again and never remembered as refused: the runs in a row that it stops are
+      # counted, up to 999, and from the third the pauses of late_wait lie between them.
       count=1
       if slurp late-display.json 1048577 && [[ $REPLY == "$cur" ]]; then
         slurp late-display.count 20
         [[ ${REPLY//[[:space:]]/} == (0|[1-9][0-9](#c0,2)) ]] && count=$(( ${REPLY//[[:space:]]/} + 1 ))
       fi
+      (( count > 999 )) && count=999
       # The count goes first: a stop between the two writes leaves a count beside another display's bytes, which restarts it.
-      if put_file late-display.count $count; then
-        put_file late-display.json $cur
-        (( count >= 3 )) && put_file refused-display.json $cur
-      fi
+      put_file late-display.count $count && put_file late-display.json "$cur"
     else
       rm -f late-display.count late-display.json
-      put_file refused-display.json $cur
+      put_file refused-display.json "$cur"
     fi
     return 0
   fi
+  # The list passed the check, so the late runs in a row are over, whatever the site answers.
+  rm -f late-display.count late-display.json
   # What is sent is the text that was checked; sent-display.json and refused-display.json keep the file's own bytes.
-  if ! put_file .send $SENT; then SENT=; DISPLAY_LOG=refused:display:link; return 0; fi
+  if ! put_file .send "$SENT"; then SENT=; DISPLAY_LOG=refused:display:link; return 0; fi
   SENT=
   OUT=.resp
   call PUT display .send
   enter state || { WAITING_LOG=error:link; return 1 }
   case $CODE in
-    204) rm -f late-display.count late-display.json; put_file sent-display.json $cur; DISPLAY_LOG=sent ;;
+    204) put_file sent-display.json "$cur"; DISPLAY_LOG=sent ;;
     401|403|429) DISPLAY_LOG=status:$CODE; return 1 ;;
-    400|404|409|413|422) rm -f late-display.count late-display.json; put_file refused-display.json $cur; DISPLAY_LOG=status:$CODE ;;
+    400|404|409|413|422) put_file refused-display.json "$cur"; DISPLAY_LOG=status:$CODE ;;
     *) DISPLAY_LOG=status:$CODE ;;
   esac
   return 0
@@ -1883,7 +2025,7 @@ do_outbox() {
     body=$REPLY
     enter state || { OUTBOX_LOG=$sent/$(( kept + 1 ))/$dropped; WAITING_LOG=error:link; return 1 }
     # .send cannot be written (a link, a folder or a FIFO was put there): the file is kept and the run stops.
-    if ! put_file .send $body; then (( kept++ )); stopped=1; halted=1; continue; fi
+    if ! put_file .send "$body"; then (( kept++ )); stopped=1; halted=1; continue; fi
     rule=
     if ! check_body .send $kind; then
       # A refusal the file itself caused (.send is now a link or not a plain file) says nothing about this outbox file: it is kept and the run stops.
@@ -1910,7 +2052,7 @@ do_outbox() {
       continue
     fi
     # What is sent is the text that was checked. A .send that cannot be written is as above.
-    if ! put_file .send $SENT; then SENT=; (( kept++ )); stopped=1; halted=1; continue; fi
+    if ! put_file .send "$SENT"; then SENT=; (( kept++ )); stopped=1; halted=1; continue; fi
     SENT=
     OUT=.resp
     call POST $route .send
@@ -1968,6 +2110,62 @@ flags_changed() {
   return 1
 }
 
+# handled_time <id>: REPLY is the flag time that project's wake last acted on, the first number in its state/wake-handled: 0
+# when there is no file, it is a link or not a plain file, the state folder is a link, its content has another shape, or the
+# time is more than a minute ahead of now. The shape and the minute are the wake's. The wake also refuses a file that is not
+# the account's, which is not looked at here, and it refuses a link, which reads as 0 here. The file is only read.
+handled_time() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local state=${L_SPOOL[$1]}/state data first
+  REPLY=0
+  [[ ! -L $state ]] || return 0
+  slurp $state/wake-handled 64 || { REPLY=0; return 0 }
+  data=${REPLY%$'\n'}
+  REPLY=0
+  (( ${#data} >= 3 && ${#data} <= 47 )) && [[ $data == [0-9]##' '[0-9]##(' '[0-9]##)(#c0,1) ]] || return 0
+  first=${data%% *}
+  # a number too long for the shell's arithmetic is far ahead of any clock
+  (( ${#first} <= 18 )) || return 0
+  (( first <= EPOCHSECONDS + 60 )) && REPLY=$first
+  return 0
+}
+
+# flags_due <seconds ahead>: returns 0 when a project's flag is newer than the machine's own flag, so a change that no run saw
+# is not lost. A project's flag counts when it is a plain file, no link, with a time at most that many seconds ahead of now;
+# zsh's -nt tells two times within one second apart. A machine's flag that is a link or not a plain file is never due, since
+# it is not written; one with a time after now counts as older than every flag. With no machine's flag, a
+# project's flag is due when it is newer than the time its wake has handled.
+flags_due() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  unsetopt err_return
+  local ahead=$1 mine=$M_P/flag id theirs
+  local -A st mst
+  local have=0 future=0
+  [[ ! -L $mine ]] || return 1
+  if [[ -e $mine ]]; then
+    [[ -f $mine ]] && zstat -L -H mst -- $mine 2>/dev/null || return 1
+    have=1
+    (( mst[mtime] > EPOCHSECONDS )) && future=1
+  fi
+  for id in $L_IDS; do
+    theirs=${L_SPOOL[$id]}/spool/flag
+    [[ -f $theirs && ! -L $theirs ]] || continue
+    zstat -L -H st -- $theirs 2>/dev/null || continue
+    (( st[mtime] <= EPOCHSECONDS + ahead )) || continue
+    if (( have )); then
+      (( future )) && return 0
+      [[ $theirs -nt $mine ]] && return 0
+    else
+      handled_time $id
+      (( st[mtime] > REPLY )) && return 0
+    fi
+  done
+  return 1
+}
+
 # machine_flag_due <status>...: returns 0 when the machine's flag is to be written: a child ended with RAISED_STATUS, or a project flag is newer than
 # its mark, whatever the statuses (a child that was killed after it raised its flag has no say).
 machine_flag_due() {
@@ -1979,8 +2177,9 @@ machine_flag_due() {
   flags_changed
 }
 
-# machine_flag: writes waiting to the machine's own flag (M_P/flag). Only the parent calls it: once for each project flag change it sees while the
-# children run, and once more after the last has ended when machine_flag_due says a change was not yet written. The folder is
+# machine_flag: writes waiting to the machine's own flag (M_P/flag). Only the parent calls it: before the children start when flags_due says so,
+# once for each project flag change it sees while they run, and once more after the last has ended when machine_flag_due or flags_due
+# says a change was not yet written. The folder is
 # entered by its physical path and compared with the device and inode the run recorded; a link, at the folder or at the flag, is refused.
 # It leaves the working directory in the machine folder.
 machine_flag() {
@@ -2040,7 +2239,7 @@ held_call() {
   local -a ask=()
   [[ $S_HEAVY == on ]] && ask=(-H 'Wideawake-Heavy: 1')
   call GET waiting '' -H 'Wideawake-Courier: 2' $ask -H "Wideawake-Wake: $WAKE" $more --max-filesize 4096
-  put_file .wait-code $CODE
+  put_file .wait-code "$CODE"
 }
 
 # first_err <log name>...: remembers the first error each log held, so a later success does not hide it.
@@ -2067,7 +2266,7 @@ snap_local() {
   return 0
 }
 
-# local_due: 0 when the outbox has a file the last round did not see, or display.json is new and is not the last one sent (or refused).
+# local_due: 0 when the outbox has a file the last round did not see, or display.json is new and is not the last one sent (or refused), and is not in a pause.
 local_due() {
   emulate -L zsh
   setopt no_unset extendedglob no_multibyte
@@ -2084,6 +2283,7 @@ local_due() {
   enter state || return 1
   slurp sent-display.json 1048577 && [[ $REPLY == "$cur" ]] && return 1
   slurp refused-display.json 1048577 && [[ $REPLY == "$cur" ]] && return 1
+  late_wait "$cur" && return 1
   return 0
 }
 
@@ -2098,7 +2298,7 @@ local_round() {
   snap_local
   OUTBOX_LOG=0/0/0
   if do_display && do_outbox; then :; else LOCAL_FAILED=1; fi
-  [[ $DISPLAY_LOG == (none|same) ]] && DISPLAY_LOG=$d
+  [[ $DISPLAY_LOG == (none|same|late:*) ]] && DISPLAY_LOG=$d
   # the outbox counts of the run's rounds add up
   a=(${(s:/:)o})
   b=(${(s:/:)OUTBOX_LOG})
@@ -2222,7 +2422,7 @@ do_waits() {
   [[ -n ${ERRS[HEAVY_LOG]-} ]] || (( ${#HV_RUN_IDS} == 0 )) || HEAVY_LOG=${#${(u)HV_RUN_IDS}}
   # wait-seq is the last waiting answer's seq, kept only when nothing failed that concerns what arrives
   if [[ -n $LAST_SEQ ]] && (( LOCAL_FAILED == 0 )) && logs_clean; then
-    enter state && put_file wait-seq $LAST_SEQ
+    enter state && put_file wait-seq "$LAST_SEQ"
   fi
   return 0
 }
@@ -2270,7 +2470,7 @@ do_waiting() {
     json_string - messages.$i.id || { WAITING_LOG=error:shape; return 0 }
     ids+=($REPLY)
   done
-  deliver_bytes $JB inbox.json || { WAITING_LOG=error:link; enter state && rm -f .inbox; return 0 }
+  deliver_bytes "$JB" inbox.json || { WAITING_LOG=error:link; enter state && rm -f .inbox; return 0 }
   WAITING_LOG=$n
   enter state || return 1
   rm -f .inbox
@@ -2344,7 +2544,7 @@ do_answers_run() {
     for i in ${(On)heldA}; do keys+=(answers.$i); done
     for j in ${(On)heldS}; do keys+=(sessions.$j); done
     left=$(setopt no_pipe_fail; print -rn -- $JB | rm_chain - $keys) || { ANSWERS_LOG=refused:answers:shape; HELD_LOG=0; return 0 }
-    put_file .held $left || { ANSWERS_LOG=error:link; HELD_LOG=0; return 0 }
+    put_file .held "$left" || { ANSWERS_LOG=error:link; HELD_LOG=0; return 0 }
     JB=$left
     if ! check_answers -; then
       ANSWERS_LOG=refused:$(refusal_text)
@@ -2352,7 +2552,7 @@ do_answers_run() {
       return 0
     fi
   fi
-  deliver_bytes $JB answers.json || { ANSWERS_LOG=error:link; HELD_LOG=0; return 0 }
+  deliver_bytes "$JB" answers.json || { ANSWERS_LOG=error:link; HELD_LOG=0; return 0 }
   ANSWERS_LOG=${#carried}
   ANS_IDS+=($carried)
   # Every delivered id not yet flagged is flagged, as for messages. A folder that cannot be entered does not stop the run.
@@ -2404,7 +2604,7 @@ do_heavy_run() {
   if (( n == 0 )); then HEAVY_LOG=0; return 0; fi
   ids=($HEAVY_IDS)
   for ((i = 1; i <= n; i++)); do
-    deliver_bytes ${HEAVY_BYTES[i]} ${HEAVY_IDS[i]}.json spool/heavy || { HEAVY_LOG=error:link; return 0 }
+    deliver_bytes "${HEAVY_BYTES[i]}" ${HEAVY_IDS[i]}.json spool/heavy || { HEAVY_LOG=error:link; return 0 }
   done
   flag_ids tap $ids
   enter state || { HEAVY_LOG=error:link; return 0 }
@@ -2451,7 +2651,7 @@ do_pending_run() {
     PENDING_LOG=refused:$(refusal_text)
     return 0
   fi
-  if deliver_bytes $JB pending-key.json; then PENDING_LOG=1; else PENDING_LOG=error:link; fi
+  if deliver_bytes "$JB" pending-key.json; then PENDING_LOG=1; else PENDING_LOG=error:link; fi
   return 0
 }
 
@@ -2546,7 +2746,7 @@ run_list() {
   emulate -L zsh
   setopt no_unset extendedglob no_bg_nice no_notify no_monitor no_multibyte
   unsetopt err_return
-  local id pid fd s ok=refused n=0 skipped=none
+  local id pid fd s ok=refused n=0 skipped=none ahead=60
   local -a statuses
   local -A st left status_of first
   dir_ok $S_BASE . && dir_ok $S_BASE/log log || return 0
@@ -2567,6 +2767,14 @@ run_list() {
     phys_overlap
     n=${#L_IDS}
     (( ${#L_SKIP} == 0 )) || skipped=${(j:,:)L_SKIP}
+    # A project flag that changed since the machine flag was written, with no run looking, is written first. A flag stamped up to
+    # a minute ahead of now stays newer than the machine flag, so each run writes it here until the clock has passed it, and
+    # once more at its end when the clock passes it during the run: the wake may tell the lead more than once of such a
+    # change. The marks are taken after the write, so any other change is not written twice.
+    if flags_due 60; then
+      machine_flag
+      ahead=0
+    fi
     flags_mark
     first=("${(@kv)FLAG_MARK}")
     for id in $L_IDS; do
@@ -2603,7 +2811,8 @@ run_list() {
       (( s == RAISED_STATUS && ${FLAG_MARK[$id]-0} != ${first[$id]-0} )) && s=0
       statuses+=($s)
     done
-    ! machine_flag_due $statuses || machine_flag
+    # flags_due finds a change after the last poll within the same second as its mark, which the marks do not show.
+    if machine_flag_due $statuses || flags_due $ahead; then machine_flag; fi
   fi
   local ts
   TZ=UTC strftime -s ts '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS

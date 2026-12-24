@@ -4,18 +4,13 @@
 // here holds a face, and its one time is the mark's.
 
 import { h } from '../h.js';
-import { TAP_GUARD_MS, cardKind, chatOn, offers } from '../model.js';
+import { TAP_GUARD_MS, cardKind, chatOn, offers, sendNowOn } from '../model.js';
+import { AGAIN_WORDS, againFace, pressesOf, tapAgain } from '../send-again.js';
 import { confirmFace, confirmTap, holdPrepared, isOpenView, noneOffer, openChatAfterNone, openView, ready, tapOk, tickOf } from '../view-confirm.js';
 import { aboveMoved } from '../view-held.js';
 
 /** @typedef {import('../model.js').State} State */
 /** @typedef {import('../view-confirm.js').OpenView} OpenView */
-
-/** How far the pointer may go between down and up, short of which the press is a tap. */
-const MOVED_PX = 10;
-/** How long after its pointerup a click is still that press's own. */
-const OWN_CLICK_MS = 500;
-const AGAIN = 'Tap again to send';
 
 /**
  * With Undo off, the first tap's answer and time, with what stood then: the hash, the count of leavings and the refusal
@@ -24,14 +19,7 @@ const AGAIN = 'Tap again to send';
  * @type {WeakMap<OpenView, Mark>}
  */
 const marks = new WeakMap();
-/**
- * The pointer's last press on one of the view's answers: `downAt` on the mark's clock, `ok` whether the guard let a tap
- * through then, `up` once it has lifted, `farUp` when it ended away from where it began. Held on the view object, so that
- * it outlives a redraw and passes to no other decision; its key keeps it from another answer.
- * @typedef {{ key: string, x: number, y: number, downAt: number, ok: boolean, up: boolean, farUp: number | null }} Press
- * @type {WeakMap<OpenView, Press>}
- */
-const presses = new WeakMap();
+const presses = pressesOf(tapOk);
 /** Whether each view's answers were last drawn with room for the words. @type {WeakMap<OpenView, boolean>} */
 const rooms = new WeakMap();
 /** Each drawn block's paint. @type {WeakMap<Element, () => void>} */
@@ -57,6 +45,21 @@ export function freshView(state, id, place) {
 
 /** Whether a first tap's mark stands on the view, as its last painting left it. @param {OpenView} view */
 export const marked = (view) => marks.has(view);
+
+/**
+ * With `setClass`, writes only what changes: a button's name is then not read out again at every paint.
+ * @param {Element} node @param {string} name @param {string | null} value
+ */
+function setAttr(node, name, value) {
+  if (node.getAttribute(name) === value) return;
+  if (value === null) node.removeAttribute(name);
+  else node.setAttribute(name, value);
+}
+
+/** @param {Element} node @param {string} name @param {boolean} on */
+function setClass(node, name, on) {
+  if (node.classList.contains(name) !== on) node.classList.toggle(name, on);
+}
 
 /** @param {Element} node */
 function hide(node) {
@@ -152,39 +155,18 @@ export function dressAnswers(root, state, view, redraw) {
       h('span', { class: 'option-text' }, offer.text),
       recommended ? h('span', { class: 'pill' }, 'Recommended') : null,
     );
-    const pressed = () => {
-      const press = presses.get(view);
-      return press?.key === offer.key ? press : null;
-    };
-    b.addEventListener('pointerdown', (e) => {
-      const at = /** @type {MouseEvent} */ (e);
-      presses.set(view, { key: offer.key, x: at.clientX, y: at.clientY, downAt: Date.now(), ok: tapOk(), up: false, farUp: null });
-    });
-    b.addEventListener('pointerup', (e) => {
-      const at = /** @type {MouseEvent} */ (e);
-      const press = pressed();
-      if (press === null) return;
-      press.up = true;
-      if (Math.hypot(at.clientX - press.x, at.clientY - press.y) >= MOVED_PX) press.farUp = at.timeStamp;
-    });
-    b.addEventListener('pointercancel', () => presses.delete(view));
-    b.addEventListener('keydown', (e) => {
-      // A key's click has no press of its own, whatever an earlier one did.
-      presses.delete(view);
-      // A held key repeats its click: only the first is a touch.
-      const at = /** @type {KeyboardEvent} */ (e);
-      if (at.repeat && (at.key === 'Enter' || at.key === ' ')) e.preventDefault();
-    });
+    presses.on(b, view, offer.key);
     b.addEventListener('click', (e) => {
-      const own = pressed();
-      const far = own !== null && own.farUp !== null && e.timeStamp - own.farUp < OWN_CLICK_MS;
-      // When this touch began. A press that ended far off and is past its click's time is not this click's.
-      const begun = own !== null && own.farUp === null ? own.downAt : Date.now();
-      // A press still held down is not this click's to end: its own click is yet to come.
-      if (own === null || own.up) presses.delete(view);
-      // The finger came down on what had only just come.
-      const early = own !== null && own.up && own.farUp === null && !own.ok;
-      if (far || early || !isOpenView(view) || tickOf(view).locked || !tapOk()) return;
+      const { begun, early, far } = presses.take(e, view, offer.key);
+      if (far || !isOpenView(view)) return;
+      // The second tap has its own clock: the chosen answer is locked, and the shared guard may be running.
+      const tick = tickOf(view);
+      if (tick.locked && tick.key === offer.key && againFace(view.itemId, view.key) === 'again') {
+        tapAgain(view.itemId, begun);
+        return;
+      }
+      // `early`: the finger came down on what had only just come.
+      if (early || tick.locked || !tapOk()) return;
       // This tap only asks: the answer needs a tap of its own.
       if (failed()) return askAgain();
       // A confirming answer is never sent from the card: its screen opens, on today's conditions.
@@ -221,30 +203,40 @@ export function dressAnswers(root, state, view, redraw) {
     const row = root.querySelector('.row-a');
     if (row !== null) hide(row);
     const tick = tickOf(view);
+    // Only a locked chosen answer takes the second tap.
+    const chosen = tick.locked ? tick.key : null;
+    const face = againFace(view.itemId, chosen === null ? null : view.key);
     // Where a tap would ask again, the answers are not shown as dead.
     const dead = tick.locked || (!ready(view) && !failed());
     const mark = markNow();
-    const room = view.wait === 0 && cardKind(view.item, state) === 'tap';
+    // With Undo off there is nothing to send sooner. One being sent keeps "Sending now", whatever a newer state says.
+    const sends = (sendNowOn(state) && view.wait !== 0) || face !== null;
+    const room = sends || (view.wait === 0 && cardKind(view.item, state) === 'tap');
     // The room coming or going moves the answers under the finger, where today's face may see no change.
     if (rooms.has(view) && rooms.get(view) !== room) aboveMoved();
     rooms.set(view, room);
     for (const b of buttons) {
-      // The words stand in every button, unseen, so that a mark coming or going moves nothing.
+      const key = b.getAttribute('data-key');
+      const own = key === chosen ? face : null;
+      const waits = mark !== null && mark.key === key;
+      setClass(b, 'plain-marked', waits);
+      // The words stand in every button, unseen, so that their coming or going moves nothing.
       let again = b.querySelector('.plain-again');
       if (!room) again?.remove();
-      else if (again === null) b.append((again = h('span', { class: 'plain-again' }, AGAIN)));
-      const waits = mark !== null && mark.key === b.getAttribute('data-key');
-      b.classList.toggle('plain-marked', waits);
-      if (waits) again?.removeAttribute('aria-hidden');
-      else again?.setAttribute('aria-hidden', 'true');
+      else {
+        if (again === null) b.append((again = h('span', { class: 'plain-again' }, AGAIN_WORDS.again)));
+        const words = AGAIN_WORDS[own ?? 'again'];
+        if (again.textContent !== words) again.textContent = words;
+        // Keeps the room of the longer words while the shorter ones stand.
+        setAttr(again, 'data-room', sends ? AGAIN_WORDS.again : null);
+        setAttr(again, 'aria-hidden', waits || own !== null ? null : 'true');
+      }
       // Marked only while the engine locks the answers: otherwise the view's selection says nothing.
-      const marked = tick.locked && tick.key === b.getAttribute('data-key');
-      b.classList.toggle('selected', marked);
-      if (marked) b.setAttribute('aria-pressed', 'true');
-      else b.removeAttribute('aria-pressed');
+      const marked = key === chosen;
+      setClass(b, 'selected', marked);
+      setAttr(b, 'aria-pressed', marked ? 'true' : null);
       // Not `disabled`, which would take the focus away.
-      if (dead) b.setAttribute('aria-disabled', 'true');
-      else b.removeAttribute('aria-disabled');
+      setAttr(b, 'aria-disabled', own !== 'again' && dead ? 'true' : null);
       const ticked = b.querySelector('.selected-mark');
       if (!marked) ticked?.remove();
       else if (ticked === null) b.prepend(h('span', { class: 'selected-mark', 'aria-hidden': 'true' }, '✓'));

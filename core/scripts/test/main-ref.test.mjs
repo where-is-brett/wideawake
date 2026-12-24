@@ -160,7 +160,9 @@ for (const [what, bend, why] of BENDS) {
     bend(repo, older);
     const got = entryOn(repo, '0.1.0');
     assert.equal(got.entry, null);
-    assert.deepEqual(got.problems, [`no change log entry for 0.1.0 on ${repo}'s main`]);
+    const line = why === NO_MAIN ? `${repo} has no main to read the change log from; ` : `the change log on ${repo}'s main cannot be read: ${why}`;
+    assert.equal(got.problems.length, 1);
+    assert.ok(got.problems[0].startsWith(line), got.problems[0]);
   });
 }
 

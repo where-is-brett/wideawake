@@ -8,6 +8,7 @@ import { h, nothingHere } from './h.js';
 import { FINGERPRINT_RE } from './contract.js';
 import { move } from './motion.js';
 import { W37, useAboveMoved, useStripMoved, w31 } from './view-held.js';
+import { againMoved } from './send-again.js';
 
 /** @typedef {import('./model.js').State} State */
 /** @typedef {import('../../../format/display.ts').Item} Item */
@@ -644,8 +645,14 @@ export function showFace(face) {
   if (guard === null || guard.face !== face) guard = { face, at: Date.now() };
 }
 
-/** Starts the guard's time again, keeping its face: the bar changed under the principal's finger (a strip added, removed or swapped). With no face held there is nothing to restart. */
+/** Starts the guard's time again, keeping its face, and the second tap's: what stands under the principal's finger moved. With no face held only the second tap's has anything to restart. */
 export function restartGuard() {
+  restartGuardOnly();
+  againMoved();
+}
+
+/** `restartGuard` without the second tap's time: for the strip, and for a send that settles. Neither moves the answers. */
+export function restartGuardOnly() {
   if (guard !== null) guard = { face: guard.face, at: Date.now() };
 }
 
@@ -683,7 +690,7 @@ if (typeof window !== 'undefined') {
 
 // A strip added, removed or swapped restarts the guard, and the screen's padding follows once the strip is in place.
 useStripMoved(() => {
-  restartGuard();
+  restartGuardOnly();
   queueMicrotask(padForStrip);
 });
 

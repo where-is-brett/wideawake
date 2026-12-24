@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { exampleDisplay } from '../../format/example-display.ts';
@@ -211,9 +211,13 @@ describe('U1: late-display.count holding something other than digits', { timeout
   it('three digits are the most: 999 is a count, 1000 is not', () => {
     const a = stage1World();
     plant(a, '999');
+    // 999 is in its pause of 30 minutes until the count's time is older than that.
+    const before = Date.now() / 1000 - 3600;
+    utimesSync(join(a.state, 'late-display.count'), before, before);
     lateRun(a);
-    expect(a.stateFile('late-display.count')).toBe('1000');
-    expect(a.stateFile('refused-display.json')).toBe(JSON.stringify(exampleDisplay));
+    expect(a.field('display')).toMatch(/^refused:\S+:late$/);
+    expect(a.stateFile('late-display.count')).toBe('999');
+    expect(a.stateFile('refused-display.json')).toBeUndefined();
     const b = stage1World();
     plant(b, '1000');
     lateRun(b);

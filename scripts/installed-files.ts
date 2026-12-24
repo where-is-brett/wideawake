@@ -32,7 +32,7 @@ export const ALLOWED_PROGRAMS = [
   '/bin/zsh', '/usr/bin/curl', '/usr/bin/security', '/usr/bin/plutil', '/usr/bin/env', '/bin/launchctl',
   '/usr/bin/id', '/usr/bin/stat', '/bin/mv', '/bin/mkdir', '/bin/chmod', '/usr/sbin/chown', '/sbin/sha256',
   '/usr/bin/sudo', '/bin/cp', '/bin/rm', '/bin/ln', '/bin/date', '/usr/bin/osascript', '/usr/bin/mktemp',
-  '/bin/test',
+  '/bin/test', '/bin/sync',
 ];
 // The folders of the fixed PATH, which may be named as folders.
 export const PATH_FOLDERS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];

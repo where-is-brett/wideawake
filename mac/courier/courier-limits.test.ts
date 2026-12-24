@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exampleDisplay } from '../../format/example-display.ts';
@@ -182,20 +182,25 @@ describe('a display the clock stops', () => {
     expect(w.st('late-display.count')).toBeUndefined();
   }, 120_000);
 
-  it('a display late three times running is remembered', () => {
+  it('a display late three times running is not remembered, and is sent when its pause is over', () => {
     const w = world();
     w.display();
-    for (const n of [1, 2]) {
+    for (const n of [1, 2, 3]) {
       w.late();
       expect(w.field('display')).toMatch(/^refused:[\w.[\]]+:late$/);
       expect(w.st('refused-display.json')).toBeUndefined();
       expect(w.st('late-display.count')).toBe(String(n));
     }
-    w.late();
-    expect(w.st('refused-display.json')).toBe(JSON.stringify(exampleDisplay));
     w.lifted();
-    expect(w.field('display')).toBe('same');
+    expect(w.field('display')).toBe('late:3');
     expect(w.count('PUT display')).toBe(0);
+    const before = Date.now() / 1000 - 121;
+    utimesSync(join(w.state, 'late-display.count'), before, before);
+    w.lifted();
+    expect(w.field('display')).toBe('sent');
+    expect(w.count('PUT display')).toBe(1);
+    expect(w.st('late-display.json')).toBeUndefined();
+    expect(w.st('late-display.count')).toBeUndefined();
   }, 180_000);
 
   it('a changed display starts the count again', () => {

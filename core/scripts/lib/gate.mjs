@@ -6,7 +6,8 @@ import { briefMargins, readBrief } from './records.mjs';
 import { keptList, loadProject } from './project.mjs';
 import { checkRecords, shownWords } from './checks.mjs';
 import { byCode, cutAtGlob, hasGlob, isProtected, norm, protectedChanges, protectedMatcher } from './protected.mjs';
-import { coverage, mainRecords, namingCover, oldOnceFolded, principalChanges, protectedCovered, readUnfreeze, realDate, refusedTrailer, wordsContext } from './words.mjs';
+import { coverage, mainRecords, namingCover, oldOnceFolded, principalChanges, protectedCovered, readUnfreeze, readWordsTrailer, realDate, refusedTrailer, wordsContext } from './words.mjs';
+import { askedPaths, asksAMove, isMoveBrief, isYes } from './move-brief.mjs';
 
 const PROJECT_FILE = 'wideawake.yaml';
 const KEPT_STATUSES = ['agreed', 'landed', 'stopped', 'replaced'];
@@ -62,6 +63,70 @@ export function ruleProtected({ changed, modeChanged, trailers, before, after, r
     return refuse(`the turn ${cover.unmatched[0].turn} names ${cover.unmatched[0].entry} and the landing does not change it`);
   }
   return null;
+}
+
+// ---- a move's answer ----
+
+// A yes to a move is good for that move and nothing else. `move` is what land upgrade is about to do,
+// `{ move, cur, to, hash, protectedPaths }`; every other form gives none. The brief that asks must be
+// moveBrief's text on main and as it lands, and its landed answer a yes. Outside land upgrade a
+// trailer naming such a turn is refused, except in a land pages that changes nothing but briefs, so
+// that a "no" can be recorded.
+export function ruleMove({ form, changed, before, after, trailers, move }) {
+  if (!trailers?.length) return null;
+  const gone = mainRefusal(before);
+  if (gone) return gone;
+  const project = loadProject(before).value;
+  const ctx = wordsContext(before.read(PROJECT_FILE));
+  const fileOf = (name) => `${ctx.briefsDir}${name}.md`;
+  const read = (tree, name) => {
+    const text = tree.read(fileOf(name));
+    return text === null ? null : { text, brief: readBrief(text, fileOf(name), ctx).value };
+  };
+  const turnOf = (trailer) => {
+    const words = trailer.key === ctx.trailer ? readWordsTrailer(trailer.value) : null;
+    return words?.brief ? { id: `${words.brief}#T${words.turn}`, name: words.brief, n: words.turn } : null;
+  };
+  const asks = ({ name, n }) => [before, after].some((tree) => (read(tree, name)?.brief.turns ?? []).some((t) => t.n === n && asksAMove(t.question)));
+  // the turns the trailers name, each once, in the order of the message
+  const named = [...new Map(trailers.map(turnOf).filter(Boolean).map((t) => [t.id, t])).values()];
+  const moves = named.filter(asks);
+
+  if (form !== 'upgrade') {
+    if (moves.length === 0) return null;
+    const isBrief = (p) => p.startsWith(ctx.briefsDir) && /^[^/]+\.md$/.test(p.slice(ctx.briefsDir.length));
+    if (form === 'pages' && changed?.length > 0 && changed.every(isBrief)) return null;
+    return refuse(`${moves[0].id} asks a move, and only land upgrade uses its answer`);
+  }
+
+  if (named.length === 0) return null;
+  if (moves.length > 1) return refuse(`a landing uses one move's answer, and this one names ${moves[0].id} and ${moves[1].id}`);
+  const notThis = (name) => refuse(`the brief ${name} does not ask this move; plan-upgrade prints it`);
+  if (moves.length === 0) return notThis(named[0].name);
+  const [asked] = moves;
+  const file = fileOf(asked.name);
+  const protectedPaths = askedPaths({ protectedPaths: move.protectedPaths, file, project });
+  // No turn of another brief may cover a path of the move, "cover" as the naming rule has it.
+  const cover = namingCover(before, after, trailers.filter((t) => turnOf(t)?.id !== asked.id), {
+    project: [project, loadProject(after).value].filter(Boolean), changedProtected: protectedPaths,
+  });
+  const [other] = cover.named.values();
+  if (other) return notThis(other[0].split('#')[0]);
+  const fixed = (side, askedOn) => side !== null && isMoveBrief({ ...side, file, move, project, asked: askedOn });
+  const was = read(before, asked.name);
+  const now = read(after, asked.name);
+  if (!fixed(was) || !fixed(now, was.brief.turns[0].asked)) return notThis(asked.name);
+  const notYes = refuse(`${asked.id} is not answered yes, so nothing moves`);
+  const isNo = (answer) => answer.kind !== 'principal' || !isYes(answer.quote);
+  // An answer on main uses the brief up: a "no" stands, and a yes was for a landing before this one.
+  // The move is asked again in a new brief.
+  const { answer: onMain } = was.brief.turns[0];
+  if (onMain.kind !== 'none') {
+    return isNo(onMain) ? notYes : refuse(`${asked.id} was answered in an earlier landing, and a move takes only an answer that lands with it; plan-upgrade prints a new question`);
+  }
+  // an open brief covers nothing, and the protected rule says so
+  if (now.brief.state === 'open') return null;
+  return isNo(now.brief.turns[0].answer) ? notYes : null;
 }
 
 // ---- the worktrees rule: no landing tracks anything under .claude/worktrees ----

@@ -40,7 +40,7 @@ For a later release, put its number where `0.2.0` stands. The part `refs/tags` s
 
 **0.1.0 has no such installer.** Its guide has another block, which runs a program from inside the version with full rights over your Mac. Do not use it. The installer on this page can install 0.1.0 as well as later versions.
 
-**If a project's script says a version is missing,** it also prints a line that starts `install it at the admin login:` (that is your administrator account). Use neither the command in that line nor the hash in it. The command names the old program, and sessions can change where that hash comes from. Use this page.
+**If a project's script says that a version `is not installed in the system form on this machine`,** use this page, at your administrator login. The scripts of 0.1.0 also print a line that starts `install it at the admin login:`. Use neither the command in that line nor the hash in it. The command names the old program, and sessions can change where that hash comes from.
 
 ## A new account for your sessions
 
@@ -115,7 +115,7 @@ set -eu
 d=$(/usr/bin/mktemp -d)
 cd "$d"
 /usr/bin/curl -fsS -o installer https://raw.githubusercontent.com/where-is-brett/wideawake/refs/tags/v0.2.0/core/install/wideawake-installer
-echo '541e0e87178aa37d8c85dd7f9804d00b5b8fc32962bb54817639195cf6c5c33b  installer' | /usr/bin/shasum -a 256 -c
+echo '2c418f8e219a7b9b279ecc6896cee5d66ed1d06b7f769e2b216d2e91768cac10  installer' | /usr/bin/shasum -a 256 -c
 /usr/bin/sudo /bin/sh -p ./installer adopt
 BLOCK
 ```
@@ -247,7 +247,7 @@ Open the guide of the newest release by its full address, ask for that version t
 
 ## Going back to an older version
 
-This is for a project that is already in the system form. Write to your lead, for example: "Move this project back to Wideawake 0.1.0. I agree." Your lead does it with `land upgrade`, which records your own words with their date. If it asks you a question first, answer it. It may also wait until work in progress has landed.
+This is for a project that is already in the system form. Write to your lead, for example: "I want to go back to Wideawake 0.1.0." Your lead prints a question with `plan-upgrade` and asks it. Compare the hash in it with the published page of that version, as in [the upgrade guide](upgrade.md), and answer `yes`: no other word moves the project. Your lead then does it with `land upgrade`, which records your answer with its date. It may also wait until work in progress has landed.
 
 While the older version is still installed, you do nothing at your administrator account. If you removed it, do block 2 first, with the older number in place of `0.2.0`. Use the newest installer and the newest guide. Only the hash comes from the older version: the installer shows you the address.
 
@@ -284,7 +284,7 @@ The three scripts are `land`, `check` and `status` in your project's `scripts` f
 | `main of <project> says core_from: user` | The project runs the copy in the sessions' own account, not the administrator's. If you thought it had been moved, stop and find out why |
 | `main of <project> names another hash than the installed <version>` | The project and the installed version do not agree. Ask your lead what changed. If nobody can explain it, stop |
 | `the record of <version> does not name <project>` | Do [block 2](#block-2-install-a-version-each-version) with this version and this project's id |
-| `scripts/<name> on main is not the one Wideawake <version> hands over` | Tell your lead: "Put this project's scripts back to those of Wideawake 0.2.0. I agree." Use your project's version. Find out who changed the script, then check again |
+| `scripts/<name> on main is not the one Wideawake <version> hands over` | Tell your lead: "Settle this project's scripts." It asks you a printed question: compare the hash in it with the published page, as in [the upgrade guide](upgrade.md), and answer `yes`. Find out who changed the script, then check again |
 | `scripts/<name> in the folder is not the one Wideawake <version> hands over` | The file in the folder was changed, removed or replaced. Ask your lead to put it back as it is on `main`, then check again |
 
 **If the installer cannot look,** it says why in one line.
@@ -294,6 +294,7 @@ The three scripts are `land`, `check` and `status` in your project's `scripts` f
 | `not a full path: <text>` | Give the folder's whole address, starting with `/`, as you copied it |
 | `not a folder: <path>` | The same. If the address is right, the sessions' account cannot reach the folder: check that you typed the name of the account that holds it |
 | `<path> is not a git repository with a main branch` | Give the project's own folder, the one that holds `wideawake.yaml`, not a folder inside it. If it is that folder, its settings may send the project's scripts to another place: stop, and find out who changed them |
+| `main of <path> is not one plain branch: …` | Often there is a second branch that is `main` in other letters, such as `Main`. The project's own scripts refuse too. Check once more: a landing at that very moment gives the same line. If it stays, ask your lead which branch it is and who made it, and have it put right before you go on |
 | `could not read <path> as <name>` | The sessions' account cannot open it, or the file is far larger than it should be. Ask your lead why |
 | `wideawake.yaml on main is missing or cannot be read` | Ask your lead to look at the project's `wideawake.yaml` |
 | `Apple's developer tools are not installed: …` | Install them, as in [The tools](#the-tools) |

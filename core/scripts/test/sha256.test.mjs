@@ -13,8 +13,9 @@ import { Refusal } from '../lib/landing.mjs';
 import { objectFormat, isObjectId, borrowingGitDir } from '../lib/object-format.mjs';
 import {
   mkTmp, sh, write, land, refuses, succeeds, head,
-  landYaml, brief, BRIEF, makeRepo, pieceRepo, turn, PRINCIPAL_ANSWER,
+  landYaml, brief, BRIEF, makeRepo, pieceRepo, turn,
 } from './land-kit.mjs';
+import { askMove } from './move-kit.mjs';
 import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { initAnswers, kitGit, newRepo, tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
@@ -215,7 +216,7 @@ test('install lands into a SHA-256 project from a SHA-1 Wideawake', WIDEAWAKE_FO
 test('upgrade lands into a SHA-256 project from a SHA-1 Wideawake', WIDEAWAKE_FORMAT_NOTE, () => {
   const OLD_HASH = `sha256:${'a'.repeat(64)}`;
   const PAGE = '# Rules\n\nPlain text of the project.\n';
-  const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
+  const WORDS = 'Principal-words: order-form#T1: "yes" (2026-11-22)';
   const home = tmpHome();
   const tmp = mkTmp('tmp-');
   const copy = versionCopy(home, '0.1.1');
@@ -230,7 +231,7 @@ test('upgrade lands into a SHA-256 project from a SHA-1 Wideawake', WIDEAWAKE_FO
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': placeRuleBlock(PAGE, readProject(yaml).value).value },
   });
   holdScripts(dir);
-  write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })], state: 'closed' }) });
+  askMove(dir, { cur: '0.1.0', to: '0.1.1', hash: copy.hash, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'], name: 'order-form', day: '2026-11-22' });
   assert.equal(sh(dir, 'rev-parse', '--show-object-format').trim(), 'sha256');
   const msgs = mkTmp('msg-');
   const file = path.join(msgs, 'message.txt');

@@ -46,8 +46,8 @@ readonly MANY='refused: more than one line was pasted'
 readonly NONE='no key is in force'
 
 # ASKING: from here on the input is read empty on every way out. TTY: the input is a terminal, read key by key.
-# OPEN_LINE: something typed is shown and the line is not ended.
-typeset -i AS_IS=0 HAS_PREFIX=0 HAS_PROJECT=0 HAS_ZONE=0 HAS_USER=0 END=0 ASKING=0 TTY=0 OPEN_LINE=0 HAS_FILE=0 ROOT_UID=0 ADMIN_UID=0
+# OPEN_LINE: something typed is shown and the line is not ended. CLOSED: nobody reads the output any more.
+typeset -i CLOSED=0 AS_IS=0 HAS_PREFIX=0 HAS_PROJECT=0 HAS_ZONE=0 HAS_USER=0 END=0 ASKING=0 TTY=0 OPEN_LINE=0 HAS_FILE=0 ROOT_UID=0 ADMIN_UID=0
 PFX= PROJECT= ZONE= SESSIONS_USER= LIB= PROJ= FILE= FRESH= CONTENT= ANSWER= CODE_OF= TODAY= DAY= SAVED=
 # The list, one place in each for an entry. A key with no last day has an empty one.
 typeset -a FPS SPKIS FROMS UNTILS DISKS
@@ -86,17 +86,29 @@ finish() {
   drain_input
   give_back
 }
+# Only noted: to leave from here, in the middle of a failed print, can call itself without end.
+output_closed() {
+  trap '' PIPE
+  exec 2>/dev/null
+  CLOSED=1
+}
+# The safe place to leave for it. Never called between the first and the last act on the list.
+gone_if_closed() {
+  (( ! CLOSED )) || exit 141
+}
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 131' QUIT
-trap 'exit 141' PIPE
+trap output_closed PIPE
 trap 'exit 143' TERM
 
 die() {
+  gone_if_closed
   end_line
   drain_input
   print -ru2 -- $1
+  gone_if_closed
   exit 1
 }
 usage() {
@@ -330,6 +342,7 @@ say_what_is() {
   day_in ''
   [[ $DAY == "$there" ]] || print -r -- "on this Mac today is $DAY"
   say_keys
+  gone_if_closed
 }
 
 # ---- the questions ---------------------------------------------------------------------------
@@ -369,6 +382,7 @@ read_answer() {
       if [[ $c == $'\x7f' || $c == $'\b' ]]; then
         [[ -n $ANSWER ]] || continue
         [[ $ANSWER[-1] != [\ -~] ]] || print -n -- '\b \b'
+        gone_if_closed
         ANSWER=${ANSWER%?}
         continue
       fi
@@ -379,11 +393,13 @@ read_answer() {
     if (( TTY )) && [[ $c == [\ -~] ]]; then
       print -rn -- $c
       OPEN_LINE=1
+      gone_if_closed
     fi
   done
   if (( TTY )); then
     OPEN_LINE=0
     print
+    gone_if_closed
   fi
 }
 
@@ -392,6 +408,7 @@ read_answer() {
 ask() {
   ! waiting 0 || die $MANY
   print -r -- $1
+  gone_if_closed
   read_answer
   ! waiting 0.5 || die $MANY
 }
@@ -413,9 +430,10 @@ make_folder() {
   judge $1 folder || die "refused: $1 could not be made"
 }
 
-# From here the list and what is said about it belong together: no signal comes between.
+# From here the list and what is said about it belong together: no signal comes between. An output that closes
+# is still noted, and gives the code at the very end.
 no_more_stops() {
-  trap '' HUP INT QUIT PIPE TERM
+  trap '' HUP INT QUIT TERM
 }
 
 write_list() {
@@ -570,4 +588,5 @@ if (( ! END )); then
   print -r -- 'ANSWER_KEY, to put as a secret (one line):'
   print -r -- "[$ANSWER]"
 fi
+gone_if_closed
 exit 0

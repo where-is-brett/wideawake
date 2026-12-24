@@ -1,9 +1,9 @@
 // The command line's restore and recover, and a daemon that keeps working across key changes and restarts.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { type KeyObject } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { main, type CliDeps } from './cli.ts';
 import { pushSigned } from './copy.ts';
 import { appendLine, GENESIS_PREV, headOf, readChain, type LedgerLine } from './ledger.ts';
@@ -11,6 +11,36 @@ import { loadPins } from './pins.ts';
 import { fingerprint, testKeyPair, verifyBytes } from './sign.ts';
 import { cleanTmp, makeTmp } from './test-tmp.ts';
 import { DEV_TOOLS } from '../core/scripts/test/dev-tools.mjs';
+
+// What only a terminal can show is driven through /usr/bin/expect. Where no terminal can be had, as in a sandbox, those
+// rows are skipped by name; on GitHub they must run.
+const EXPECT = '/usr/bin/expect';
+const probe = spawnSync(EXPECT, ['-c', 'spawn -noecho /bin/stty -g; expect eof; exit [lindex [wait] 3]'], { encoding: 'utf8', timeout: 20_000 });
+const HAS_TERMINAL = probe.status === 0 && /^[0-9a-z=:]+\s*$/.test(probe.stdout ?? '');
+const NO_TERMINAL = `no terminal can be had: ${probe.error?.message ?? `exit ${probe.status}`}: ${probe.stdout ?? ''} ${probe.stderr ?? ''}`.replace(/[\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 200);
+const SKIPPED = HAS_TERMINAL ? '' : ` (skipped: ${NO_TERMINAL})`;
+const MUST_RUN = process.env.GITHUB_ACTIONS === 'true';
+if (!HAS_TERMINAL) process.stderr.write(`the rows of recover at a terminal are skipped: ${NO_TERMINAL}\n`);
+
+/** The process groups a row has started; each is ended after the row, also when it failed. */
+const groups = new Set<number>();
+function startGroup(file: string, args: string[], env: NodeJS.ProcessEnv) {
+  const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true, env });
+  if (child.pid !== undefined) groups.add(child.pid);
+  return child;
+}
+afterEach(() => {
+  for (const pid of groups) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Nothing of it is left.
+    }
+  }
+  groups.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const startCwd = process.cwd();
 const running: { ac: AbortController; done: Promise<unknown> }[] = [];
@@ -440,6 +470,288 @@ describe('guard recover', () => {
     expect(await main(args(w, candidate, 'x'), deps('yes', out))).toBe(2);
     expect(await main(args(w, candidate, -1), deps('yes', out))).toBe(2);
     expect(await main(args(w, 'candidate.jsonl', 1), deps('yes', out))).toBe(2);
+  });
+
+  const QUESTION = 'type yes to append a key line for it and install this ledger';
+  const leftOver = (w: World) => readdirSync(w.root).filter((n) => n.startsWith('.recover'));
+  const until = async (holds: () => boolean) => {
+    for (let i = 0; i < 1200 && !holds(); i++) await sleep(25);
+    expect(holds()).toBe(true);
+  };
+
+  /**
+   * A stand-in for a terminal on the input, with `cat` behind it: what is typed into it is what the program reads. With
+   * `failsAt` the terminal cannot be set to that, and node says so as it does, by an error event.
+   */
+  function standIn(failsAt?: boolean) {
+    const modes: boolean[] = [];
+    const cat = startGroup('/bin/cat', [], { PATH: '/usr/bin:/bin' });
+    const setRawMode = (raw: boolean) => {
+      modes.push(raw);
+      if (raw === failsAt) cat.stdout.emit('error', new Error('setRawMode EIO'));
+      return input;
+    };
+    const input = Object.assign(cat.stdout, { isTTY: true, setRawMode });
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
+    return { keys: cat.stdin, modes };
+  }
+  /** recover as it reads for itself, on the stand-in, with `typed` waiting there before it starts. */
+  function atStandIn(typed: string, failsAt?: boolean) {
+    const { w, candidate } = lost();
+    const t = standIn(failsAt);
+    t.keys.write(typed);
+    const out: string[] = [];
+    let code: number | undefined;
+    const done = main(args(w, candidate, 1), { pinsStrict: false, out: (l) => out.push(l), log: (l) => out.push(l), now: () => 9000 }).then((c) => (code = c));
+    return { ...t, w, out, done, code: () => code };
+  }
+
+  test.each([
+    ['yes and Return', 'yes\n'],
+    ['yes without Return', 'yes'],
+  ])('on a terminal, %s typed before the question does not answer it', async (_name, typed) => {
+    const r = atStandIn(typed);
+    await until(() => r.out.includes(QUESTION));
+    // The terminal was given back before the question was printed.
+    expect(r.modes).toEqual([true, false]);
+    await sleep(200);
+    expect(r.code()).toBeUndefined();
+    r.keys.write('\n');
+    expect(await r.done).toBe(1);
+    expect(r.out.at(-1)).toBe('refused: not confirmed');
+    expect(existsSync(r.w.ledger)).toBe(false);
+  });
+
+  test('on a terminal, a yes typed at the question answers it', async () => {
+    const r = atStandIn('');
+    await until(() => r.out.includes(QUESTION));
+    r.keys.write('yes\n');
+    expect(await r.done).toBe(0);
+    expect(existsSync(r.w.ledger)).toBe(true);
+  });
+
+  test('on a terminal, ^C before the question is printed is a refusal, and nothing is written', async () => {
+    const r = atStandIn('ye\u0003');
+    await until(() => r.code() !== undefined || r.out.includes(QUESTION));
+    r.keys.write('yes\n');
+    expect(await r.done).toBe(1);
+    expect(r.out).not.toContain(QUESTION);
+    expect(r.out.at(-1)).toBe('refused: not confirmed');
+    expect(r.modes).toEqual([true, false]);
+    expect(existsSync(r.w.ledger)).toBe(false);
+    expect(leftOver(r.w)).toEqual([]);
+  });
+
+  /** How a run on the stand-in ended. */
+  const stoodBy = async (r: ReturnType<typeof atStandIn>) => ({ code: await r.done, said: r.out.at(-1), installed: existsSync(r.w.ledger), copies: leftOver(r.w) });
+  const NOT_CONFIRMED = { code: 1, said: 'refused: not confirmed', installed: false, copies: [] };
+
+  test('on a terminal, input that never pauses is a refusal once the time is up, and is not followed by the question', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const r = atStandIn('');
+    let heard = 0;
+    process.stdin.on('data', () => (heard += 1));
+    // A yes every 300 ms of the clock, for longer than the 20 s that are read.
+    for (let i = 0; i < 80 && r.code() === undefined && !r.out.includes(QUESTION); i++) {
+      const before = heard;
+      r.keys.write('yes\n');
+      while (heard === before && r.modes.length === 1) await new Promise((res) => setImmediate(res));
+      await vi.advanceTimersByTimeAsync(300);
+    }
+    vi.useRealTimers();
+    r.keys.write('yes\n');
+    expect(await stoodBy(r)).toEqual(NOT_CONFIRMED);
+    expect(r.out).not.toContain(QUESTION);
+  });
+
+  // As after a stop: the second is over and the key is there, and node runs what is due before it reads.
+  test('on a terminal, a yes that came while the program was held up past the quiet second does not answer', async () => {
+    const r = atStandIn('');
+    await new Promise((res) => setImmediate(res));
+    r.keys.write('yes\n');
+    execFileSync('/bin/sleep', ['2']);
+    await until(() => r.out.includes(QUESTION));
+    await sleep(200);
+    expect(r.code()).toBeUndefined();
+    r.keys.write('\n');
+    expect(await stoodBy(r)).toEqual(NOT_CONFIRMED);
+  });
+
+  test('on a terminal, the input ends during the quiet second: not confirmed, and no copy is left', async () => {
+    const r = atStandIn('');
+    r.keys.end();
+    expect(await stoodBy(r)).toEqual(NOT_CONFIRMED);
+    expect(r.out).not.toContain(QUESTION);
+  });
+
+  test('on a terminal that cannot be set to give each key: not confirmed, and no copy is left', async () => {
+    const r = atStandIn('', true);
+    r.keys.write('yes\n');
+    expect(await stoodBy(r)).toEqual(NOT_CONFIRMED);
+    expect(r.out).not.toContain(QUESTION);
+  });
+
+  test('on a terminal that cannot be set back, as when it is gone: it ends as a refusal, and no copy is left', async () => {
+    const r = atStandIn('', false);
+    await until(() => r.code() !== undefined || r.out.includes(QUESTION));
+    r.keys.end();
+    expect(await stoodBy(r)).toEqual(NOT_CONFIRMED);
+  });
+
+  /**
+   * The real program, started by a small module of its own: pins that must belong to root cannot be had here. Its argv
+   * and environment are what a row gives the program.
+   */
+  function program() {
+    const { w, candidate } = lost();
+    const start = join(w.root, 'start.mjs');
+    writeFileSync(start, `import { main } from ${JSON.stringify(new URL('./cli.ts', import.meta.url).href)};\nprocess.exit(await main(process.argv.slice(2), { pinsStrict: false }));\n`);
+    return { w, argv: [start, ...args(w, candidate, 1)], env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: w.root, TMPDIR: w.root, ...DEV_TOOLS } };
+  }
+  const ended = (child: ReturnType<typeof startGroup>) => new Promise<number | null>((res) => child.on('close', res));
+
+  test('from a pipe one input answers, though the yes is there before the question', async () => {
+    const { w, argv, env } = program();
+    const child = startGroup(process.execPath, argv, env);
+    let said = '';
+    child.stdout.on('data', (d) => (said += d));
+    child.stderr.on('data', (d) => (said += d));
+    child.stdin.end('yes\n');
+    expect(await ended(child), said).toBe(0);
+    expect(said).toContain(QUESTION);
+    expect(existsSync(w.ledger)).toBe(true);
+  }, 30_000);
+
+  test('the input and both outputs close at the question: it ends by itself, nothing is appended, no copy is left', async () => {
+    const { w, argv, env } = program();
+    const child = startGroup(process.execPath, argv, env);
+    let said = '';
+    child.stdout.on('data', (d) => {
+      said += d;
+      if (!said.includes(QUESTION)) return;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.stdin.destroy();
+    });
+    const code = await Promise.race([ended(child), sleep(20_000).then(() => 'still there')]);
+    expect(code, said).toBe(1);
+    expect(existsSync(w.ledger)).toBe(false);
+    expect(leftOver(w)).toEqual([]);
+  }, 30_000);
+
+  test(`a terminal can be had here, or the rows of recover at one may be skipped${SKIPPED}`, () => {
+    if (!HAS_TERMINAL && MUST_RUN) throw new Error(`these rows must run here; ${NO_TERMINAL}`);
+  });
+
+  describe.skipIf(!HAS_TERMINAL)(`at a terminal${SKIPPED}`, () => {
+    // Each step is one line of Tcl. Texts go as hex, so that nothing in them is read as Tcl.
+    const hex = (text: string) => Buffer.from(text, 'latin1').toString('hex');
+    const await_ = (text: string) => `await ${hex(text)}`;
+    const send = (text: string) => `put ${hex(text)}`;
+    // For so many seconds the run must neither say its code nor end.
+    const stillThere = (seconds: number) => `expect -timeout ${seconds} -ex code= {puts ENDED-EARLY; exit 98} eof {puts ENDED-EARLY; exit 98} timeout {}`;
+    const TCL = [
+      'set timeout 20',
+      'if {[lindex $argv 0] eq "--"} { set argv [lrange $argv 1 end] }',
+      'spawn -noecho /bin/sh {*}$argv',
+      'puts "spawned=[exp_pid]"',
+      'flush stdout',
+      'proc await {h} { global spawn_id; set p [binary format H* $h]; expect -ex $p {} timeout {puts TIMEOUT; exit 99} eof {puts ENDED-EARLY; exit 98} }',
+      'proc put {h} { global spawn_id; send -- [binary format H* $h] }',
+      // The program's own number, said by the shell that becomes it.
+      'proc own {} { global spawn_id nodepid; expect -re {pid=([0-9]+)\\r} {set nodepid $expect_out(1,string)} timeout {puts TIMEOUT; exit 99} eof {puts ENDED-EARLY; exit 98} }',
+      'proc signal {name} { global nodepid; exec /bin/kill -$name $nodepid }',
+    ];
+    const DRIVER = [
+      // The kernel sets PENDIN (0x20000000 of lflag) itself when a terminal goes back to line mode, until the next read.
+      'no_pendin() { lf=${1#*:lflag=}; lf=${lf%%:*}; echo "${1%%:lflag=*}:lflag=$(printf %x $((0x$lf & ~0x20000000)))${1#*:lflag=$lf}"; }',
+      'before=$(/bin/stty -g)',
+      'echo ready-for-run',
+      // What a row types first is there before the program is.
+      '/bin/sleep 1',
+      // The number printed is the program's own: the shell that says it becomes the program.
+      'run() { /bin/sh -c \'echo "pid=$$" >/dev/tty; exec "$0" "$@"\' "$@"; }',
+      'if [ -n "$PIPED" ]; then { run "$@"; echo $? >"$PIPED"; } | /bin/cat; code=$(/bin/cat "$PIPED"); else run "$@"; code=$?; fi',
+      'after=$(/bin/stty -g)',
+      'echo "code=$code"',
+      'if [ "$(no_pendin "$before")" = "$(no_pendin "$after")" ]; then echo stty=same; else echo stty=changed; echo "before $before"; echo "after $after"; fi',
+      // Whatever is left, a part of a line too: read key by key until a second passes with nothing.
+      '/bin/stty -icanon -echo min 0 time 10',
+      'echo left-begin',
+      '/bin/cat',
+      'echo left-end',
+    ];
+
+    async function terminal(steps: string[], o: { piped?: boolean } = {}) {
+      const { w, argv, env } = program();
+      const script = join(w.root, 'steps.exp');
+      const driver = join(w.root, 'driver.sh');
+      writeFileSync(script, `${[...TCL, ...steps, 'expect eof {} timeout {puts TIMEOUT; exit 99}'].join('\n')}\n`);
+      writeFileSync(driver, `${DRIVER.join('\n')}\n`);
+      const child = startGroup(EXPECT, ['-f', script, '--', driver, process.execPath, ...argv], { ...env, TERM: 'dumb', PIPED: o.piped === true ? join(w.root, 'status') : '' });
+      let raw = '';
+      child.stdout.on('data', (d) => {
+        raw += d;
+        // What expect starts has a session of its own.
+        const spawned = /^spawned=(\d+)/m.exec(raw)?.[1];
+        if (spawned !== undefined) groups.add(Number(spawned));
+      });
+      child.stderr.on('data', (d) => (raw += d));
+      child.stdin.end();
+      const status = await ended(child);
+      const out = raw.replaceAll('\r', '');
+      expect(status, out).toBe(0);
+      return {
+        w,
+        out,
+        code: Number(/^code=(\d+)$/m.exec(out)?.[1] ?? -1),
+        settings: /^stty=(\w+)$/m.exec(out)?.[1],
+        left: /left-begin\n([\s\S]*)left-end/.exec(out)?.[1],
+      };
+    }
+    /** How it ended: the code, the terminal's settings, what is left on the input, and whether the ledger was installed. */
+    const end = (r: Awaited<ReturnType<typeof terminal>>) => ({ code: r.code, settings: r.settings, left: r.left, installed: existsSync(r.w.ledger), copies: leftOver(r.w) });
+    const REFUSED = { code: 1, settings: 'same', left: '', installed: false, copies: [] };
+
+    test.each([
+      ['yes and Return', 'yes\r'],
+      ['yes without Return', 'yes'],
+      ['yes and Return in a bracketed paste', '\u001b[200~yes\r\u001b[201~'],
+    ])('%s typed before the question, then Return at it: not confirmed', async (_name, typed) => {
+      const r = await terminal([await_('ready-for-run'), send(typed), await_(QUESTION), stillThere(2), send('\r')]);
+      expect(end(r), r.out).toEqual(REFUSED);
+      expect(r.out).toContain('refused: not confirmed');
+    }, 60_000);
+
+    test('a yes typed at the question answers it', async () => {
+      const r = await terminal([await_(QUESTION), send('yes\r')]);
+      expect(end(r), r.out).toEqual({ ...REFUSED, code: 0, installed: true });
+    }, 60_000);
+
+    test('stopped in the quiet second, yes and Return, continued after it: still waiting at the question', async () => {
+      const r = await terminal(['own', await_('new key fingerprint:'), 'after 200', 'signal STOP', send('yes\r'), 'after 2000', 'signal CONT', await_(QUESTION), stillThere(3), send('\r')]);
+      expect(end(r), r.out).toEqual(REFUSED);
+      expect(r.out).toContain('refused: not confirmed');
+    }, 60_000);
+
+    test('with the output a pipe and the input a terminal, a yes typed at the question answers it', async () => {
+      const r = await terminal([await_(QUESTION), send('yes\r')], { piped: true });
+      expect(end(r), r.out).toEqual({ ...REFUSED, code: 0, installed: true });
+    }, 60_000);
+
+    test('with the output a pipe and the input a terminal, a yes typed before the question does not answer it', async () => {
+      const r = await terminal([await_('ready-for-run'), send('yes\r'), await_(QUESTION), stillThere(2), send('\r')], { piped: true });
+      expect(end(r), r.out).toEqual(REFUSED);
+      expect(r.out).toContain('refused: not confirmed');
+    }, 60_000);
+
+    test('^C before the question is printed: not confirmed', async () => {
+      // The pause lets the program set the terminal; before that, ^C is a signal.
+      const r = await terminal([await_('new key fingerprint:'), 'after 300', send('\u0003')]);
+      expect(end(r), r.out).toEqual(REFUSED);
+      expect(r.out).toContain('refused: not confirmed');
+      expect(r.out).not.toContain(QUESTION);
+    }, 60_000);
   });
 });
 

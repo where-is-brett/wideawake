@@ -74,7 +74,7 @@ async function startChats(projects: readonly ListedProject[], program: string, t
   }
 }
 
-function main(argv: readonly string[]): number {
+export function main(argv: readonly string[]): number {
   const [option, list] = argv;
   if (argv.length !== 2 || option !== '--list' || list === undefined) return refuse('usage: node mac/keeper.ts --list <path>');
   // Each build takes its spool from the list.

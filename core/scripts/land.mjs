@@ -19,7 +19,7 @@ import { refuseHooksPath } from './lib/hooks-path.mjs';
 import { SYSTEM } from './lib/install-record.mjs';
 import { eolSettings, refuseOutsideAttributes } from './lib/attrs.mjs';
 import {
-  Refusal, RULE_BLOCK_OF, NO_CHECK_LINE, live, cleanup, acquireLock, requireMain, requireWholeHistory, requireNoAttribution, ruled, PROJECT_FILE, requireZoneCorrected, refSnapshot, hookSnapshot, landingEnv, configList, filterValues, requireDriverNamesReadable,
+  Refusal, RULE_BLOCK_OF, NO_CHECK_LINE, live, cleanup, acquireLock, requireMain, requireWholeHistory, requireNoAttribution, ruled, PROJECT_FILE, requireZoneCorrected, refSnapshot, hookSnapshot, landingEnv, configList, filterValues,
 } from './lib/landing.mjs';
 
 const usageText = () => Object.values(FORMS).map((f, i) => `${i === 0 ? 'usage: ' : '       '}${f.usage}`).join('\n');
@@ -120,7 +120,6 @@ export async function run(argv, { cwd = process.cwd(), today = null, now = null,
     live.lock = acquireLock(root);
     for (const [s, h] of handlers) process.on(s, h);
     // one environment for every git call of this landing, and the configuration as it is now
-    requireDriverNamesReadable(root);
     const startEnv = landingEnv(root);
     useEnvFor(root, startEnv);
     const config = configList(root);

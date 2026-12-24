@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newReverifyCache, reverifier } from '../../src/answers-store.ts';
 import { d1AnswerStore } from '../../src/answers-store.ts';
 import { webcryptoSha256, webcryptoVerifyDer, webcryptoVerifyRaw } from '../../src/passkey.ts';
@@ -232,6 +232,165 @@ describe('the made-up Mac side', () => {
     const code = await js!.text();
     expect(code).not.toContain('innerHTML');
     expect(code).toContain('application/json');
+  });
+});
+
+describe('the route that sends now: as it is, slow, silent or 404', () => {
+  // The clock is the test's own: no row waits a second of real time.
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const ID = '0'.repeat(25) + '1';
+  const ask = (w: World, signal?: AbortSignal) =>
+    w.handle(
+      new Request(`${ORIGIN}/api/answers/now`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: ID }),
+        ...(signal === undefined ? {} : { signal }),
+      }),
+    );
+  /** What has come of a call so far: its status, 'failed', or null while it waits. */
+  const watched = (call: Promise<Response>) => {
+    const seen: { got: number | 'failed' | null } = { got: null };
+    void call.then(
+      (r) => (seen.got = r.status),
+      () => (seen.got = 'failed'),
+    );
+    return seen;
+  };
+  /** Waits in real time for work under a call that no clock holds. */
+  const waitFor = async (done: () => boolean) => {
+    const limit = performance.now() + 10_000;
+    while (!done()) {
+      if (performance.now() > limit) throw new Error('not seen');
+      await new Promise((r) => setImmediate(r));
+    }
+  };
+  const look = () => makeWorld({ answering: true, look: true });
+  const set = async (w: World, name: string) => expect((await act(w, name)).status, name).toBe(200);
+
+  it('as it is, from the start', async () => {
+    const w = await look();
+    const res = await ask(w);
+    expect([res.status, await res.json(), vi.getTimerCount()]).toEqual([200, { state: 'withdrawn' }, 0]);
+  });
+
+  it('after 5 seconds, and not before', async () => {
+    const w = await look();
+    await set(w, 'now-slow');
+    const call = ask(w);
+    const seen = watched(call);
+    await waitFor(() => vi.getTimerCount() === 1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(seen.got).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    const res = await call;
+    expect([res.status, await res.json()]).toEqual([200, { state: 'withdrawn' }]);
+  });
+
+  it('not at all: it ends by itself 16 s after the call, by a timer that holds no process', async () => {
+    const w = await look();
+    await set(w, 'now-silent');
+    let unrefs = 0;
+    const faked = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...a: Parameters<typeof faked>) => {
+      const timer = faked(...a) as unknown as { unref(): unknown };
+      const unref = timer.unref.bind(timer);
+      timer.unref = () => (unrefs++, unref());
+      return timer;
+    }) as unknown as typeof faked);
+    const seen = watched(ask(w));
+    await waitFor(() => vi.getTimerCount() === 1);
+    expect(unrefs).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_900);
+    // A whole call of the same world goes through in the meantime.
+    expect((await w.handle(new Request(`${ORIGIN}/api/state`))).status).toBe(200);
+    expect(seen.got).toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect([seen.got, vi.getTimerCount()]).toEqual(['failed', 0]);
+  });
+
+  it('not at all: it ends at once when the client gives up, and leaves no timer behind', async () => {
+    const w = await look();
+    await set(w, 'now-silent');
+    const client = new AbortController();
+    const seen = watched(ask(w, client.signal));
+    await waitFor(() => vi.getTimerCount() === 1);
+    client.abort();
+    await waitFor(() => seen.got !== null);
+    expect([seen.got, vi.getTimerCount()]).toEqual(['failed', 0]);
+  });
+
+  it('as 404: what the site itself says with SEND_NOW left out, guards and all, while the state still offers', async () => {
+    const w = await look();
+    await set(w, 'now-404');
+    const without = await look();
+    delete without.env.SEND_NOW;
+    const said = async (world: World, method: string, origin: string) => {
+      const res = await world.handle(
+        new Request(`${ORIGIN}/api/answers/now`, {
+          method,
+          headers: { Origin: origin, 'Content-Type': 'application/json' },
+          ...(method === 'POST' ? { body: JSON.stringify({ id: ID }) } : {}),
+        }),
+      );
+      return [res.status, [...res.headers], await res.text()];
+    };
+    for (const [method, origin] of [['POST', ORIGIN], ['POST', 'http://evil.example.test'], ['GET', ORIGIN]] as const) {
+      expect(await said(w, method, origin), `${method} ${origin}`).toEqual(await said(without, method, origin));
+    }
+    expect((await said(w, 'POST', ORIGIN))[0]).toBe(404);
+    expect(((await state(w)) as State & { sendNow?: boolean }).sendNow).toBe(true);
+  });
+
+  it('and as it is again', async () => {
+    const w = await look();
+    await set(w, 'now-404');
+    await set(w, 'now-as-is');
+    expect((await ask(w)).status).toBe(200);
+  });
+
+  it('touches no other path, and stands for its own world only', async () => {
+    const w = await look();
+    const other = await look();
+    for (const name of ['now-slow', 'now-silent', 'now-404']) {
+      await set(w, name);
+      expect((await w.handle(new Request(`${ORIGIN}/api/state`))).status, name).toBe(200);
+      expect((await owner(w, '/api/chat/h-tap', { text: 'still here' })).status, name).toBe(201);
+      expect((await w.macFetch('/mac/messages')).status, name).toBe(200);
+      expect((await ask(other)).status, name).toBe(200);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is set from the control page, by a POST of its own origin only', async () => {
+    const w = await look();
+    const html = await (await macRoute(new Request(`${ORIGIN}/__harness/control`), w))!.text();
+    for (const a of ['now-as-is', 'now-slow', 'now-silent', 'now-404']) expect(html).toContain(`data-action="${a}"`);
+    const foreign = await macRoute(
+      new Request(`${ORIGIN}/__harness/mac/now-404`, { method: 'POST', headers: { Origin: 'http://evil.example.test' }, body: '{}' }),
+      w,
+    );
+    expect([foreign?.status, (await macRoute(new Request(`${ORIGIN}/__harness/mac/now-404`), w))?.status]).toEqual([403, 405]);
+    expect((await ask(w)).status).toBe(200);
+    expect(await (await act(w, 'now-slow')).json()).toEqual({ sendNow: 'slow' });
+    expect(html).toContain('Send now: the route refuses (404) while the state still offers');
+  });
+
+  it('is not on the control page, and is no action, for a world without the second tap', async () => {
+    const w = await makeWorld({ answering: true });
+    const html = await (await macRoute(new Request(`${ORIGIN}/__harness/control`), w))!.text();
+    expect(html).toContain('data-action="reply"');
+    expect(html).not.toContain('data-action="now-');
+    for (const a of ['now-as-is', 'now-slow', 'now-silent', 'now-404']) {
+      const res = await act(w, a);
+      expect([res.status, await res.json()], a).toEqual([404, { error: 'unknown action' }]);
+    }
+    expect(w.nowReply).toBe('as-is');
   });
 });
 

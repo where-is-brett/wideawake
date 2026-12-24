@@ -20,6 +20,8 @@ export const EXCLUDED = [
 const UPGRADES = [
   'upgrade-carry.test.mjs', 'upgrade-carry-again.test.mjs', 'upgrade-carry-check.test.mjs', 'upgrade-carry-trial.test.mjs',
   'upgrade-frozen.test.mjs', 'upgrade-frozen-back.test.mjs', 'upgrade-frozen-settle.test.mjs', 'upgrade-gate.test.mjs',
+  'upgrade-plan-walk.test.mjs', 'upgrade-plan-walk-later.test.mjs', 'upgrade-plan-walk-back.test.mjs',
+  'upgrade-check.test.mjs',
 ];
 
 // Only the parent sets WIDEAWAKE_KIT_CHILD, in the child's environment alone; a format exported in a

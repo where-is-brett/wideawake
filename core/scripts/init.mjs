@@ -125,11 +125,12 @@ function plan(a, { cwd, home, today, versionRoot, readAfterHash, started }) {
   narrowToTop(top, started); // step 2: from here PATH is the one the command started with, narrowed against the top only
   let branch = null;
   try {
-    branch = hardGit(top, ['symbolic-ref', '--short', 'HEAD']).trim();
+    // the full name: the short one reads a branch beside a tag of its name as heads/<name>
+    branch = hardGit(top, ['symbolic-ref', 'HEAD']).trim();
   } catch {
     branch = null;
   }
-  if (branch !== BRANCH) refuse(`HEAD is on ${branch ?? 'no branch'}, not ${BRANCH}`);
+  if (branch !== `refs/heads/${BRANCH}`) refuse(`HEAD is on ${branch?.replace(/^refs\/heads\//, '') ?? 'no branch'}, not ${BRANCH}`);
   let born = true;
   try {
     hardGit(top, ['rev-parse', '--verify', '-q', 'HEAD']);

@@ -96,9 +96,11 @@ describe('the optional plan key on format 2', () => {
     expect(verdict({ ...withPlan(), format: '2' })).toBe('1 refused display shape');
   });
 
-  it('(f) heavy and reworked stay refused, even on format 2', () => {
-    expect(verdict({ ...display(), heavy: [] })).toBe('1 refused display shape');
-    expect(verdict({ ...display(), reworked: [] })).toBe('1 refused display shape');
+  it('(f) heavy and reworked pass on format 2, and stay refused on format 1', () => {
+    expect(verdict({ ...display(), heavy: [] })).toBe('0 ok');
+    expect(verdict({ ...display(), reworked: [] })).toBe('0 ok');
+    expect(verdict({ ...display(), format: 1, heavy: [] })).toBe('1 refused display shape');
+    expect(verdict({ ...display(), format: 1, reworked: [] })).toBe('1 refused display shape');
   });
 
   it('(g) the display mapStatus builds at format 2 from the shipped fixture passes', () => {

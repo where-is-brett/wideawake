@@ -171,11 +171,13 @@ function said(r) {
   return first;
 }
 
-// A line as a problem shows it: no control or bidirectional character, and no longer than MOST.
+// A line safe to print: no control or bidirectional character.
+export const safeLine = (line) => shownLine(line).replace(/\p{Cc}/gu, (c) => `\\x${c.codePointAt(0).toString(16).padStart(2, '0')}`);
+
+// A line as a problem shows it: safe to print, and no longer than MOST.
 function printable(line) {
   // twice MOST is enough to fill it, and escaping only lengthens
-  const escaped = shownLine(line.slice(0, 2 * MOST)).replace(/\p{Cc}/gu, (c) => `\\x${c.codePointAt(0).toString(16).padStart(2, '0')}`);
-  return [...escaped].slice(0, MOST).join('');
+  return [...safeLine(line.slice(0, 2 * MOST))].slice(0, MOST).join('');
 }
 
 // The final tree: the tree tried with the status files the run wrote. The project writes its new

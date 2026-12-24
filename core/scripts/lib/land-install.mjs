@@ -24,7 +24,7 @@ import { norm } from './protected.mjs';
 import { refuseHooksPath } from './hooks-path.mjs';
 import { HANDOVER } from './move.mjs';
 import {
-  PROJECT_FILE, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireMain, mainOrRefuse, requireWholeHistory, requireNothingHidden, requireNoAttribution,
+  PROJECT_FILE, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireMain, mainOrRefuse, loadBranch, requireWholeHistory, requireNothingHidden, requireNoAttribution,
   composeMessage, statusEdits, steps, safe, refSnapshot, hookSnapshot, requireRefs, requireHooks, requireConfigSame, requireZone,
 } from './landing.mjs';
 
@@ -77,8 +77,6 @@ function skeletonMismatch(project, ctx, { top, streamPath, stream }, source) {
   return null;
 }
 
-const tipOf = (root, ref) => (gitTry(root, 'rev-parse', '--verify', '-q', `${ref}^{commit}`) || '').trim() || null;
-
 export async function landInstall(c) {
   const root = c.root;
   c.refs = refSnapshot(root);
@@ -91,8 +89,7 @@ export async function landInstall(c) {
   live.hooks = c;
 
   // 1. the branch and its project file
-  const sha = tipOf(root, c.branchRef);
-  if (sha === null) refuse(`no branch ${INSTALL_BRANCH}`);
+  const sha = loadBranch(root, INSTALL_BRANCH);
   const branchId = treeId(root, sha);
   const branchT = refTree(root, branchId);
   const yamlText = branchT.read(PROJECT_FILE);
@@ -140,8 +137,9 @@ export async function landInstall(c) {
     if (gitTry(root, 'merge-base', '--is-ancestor', mainSha, sha) === null) refuse(`${INSTALL_BRANCH} is not a descendant of main`);
     requireMain(root);
   } else {
-    const cur = (gitTry(root, 'symbolic-ref', '--short', '-q', 'HEAD') || '').trim();
-    if (cur !== INSTALL_BRANCH) refuse(`with no main, run from the checkout of ${INSTALL_BRANCH} (this is ${cur || 'a detached head'})`);
+    // the full name, as requireMain reads it
+    const cur = (gitTry(root, 'symbolic-ref', '-q', 'HEAD') || '').trim();
+    if (cur !== c.branchRef) refuse(`with no main, run from the checkout of ${INSTALL_BRANCH} (this is ${cur.replace(/^refs\/heads\//, '') || 'a detached head'})`);
   }
   // the branch is init's one commit: on main's head, or with no parent when there is no main
   const parentsOf = git(root, 'rev-list', '--parents', '-n', '1', sha).trim().split(' ').slice(1);

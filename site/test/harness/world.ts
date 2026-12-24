@@ -23,8 +23,36 @@ export interface RetiredKey {
   until: string;
 }
 
+/** How the replies of the route that sends an answer now come to the page. */
+export type NowReply = 'as-is' | 'slow' | 'silent' | '404';
+
+export const SLOW_MS = 5_000;
+
+/** Just past the 15 s after which the page stops listening. */
+export const SILENT_MS = 16_000;
+
+/**
+ * No reply while the page listens. The call is then failed, so that a browser gets its connection back: the page does
+ * not abort, and a browser has only a few to one host. It ends at once where the client gives up.
+ */
+const silence = (signal: AbortSignal): Promise<never> =>
+  new Promise<never>((_, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const end = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', end);
+      reject(signal.aborted ? signal.reason : new Error('no reply'));
+    };
+    const timer = setTimeout(end, SILENT_MS);
+    // It keeps no process from stopping.
+    timer.unref();
+    signal.addEventListener('abort', end);
+  });
+
 export interface World {
   env: Record<string, unknown>;
+  /** Set from the control page; `handle` obeys it for `/api/answers/now` alone. */
+  nowReply: NowReply;
   /** The world's own made-up database, for the control actions that change it. */
   raw: DatabaseSync;
   db: D1Like;
@@ -134,7 +162,9 @@ export async function makeWorld(o: { answering: Answering | boolean; now?: () =>
   const spki = base64urlEncode(made.spki);
   const fp = await fingerprint(made.spki, webcryptoSha256);
   const privateJwk = await crypto.subtle.exportKey('jwk', made.privateKey);
-  const t = answersD1();
+  // The second tap comes with the look.
+  const second = o.look === true && mode === 'on';
+  const t = answersD1({ releases: second });
 
   const env: Record<string, unknown> = {
     ACCESS_TEAM_DOMAIN: TEAM,
@@ -160,6 +190,7 @@ export async function makeWorld(o: { answering: Answering | boolean; now?: () =>
     env.LOOK = 'on';
     env.PLAN = 'on';
   }
+  if (second) env.SEND_NOW = 'on';
 
   const handler = makeHandler({
     store: d1Store(t.db),
@@ -190,8 +221,18 @@ export async function makeWorld(o: { answering: Answering | boolean; now?: () =>
   };
   const exp = (): number => Math.floor(now() / 1000) + 3600;
 
-  const handle = async (req: Request): Promise<Response> =>
-    handler(await withToken(req, { iss, aud: [AUD_SITE], sub: 'u1', email: 'owner@example.test', exp: exp() }), env);
+  const asSite = async (req: Request, settings: Record<string, unknown>): Promise<Response> =>
+    handler(await withToken(req, { iss, aud: [AUD_SITE], sub: 'u1', email: 'owner@example.test', exp: exp() }), settings);
+
+  // Slow and silent: the site does its work as ever, and only the reply is late or lost. 404: the site itself answers,
+  // as with SEND_NOW left out, while its state still offers.
+  const handle = async (req: Request): Promise<Response> => {
+    const how = new URL(req.url).pathname === '/api/answers/now' ? world.nowReply : 'as-is';
+    const res = await asSite(req, how === '404' ? { ...env, SEND_NOW: undefined } : env);
+    if (how === 'silent') return silence(req.signal);
+    if (how === 'slow') await new Promise((r) => setTimeout(r, SLOW_MS));
+    return res;
+  };
 
   const macFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
     const headers = new Headers(init.headers);
@@ -203,6 +244,7 @@ export async function makeWorld(o: { answering: Answering | boolean; now?: () =>
   const retired: RetiredKey[] = [];
   const world: World = {
     env,
+    nowReply: 'as-is',
     raw: t.raw,
     db: t.db,
     retired,

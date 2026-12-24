@@ -7,7 +7,9 @@ import path from 'node:path';
 import { write } from './land-kit.mjs';
 import { kitGit } from './install-kit.mjs';
 import { frozenProject, ran, runScript, today } from './frozen-kit.mjs';
-import { LIMIT, HANDOVER, released, planBrief, answered, nextVersion, upgrade, assertMoved } from './upgrade-frozen-kit.mjs';
+import { LIMIT, HANDOVER, released, answered, nextVersion, upgrade, assertMoved } from './upgrade-frozen-kit.mjs';
+import { briefPath } from './move-kit.mjs';
+import { moveBrief } from '../lib/move-brief.mjs';
 
 test('from 0.1.0 to a version with the same scripts, one landing is enough', LIMIT, () => {
   const p = frozenProject();
@@ -29,15 +31,16 @@ test('from 0.1.0 to a version with the same scripts, one landing is enough', LIM
 
 // A further question, about another move, landed with whatever version the project is on, and then
 // answered. Returns the message file of the move.
-function asked(p, { name, version, message }) {
-  const file = `docs/product/briefs/${name}.md`;
-  const brief = (o) => planBrief(o)
-    .replace('brief: tea-stand-plan', `brief: ${name}`)
-    .replace('Should the project move to Wideawake 0.1.1?', `Should the project move to Wideawake ${version}?`);
+function asked(p, { name, cur, version, hash, message }) {
+  const file = briefPath(name);
   const day = today();
-  write(p.repo, { [file]: brief({ day }) });
+  const brief = (rest) => moveBrief({
+    move: 'version', cur, to: version, hash, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'],
+    name, principal: 'Marlo', asked: day, updated: day, ...rest,
+  });
+  write(p.repo, { [file]: brief() });
   ran(runScript(p, 'land', ['pages', '-m', `Ask about ${version}`]), `land pages, about ${version}`);
-  write(p.repo, { [file]: brief({ day, answer: ` Marlo, "yes", ${day}`, state: 'closed' }) });
+  write(p.repo, { [file]: brief({ answer: `Marlo, "yes", ${day}`, state: 'closed' }) });
   fs.writeFileSync(message, `Move to Wideawake ${version}\n\nPrincipal-words: ${name}#T1: "yes" (${day})\n`);
 }
 
@@ -49,12 +52,12 @@ test('back to the real 0.1.0 and forward again', LIMIT, () => {
   upgrade(p, from, message);
   assertMoved(p, copy.hash);
 
-  asked(p, { name: 'tea-stand-back', version: '0.1.0', message });
+  asked(p, { name: 'tea-stand-back', cur: '0.1.1', version: '0.1.0', hash: p.hash, message });
   upgrade(p, from, message, '0.1.0');
   assertMoved(p, p.hash, '0.1.0');
   ran(runScript(p, 'status', ['--check']), 'status --check on 0.1.0 again');
 
-  asked(p, { name: 'tea-stand-again', version: '0.1.1', message });
+  asked(p, { name: 'tea-stand-again', cur: '0.1.0', version: '0.1.1', hash: copy.hash, message });
   upgrade(p, from, message);
   assertMoved(p, copy.hash);
   ran(runScript(p, 'status', ['--check']), 'status --check on 0.1.1 again');

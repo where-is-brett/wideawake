@@ -523,6 +523,8 @@ function outboxCard(state, o, text, now) {
   let words = WORDS.waiting + note;
   let tone = 'tone-neutral';
   if (o.state === 'waiting') actions = [guarded(WORDS.cancel, 'answer-cancel', () => void cancel(id))];
+  // An answer asked to be sent at once says so, and has no button.
+  else if (o.state === 'sending') words = o.words ?? words;
   // An Undo being asked draws its own words; the button Try again is on the card line only.
   else if (o.state === 'cancelling') words = o.words ?? WORDS.cancelling;
   else if (o.state === 'refused') {
@@ -638,11 +640,11 @@ function content(state) {
   const vocab = vocabOf(ok && state.display ? state.display.vocab : null);
   const now = new Date();
   const head = () => h('header', { class: 'list-head' }, h('a', { class: 'back role-text', href: '#/' }, 'Home'), h('h1', { class: 'list-title' }, YOUR_ANSWERS));
-  // With answering not on: only what this load can still take back, is taking back, or was too late to, and nothing of it
-  // on another person's page.
+  // With answering not on: only what this load can still take back, is taking back, is sending at once or was too late to,
+  // and nothing of it on another person's page.
   if (ok && !answersOn(state)) {
     heldRows = [];
-    const mine = state.me?.owner !== true ? [] : outboxRowsOfLoad().filter((o) => o.state === 'held' || o.state === 'cancelling' || lateWordsOf(o.id) !== null);
+    const mine = state.me?.owner !== true ? [] : outboxRowsOfLoad().filter((o) => o.state === 'held' || o.state === 'cancelling' || o.asked === true || lateWordsOf(o.id) !== null);
     if (mine.length === 0) return [nothingHere()];
     return [head(), ...mine.sort((x, y) => y.at - x.at).map((o) => outboxCard(state, o, o.text, now))];
   }

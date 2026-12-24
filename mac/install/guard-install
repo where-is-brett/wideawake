@@ -50,13 +50,16 @@ integer STAGE=0 INPUT_PHASE=0 UNDO_FROM=2 RECOVERED=0
 STEP_WORD=step KEY_ASIDE= PINNED= CODE_ASIDE=
 typeset -a ACL_DONE MADE MADE_SESS MADE_USERS MADE_GROUPS
 typeset -A made_set
+# The folder that is being made just now, on root's side and on the sessions' side. Whether it was made, and by this
+# run, is not known at a stop: the undo list then takes it away only when it is empty.
+MAKING= MAKING_SESS=
 # The questions. A terminal is read key by key while they are asked: in line mode a pasted ^D reads as the end of the
 # input, and what follows it goes to the shell. A pipe is read line by line, and one input answers every question.
 # SAVED: the terminal's settings from before the first question; empty while none was asked at a terminal.
 # KEYED: the terminal is surely read key by key now. EMPTY: it was read empty since then.
 # CLOSED: set once nobody reads the output any more.
 integer KEYED=0 EMPTY=0
-SAVED= ANSWER= CLOSED=
+SAVED= ANSWER= CLOSED= UNDO= UNDO_WHERE= UNDO_SAID=
 # drain_input: reads and drops whatever is still waiting on the input, without echoing, until it is quiet for a
 # second, so a refused paste leaves no key lines for the parent shell to run and keep in its history. It ends after
 # 20 seconds in all, so that input without end cannot hold the program.
@@ -128,7 +131,12 @@ output_closed() {
   exec 2>/dev/null
   CLOSED=1
 }
-gone_if_closed() { [[ -z ${CLOSED-} ]] || exit 141 }
+gone_if_closed() {
+  [[ -n ${CLOSED-} ]] || return 0
+  undo_keep
+  undo_say
+  exit 141
+}
 # read_keys <shown|hidden>: sets ANSWER to what is typed or pasted up to the next line end, and fails at the end of the
 # input. Only a printable character is ever shown, so that no other byte of a paste is played back.
 # No 2>/dev/null at sysread: a signal that comes while it waits is answered there, and its words would be lost.
@@ -181,13 +189,14 @@ read_key_line() {
     IFS= read -rs line
   fi
 }
-# die: stops. In the input phase it first drains the input. Once step 2 has begun it also prints the commands that
-# undo what was done so far.
+# die: stops. In the input phase it first drains the input. Once step 2 has begun it also keeps and prints the
+# commands that undo what was done so far.
 die() {
   gone_if_closed
+  undo_keep
   (( ! INPUT_PHASE )) || drain_input
   print -ru2 -- "guard-install: $1"
-  (( STAGE < UNDO_FROM )) || undo_list
+  undo_say
   gone_if_closed
   exit 1
 }
@@ -201,61 +210,221 @@ usage() {
   print -ru2 -- '       test only: --dry-run --prefix <dir>'
   exit 2
 }
-# root_rm_line <folder>: root's removal of a root-side folder this run made. It enters the parent with cd -P, checks
-# that the physical folder is the expected one, then removes the folder by its name there, so no link in the path
-# is followed, whenever it is planted.
-root_rm_line() {
+# root_line <path> <command> [tests]: root's removal of something this run made. It enters the parent with cd -P, checks
+# that the physical folder is the expected one, then acts on the name there, so no link in the path is followed,
+# whenever it is planted. The tests stand between the two, in the same command. [source]: what a move brings to the name.
+root_line() {
   local parent=$PFX${1:h} name=${1:t}
-  print -r -- "undo: ( cd -P -- ${(qq)parent} && [ \"\$(pwd -P)\" = ${(qq)parent} ] && /bin/rm -rf -- ${(qq):-./$name} )"
+  print -r -- "undo: ( cd -P -- ${(qq)parent} && [ \"\$(pwd -P)\" = ${(qq)parent} ] && ${3-}$2 -- ${4:+$4 }${(qq):-./$name} )"
+}
+# inode_of <path>: REPLY is the inode of what has that name now, or 0.
+inode_of() {
+  local -A st
+  REPLY=0
+  ! zstat -L -H st -- $1 2>/dev/null || REPLY=$st[inode]
+}
+# The tests that stand in the commands of the list. Each is made when the list is written and asked when a line is pasted.
+# same_here <path>: in its folder, the name still belongs to what has it now.
+same_here() {
+  inode_of $PFX$1
+  print -rn -- "[ \"\$(/usr/bin/stat -f %i ${(qq):-./${1:t}})\" = $REPLY ] && "
+}
+# gone <path>: nothing has the name.
+gone() { print -rn -- "[ ! -e ${(qq)1} ] && [ ! -L ${(qq)1} ]" }
+# unused: a test that holds only while no later run and no work of the guard needs what this install left. An install refuses
+# while the guard's home is there, so a later one has another home. A recovery, also one that stopped, has another key or
+# another program. A guard that has worked has a second line in its ledger. So nothing has the name of the home, the key
+# and the program, or it is what had it when the list was written. While the home stands the ledger must tell: one that is
+# lost, or that cannot be read or looked at, counts as the ledger of a guard that has worked.
+unused() {
+  local home=$PFX$GHOME h k l='same "$h/ledger.jsonl" 0'
+  inode_of $home; h=$REPLY
+  inode_of $home/guard-key.pem; k=$REPLY
+  ! there $home/ledger.jsonl || l='[ -f "$h/ledger.jsonl" ] && [ -z "$(/usr/bin/sed -n 2p "$h/ledger.jsonl" 2>/dev/null || echo unread)" ]'
+  inode_of $PFX$GUARDDIR
+  print -rn -- '( same() { if [ -e "$1" ] || [ -L "$1" ]; then [ "$(/usr/bin/stat -f %i "$1")" = "$2" ]; fi; }; '"h=${(qq)home}; same \"\$h\" $h && { [ ! -d \"\$h\" ] || { [ -x \"\$h\" ] && $l; }; } && same \"\$h/guard-key.pem\" $k && same ${(qq):-$PFX$GUARDDIR} $REPLY )"
+}
+# undo_unused <command>...: root's command that is run only while that holds.
+undo_unused() {
+  [[ -n $UNUSED ]] || { undo_line "$@"; return 0 }
+  print -r -- "undo: if $UNUSED; then ${(j: :)${(q-)@}}; else echo 'not done: since this list was written the guard was installed again, recovered or used, or its ledger cannot be read'; fi"
 }
 # undo_account <Users|Groups> <id key> <name> <id>: root's removal of an account this run made. It deletes only a
 # record that holds the id this run gave it: not one that never got its id, not another account that has the name
-# since, and nothing when the look-up fails.
+# since, and nothing when the look-up fails. A later install can give the same id, so the guard's home must be gone.
 undo_account() {
-  local rec=/$1/$3
-  print -r -- "undo: if [ \"\$($DSCL . -read ${(qq)rec} $2 2>/dev/null)\" = '$2: $4' ]; then $DSCL . -delete $rec; else echo 'not deleted: $rec is gone, could not be read, or does not hold the id $4 this run gave it; look at it before you delete it by hand'; fi"
+  local rec=/$1/$3 gone= or= uid=
+  if [[ -n ${GHOME-} ]]; then
+    gone=" && $(gone $PFX$GHOME)"
+    or=", or the folder $PFX$GHOME is still there"
+  fi
+  # The mark that the directory service gives each record: another account with the same name and id has another one.
+  (( DRY )) || uid=$($DSCL . -read $rec GeneratedUID 2>/dev/null) || uid=
+  if [[ $uid =~ '^GeneratedUID: [0-9A-Fa-f-]{36}$' ]]; then
+    gone+=" && [ \"\$($DSCL . -read ${(qq)rec} GeneratedUID 2>/dev/null)\" = '$uid' ]"
+    or+=", or is another account of that name"
+  fi
+  print -r -- "undo: if [ \"\$($DSCL . -read ${(qq)rec} $2 2>/dev/null)\" = '$2: $4' ]$gone; then $DSCL . -delete $rec; else echo 'not deleted: $rec is gone, could not be read, or does not hold the id $4 this run gave it$or; look at it before you delete it by hand'; fi"
 }
+# there <path>: something is there, a link too.
+there() { [[ -e $1 || -L $1 ]] }
+# undo_list: says what was really done, whenever the run stops. The list is kept in a file, so it can be pasted at any
+# later time, in part, twice, or after a later run of this or another project. No line may then take away or overwrite
+# what this run did not leave: the test stands in each command, and the words only explain. A stop can come between an
+# act and the note of it, so an act is noted first, and what was moved or made is listed only when it is there on the
+# disk now.
 undo_list() {
   emulate -L zsh
-  setopt no_unset
-  local e u d
+  setopt no_unset extendedglob
+  zmodload zsh/stat zsh/datetime
+  local e u d when REPLY UNUSED=
+  local -A st
+  strftime -s when '%Y-%m-%d %H:%M:%S' $EPOCHSECONDS
+  local -r only="It belongs to this run alone: project $PROJECT, ${STEP_WORD-step} $STAGE, $when. A later install or recovery of this project, or a guard that was started since, makes it void"
   if (( RECOVER )); then
-    print -r -- 'undo: the recovery stopped part way. As root, these commands put back what can be put back:'
-    if [[ -n $KEY_ASIDE ]] && (( ! RECOVERED )); then undo_line $SUDO -u $GUARD_USER $MV -f $KEY_ASIDE $GHOME/guard-key.pem; fi
-    if [[ -n $CODE_ASIDE ]] && (( ! RECOVERED )); then
-      # the reviewed code out, the older program back (both root-side, under /Library/Wideawake)
-      root_rm_line $GUARDDIR
-      undo_line $MV -n $PFX$CODE_ASIDE $PFX$GUARDDIR
+    print -r -- "undo: the recovery stopped part way. $only. As root, these commands put back what can be put back:"
+    # The guard's own recover writes the ledger before it ends, so in that step only the ledger tells.
+    if (( STAGE >= 8 && ! RECOVERED )); then
+      print -r -- "undo: (first look whether the guard has recovered already: $SUDO -u $GUARD_USER /usr/bin/grep ${(qq):-\"key\",\"[0-9a-f]*\",\"$fingerprint\"} $GHOME/ledger.jsonl. If that prints a line, the ledger belongs to the new key: leave the key and the program as they are, and run only the last of these commands, which starts the daemon. If it prints nothing, run them all. If there is no such file, run none of them before somebody has looked)"
     fi
-    [[ -z $PINNED ]] || print -r -- "undo: (the new $PINNED stays pinned and unused: a pinned key is never removed; a later --recover pins the next number)"
+    if (( ! RECOVERED )); then
+      # The same look in each command: the ledger was read and does not name the new key. One that was not there when the
+      # list was written may still be missing, but not in step 8.
+      local home=$PFX$GHOME look= mine
+      if [[ -n ${fingerprint-} ]]; then
+        look="{ /usr/bin/grep -q ${(qq):-\"key\",\"[0-9a-f]*\",\"$fingerprint\"} ${(qq):-$home/ledger.jsonl} 2>/dev/null; [ \$? = 1 ]; }"
+        (( STAGE >= 8 )) || there $home/ledger.jsonl || look="{ { [ -x ${(qq)home} ] && $(gone $home/ledger.jsonl); } || $look; }"
+        look+=' && '
+      fi
+      if [[ -n $KEY_ASIDE ]] && there $PFX$KEY_ASIDE; then
+        # The present key is put beside, never over, and only while it is the one this run left. With none there, the old
+        # one comes back only when there was none before, or when this line had put the present one beside.
+        inode_of $home/guard-key.pem
+        mine="{ $(gone '$k'); }"
+        (( ! REPLY )) || mine="{ [ \"\$(/usr/bin/stat -f %i \"\$k\" 2>/dev/null)\" = $REPLY ] || { $(gone '$k') && [ -f \"\$k.undone-${KEY_ASIDE##*-}\" ]; }; }"
+        mine=${mine//\'\$k\'/\"\$k\"}
+        print -r -- "undo: ( k=${(qq):-$home/guard-key.pem}; o=${(qq):-$PFX$KEY_ASIDE}; if [ -f \"\$o\" ] && $look$mine; then if [ -f \"\$k\" ]; then $SUDO -u $GUARD_USER $MV -n \"\$k\" \"\$k.undone-${KEY_ASIDE##*-}\"; fi; [ ! -e \"\$k\" ] && [ ! -L \"\$k\" ] && $SUDO -u $GUARD_USER $MV -n \"\$o\" \"\$k\"; else echo 'not put back: the old key is gone, or the key there now is not the one this run left, or the ledger names that one or could not be read'; fi )"
+      fi
+      if [[ -n $CODE_ASIDE ]] && there $PFX$CODE_ASIDE; then
+        # the reviewed code out, the older program back (both root-side, under /Library/Wideawake); the first line acts only
+        # while the older program is there to come back, the second only when nothing has the name
+        d=${(qq):-./${CODE_ASIDE:t}}
+        if there $PFX$GUARDDIR; then root_line $GUARDDIR '/bin/rm -rf' "$(same_here $GUARDDIR)[ -d $d ] && $look"; fi
+        root_line $GUARDDIR "$MV -n" "$(gone ./${GUARDDIR:t}) && $look" $d
+      fi
+    fi
+    # Pinned once it has moved to its name.
+    if [[ -n $PINNED ]] && there $PFX$PINNED && ! there $PFX$PINS/.new-pin; then
+      if (( RECOVERED )); then
+        print -r -- "undo: (the new $PINNED is the guard's key now, and stays pinned)"
+      else
+        d=' and unused'
+        (( STAGE < 8 )) || d=
+        print -r -- "undo: (the new $PINNED stays pinned$d: a pinned key is never removed; a later --recover pins the next number)"
+      fi
+    fi
+    # The guard does not start with this folder open.
+    if zstat -L -H st -- $PFX$PINS 2>/dev/null && (( (st[mode] & 8#7777) != 8#555 )); then undo_line $CHMOD 555 $PFX$PINS; fi
     (( STAGE < 3 )) || undo_line $SUDO -u $GUARD_USER $RM -f -- $GHOME/recover-candidate.jsonl $GHOME/recover-github-ledger.jsonl
     undo_line $LAUNCHCTL bootstrap system $PFX$PLIST
     return 0
   fi
-  print -r -- 'undo: the install stopped part way. As root, these commands undo what was done so far (a "not found" from one of them is fine):'
-  (( STAGE < 10 )) || { undo_line $LAUNCHCTL bootout system/$LABEL; undo_line $RM -f $PFX$PLIST }
+  print -r -- "undo: the install stopped part way. $only. As root, these commands undo what was done so far; a line that finds something else than this run left does nothing (a \"not found\" or \"Directory not empty\" from one of them is fine):"
+  [[ -z ${GHOME-} ]] || UNUSED=$(unused) || UNUSED=false
+  if (( STAGE >= 10 )); then
+    undo_unused $LAUNCHCTL bootout system/$LABEL
+    if there $PFX$PLIST; then root_line $PLIST "$RM -f" "$(same_here $PLIST)$UNUSED && "; fi
+  fi
   if (( STAGE >= 4 )); then
-    for e in $ACL_DONE; do undo_line $CHMOD -a "user:$GUARD_USER allow ${e#*|}" $PFX${e%%|*}; done
+    for e in $ACL_DONE; do undo_unused $CHMOD -a "user:$GUARD_USER allow ${e#*|}" $PFX${e%%|*}; done
     print -r -- 'undo: (entries inherited by files git wrote into .git after step 4 stay as orphans; clear them with: chmod -R -N on those files, or leave them)'
   fi
-  # only the root-side folders this run made, the top-most of each chain, none that existed before
+  # Whole folders go only inside this project's own two, the top-most this run made of each chain. Those above can hold
+  # other projects by then: they go only when they are empty, the deepest first.
+  local -a own above
   for d in $MADE; do
-    [[ -z ${made_set[${d:h}]-} ]] || continue
-    root_rm_line $d
+    if [[ $d != ($PROJ|$GHOME)(|/*) ]]; then
+      above=($d $above)
+    elif [[ ${d:h} != ($PROJ|$GHOME)(|/*) || -z ${made_set[${d:h}]-} ]]; then
+      own+=($d)
+    fi
   done
+  for d in $own; do root_line $d '/bin/rm -rf' "$(same_here $d)$UNUSED && "; done
+  d=${MAKING-}
+  if [[ -n $d && -z ${made_set[$d]-} && -d $PFX$d ]]; then
+    if [[ $d != ($PROJ|$GHOME)(|/*) ]]; then
+      above=($d $above)
+    elif [[ ${d:h} != ($PROJ|$GHOME)(|/*) || -z ${made_set[${d:h}]-} ]]; then
+      root_line $d /bin/rmdir "$(same_here $d)$UNUSED && "
+    fi
+  fi
+  for d in $above; do root_line $d /bin/rmdir "$(same_here $d)"; done
   for u in $MADE_USERS; do undo_account Users UniqueID ${u%%|*} ${u#*|}; done
   for u in $MADE_GROUPS; do undo_account Groups PrimaryGroupID ${u%%|*} ${u#*|}; done
-  # The sessions' side is never removed by root: a session could swap a part of the path for a link.
+  # The sessions' side is never removed by root: a session could swap a part of the path for a link. Only empty folders
+  # go, the deepest first, and the ones that were made only once root's lines have taken the guard's home away.
   local -a sess
-  for d in $MADE_SESS; do [[ -n ${made_set[${d:h}]-} ]] || sess+=($d); done
+  d=${MAKING_SESS-}
+  if [[ -n $d && -z ${made_set[$d]-} && -d $PFX$d ]]; then inode_of $PFX$d; sess+=("[ \"\$(/usr/bin/stat -f %i ${(qq):-$PFX$d})\" = $REPLY ] && rmdir -- ${(qq):-$PFX$d}"); fi
+  for d in ${(Oa)MADE_SESS}; do
+    inode_of $PFX$d
+    sess+=("[ \"\$(/usr/bin/stat -f %i ${(qq):-$PFX$d})\" = $REPLY ] && $(gone $PFX$GHOME) && rmdir -- ${(qq):-$PFX$d}")
+  done
   if (( $#sess )); then
-    print -r -- "undo, run as yourself, not as root (as $SESSION_USER, never with sudo): these remove the folders this run made on the sessions' side"
-    for d in $sess; do print -r -- "undo as yourself: rm -rf -- ${(qq):-$PFX$d}"; done
+    print -r -- "undo, run as yourself, not as root (as $SESSION_USER, never with sudo), after root's lines: these remove the folders this run made on the sessions' side, each only while it is empty; what was put there since stays"
+    for d in $sess; do print -r -- "undo as yourself: $d"; done
   fi
   if (( STAGE >= 7 )); then
     print -r -- 'undo: the App key download may already be deleted and the stored key goes with the guard home: make a new App key at GitHub, and delete the old one there, before any new run'
   fi
 }
+# undo_keep: when the undo list is due, writes it to a new file in the staging folder this installer runs from, which
+# the code checks have shown to be closed to the sessions and which the list does not remove. Every stop does this
+# before anything else, and from here on no signal and no failed print ends the run before the list is said too.
+# UNDO: the list, once it is due and kept. UNDO_WHERE: the line on the file. Both are said once, by undo_say.
+undo_keep() {
+  local file fd n stage=${${SELF-}%/mac/install/guard-install}
+  (( STAGE >= UNDO_FROM )) && [[ -z ${UNDO-} ]] || return 0
+  # The function that is stopped may have this on, and would then take the traps back as it ends.
+  unsetopt local_traps
+  trap '' HUP INT QUIT TERM
+  trap - ZERR
+  # Without this option the subshell would not keep the signals ignored, and one of them would cut the list.
+  setopt posix_traps
+  UNDO=$(undo_list)
+  unsetopt posix_traps
+  UNDO_WHERE='this list could not be written to a file: keep what stands here'
+  [[ -n $stage && $stage != ${SELF-} ]] || return 0
+  (( ! DRY )) || [[ $stage == ${PFX:A}/* ]] || return 0
+  # Another stop in the same second has the first name: a few more are tried.
+  local name=$stage/undo-$EPOCHSECONDS
+  for n in '' -2 -3 -4 -5; do
+    file=$name$n.txt
+    sysopen -w -m 600 -o creat,excl,nofollow -u fd -- $file 2>/dev/null && break
+    file=
+  done
+  [[ -n $file ]] || return 0
+  print -r -u $fd -- $UNDO 2>/dev/null
+  exec {fd}>&-
+  # Read again: a full disk can cut it short.
+  if [[ $(<$file) == "$UNDO" ]]; then
+    UNDO_WHERE="this list is also in $file"
+  else
+    $RM -f -- $file 2>/dev/null
+  fi
+  return 0
+}
+# undo_say: prints the list that was kept, and where it is; to the terminal, if there is one, when the output is closed.
+undo_say() {
+  [[ -n ${UNDO-} && -z ${UNDO_SAID-} ]] || return 0
+  UNDO_SAID=1
+  print -r -- "$UNDO"$'\n'"$UNDO_WHERE" 2>/dev/null || print -r -- "$UNDO"$'\n'"$UNDO_WHERE" 2>/dev/null >/dev/tty || :
+}
+# all_done: the last act is done. A stop while the last words are printed has nothing to undo.
+all_done() { UNDO_FROM=99 }
+# last_act: directly before the daemon is started for good. A signal from here on is too late: it would give an undo
+# list for what is whole. A start that fails still gives the list.
+last_act() { trap '' HUP INT QUIT TERM }
 step() {
   STAGE=$1
   print -r -- "== $STEP_WORD $1: $2"
@@ -264,8 +433,9 @@ step() {
 }
 # acl_add <perms> <path>: one entry for the guard user, remembered for the undo list.
 acl_add() {
-  priv $CHMOD +a "user:$GUARD_USER allow $1" $PFX$2
+  # Noted first: to take away an entry that was not given does nothing.
   ACL_DONE+=("$2|$1")
+  priv $CHMOD +a "user:$GUARD_USER allow $1" $PFX$2
 }
 show() {
   print -r -- "+ ${(j: :)${(q-)@}}"
@@ -288,9 +458,11 @@ mkpath() {
     cur+=/$seg
     [[ ! -L $PFX$cur ]] || die "refused: a link at $cur"
     [[ -d $PFX$cur ]] && continue
+    MAKING=$cur
     run $MKDIR -m $mode $PFX$cur
     MADE+=($cur)
     made_set[$cur]=1
+    MAKING=
     priv $CHOWN $owner $PFX$cur
   done
 }
@@ -306,6 +478,7 @@ sess_mkpath() {
     cur+=/$seg
     [[ ! -L $PFX$cur ]] || die "refused: a link at $cur"
     [[ -d $PFX$cur ]] && continue
+    MAKING_SESS=$cur
     show $SUDO -u $SESSION_USER $MKDIR -m 755 $PFX$cur
     if (( DRY )); then
       $MKDIR -m 755 $PFX$cur || die "failed: $MKDIR"
@@ -314,6 +487,7 @@ sess_mkpath() {
     fi
     MADE_SESS+=($cur)
     made_set[$cur]=1
+    MAKING_SESS=
   done
 }
 
@@ -360,9 +534,11 @@ make_inbox() {
   (( ! DRY )) || swap=${WIDEAWAKE_GUARD_DRYRUN_INBOX_SWAP:-}
   zinfo $parent || die "refused: the inbox's parent ${INBOX:h} is not a folder, or is a link"
   p0=($ZI)
+  MAKING_SESS=$INBOX
   run $MKDIR -m 700 $inbox
   MADE_SESS+=($INBOX)
   made_set[$INBOX]=1
+  MAKING_SESS=
   zinfo $inbox || inbox_changed
   i0=($ZI)
   (( i0[3] == ROOT_UID )) || inbox_changed
@@ -684,12 +860,13 @@ make_user() {
   local u=$1 uid=$2 home=$3 what=$4
   must_be_free Groups $u
   must_be_free Users $u
-  priv $DSCL . -create /Groups/$u
+  # Noted first: its undo line deletes only a record that holds this id.
   MADE_GROUPS+=("$u|$uid")
+  priv $DSCL . -create /Groups/$u
   priv $DSCL . -create /Groups/$u PrimaryGroupID $uid
   must_be_free Users $u
-  priv $DSCL . -create /Users/$u
   MADE_USERS+=("$u|$uid")
+  priv $DSCL . -create /Users/$u
   priv $DSCL . -create /Users/$u UniqueID $uid
   priv $DSCL . -create /Users/$u UserShell /usr/bin/false
   priv $DSCL . -create /Users/$u RealName "$what ($PROJECT)"
@@ -817,27 +994,31 @@ finish() {
   keys_off || :
 }
 trap finish EXIT
-# stopped <code> <word>: a stop of any kind, from step 2 on (a recovery: from its step 1 on), prints the undo list.
+# stopped <code> <word>: a stop of any kind, from step 2 on (a recovery: from its step 1 on), keeps and prints the undo list.
 stopped() {
   # The function that was stopped may have this on, and would then take back both traps as it ends.
   unsetopt local_traps
   trap '' HUP INT QUIT PIPE TERM
   # What cannot be printed any more must not count as a failed command.
   trap - ZERR
+  undo_keep
   print -ru2 -- "guard-install: $2"
-  (( STAGE < UNDO_FROM )) || undo_list
+  undo_say
   exit $1
 }
 trap 'stopped 129 "hung up"' HUP
 trap 'stopped 130 interrupted' INT
 trap 'stopped 131 quit' QUIT
 trap 'stopped 143 terminated' TERM
+# From a pipe too: the signal alone would end the run with no word on what it leaves.
+trap output_closed PIPE
 TRAPZERR() {
   local rc=$?
   [[ $ZSH_SUBSHELL == 0 ]] || return $rc
   gone_if_closed
+  undo_keep
   print -ru2 -- 'guard-install: a command failed unexpectedly'
-  (( STAGE < UNDO_FROM )) || undo_list
+  undo_say
   exit 1
 }
 
@@ -990,9 +1171,11 @@ if (( RECOVER )); then
   # The code recover and the restarted daemon run is the staged code that --expect covers: the installed program is
   # moved aside, kept, and the staged one put in its place with the install's own filter, root-owned, 444.
   step 2 "the reviewed guard program, over the installed one"
-  CODE_ASIDE=$GUARDDIR.before-recover-$EPOCHSECONDS
-  [[ ! -e $PFX$CODE_ASIDE && ! -L $PFX$CODE_ASIDE ]] || die "refused: $CODE_ASIDE already exists"
+  aside=$GUARDDIR.before-recover-$EPOCHSECONDS
+  ! there $PFX$aside || die "refused: $aside already exists"
   [[ -d $PFX$GUARDDIR && ! -L $PFX$GUARDDIR ]] || die "refused: $GUARDDIR is not a folder"
+  # Only now: nothing of that name was there, so from here on it is the installed program or nothing.
+  CODE_ASIDE=$aside
   run $MV -n $PFX$GUARDDIR $PFX$CODE_ASIDE
   [[ ! -e $PFX$GUARDDIR && ! -L $PFX$GUARDDIR ]] || die "refused: $GUARDDIR could not be moved aside"
   run $MKDIR -m 755 $PFX$GUARDDIR
@@ -1018,8 +1201,10 @@ if (( RECOVER )); then
 
   step 4 "the old key aside"
   if [[ -e $PFX$GHOME/guard-key.pem || -L $PFX$GHOME/guard-key.pem ]]; then
-    asguard $MV -n $GHOME/guard-key.pem $GHOME/guard-key.pem.lost-$EPOCHSECONDS
-    KEY_ASIDE=$GHOME/guard-key.pem.lost-$EPOCHSECONDS
+    aside=$GHOME/guard-key.pem.lost-$EPOCHSECONDS
+    ! there $PFX$aside || die "refused: $aside already exists"
+    KEY_ASIDE=$aside
+    asguard $MV -n $GHOME/guard-key.pem $KEY_ASIDE
     (( DRY )) || [[ ! -e $GHOME/guard-key.pem && ! -L $GHOME/guard-key.pem ]] || die 'refused: the old key could not be moved aside'
   else
     print -r -- "there is no old key at $GHOME/guard-key.pem"
@@ -1051,12 +1236,18 @@ if (( RECOVER )); then
   end_questions
   [[ $(next_pin_n $PFX$PINS) == $pin_n ]] || die 'refused: the pins folder changed'
   pinf=$PINS/guard-pub-$pin_n.pem
+  # The guard starts only when each pin is whole, root's and 444, and the folder 555. So the key gets its name last: until
+  # then it lies under one that the guard does not look at. A part left there by an earlier run is taken away first.
+  new=$PINS/.new-pin
   run $CHMOD 755 $PFX$PINS
-  show write $PFX$pinf
-  ( setopt no_clobber; print -r -- $pub > $PFX$pinf ) || die "refused: $pinf could not be written new"
+  run $RM -f -- $PFX$new
+  show write $PFX$new
+  ( setopt no_clobber; print -r -- $pub > $PFX$new ) || die "refused: $new could not be written new"
+  priv $CHOWN root:wheel $PFX$new
+  run $CHMOD 444 $PFX$new
   PINNED=$pinf
-  priv $CHOWN root:wheel $PFX$pinf
-  run $CHMOD 444 $PFX$pinf
+  show $MV -n $PFX$new $PFX$pinf
+  $MV -n $PFX$new $PFX$pinf && ! there $PFX$new || die "refused: $pinf could not be written new"
   run $CHMOD 555 $PFX$PINS
   pin_line $pinf
 
@@ -1091,7 +1282,9 @@ if (( RECOVER )); then
   asguard $RM -f -- $cand $ghl
 
   step 9 "start the daemon"
+  last_act
   priv $LAUNCHCTL bootstrap system $PFX$PLIST
+  all_done
   print -r -- "recovered. Register the new key at the next dashboard deploy: its fingerprint must read $fingerprint"
   exit 0
 fi
@@ -1350,6 +1543,8 @@ print -r -- $plist > $PFX$PLIST || die 'could not write the plist'
 run $PLUTIL -lint $PFX$PLIST
 priv $CHOWN root:wheel $PFX$PLIST
 run $CHMOD 644 $PFX$PLIST
+last_act
 priv $LAUNCHCTL bootstrap system $PFX$PLIST
+all_done
 print -r -- 'done'
 exit 0

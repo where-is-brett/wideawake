@@ -39,9 +39,47 @@ function reasonLine(output: string): string {
   return error === undefined ? lines[0]! : error.split(/['"]/, 1)[0]!.trim();
 }
 
+// A log that is kept in a file holds no words of an error: they may be a path or a person's. What it may hold of a
+// build that failed is the error's name and code, a refused display's number, or its place and rule as `wideawake build`
+// prints them: names of fields, numbers and one of two words.
+const STATUS_LINE = /^display refused \((\d{3})\): /;
+const ERROR_LINE = /^([A-Za-z0-9]{0,35}Error)(?: \[([A-Z0-9_]{1,40})\])?(?::|$)/;
+const CAUGHT_LINE = /^could not read the project's records: (\S+)$/;
+// As `mac/keeper-job.ts` has them, whose head cannot import this file.
+const NAME = /^(?=.{1,40}$)[A-Za-z0-9]*Error$/;
+const CODE = /^(?:[A-Z][A-Z0-9_]{0,39}|-?[0-9]{1,4})$/;
+const REFUSED_LINE = /^refused: (?:project|vocab|groups|items|decided|reworked|heavy|plan|usage)(?:\[\d{1,7}\]|\.[A-Za-z]{1,20}){0,8} (?:email|phone)$/;
+const CODE_LINE = /^ {2}code: (?:'([A-Z0-9_]{1,40})'|(-?\d{1,15})),?$/;
+
+function keptReason(code: number | null, err: string, out: string): string {
+  const lines = err.split(/\r?\n/);
+  for (const line of lines) {
+    const caught = CAUGHT_LINE.exec(line);
+    if (caught !== null) return NAME.test(caught[1]!) ? caught[1]! : 'Error';
+    const status = STATUS_LINE.exec(line);
+    if (status !== null) return `display refused (${status[1]})`;
+    const error = ERROR_LINE.exec(line);
+    if (error === null) continue;
+    let said = error[2];
+    // What Node shows of an error's own parts stands below its stack; a message, which may hold such a line, above it.
+    const stack = lines.findLastIndex((l) => /^ {4}at /.test(l));
+    if (stack >= 0) {
+      for (const part of lines.slice(stack + 1)) {
+        const found = CODE_LINE.exec(part);
+        if (found !== null) said = found[1] ?? found[2];
+      }
+    }
+    return said === undefined || !CODE.test(said) ? error[1]! : `${error[1]} ${said}`;
+  }
+  // A refused display is told on the output, whatever else, a warning say, is on the error output.
+  const first = out.split(/\r?\n/, 1)[0]!;
+  return REFUSED_LINE.test(first) ? first : `ended with ${code}`;
+}
+
 function ending(code: number | null, signal: NodeJS.Signals | null, err: string, out: string): Result {
   if (signal !== null) return no(`ended by ${signal}`);
   if (code === 0) return { ok: true };
+  if (kept !== null) return no(keptReason(code, err, out));
   // A refused display is told on the output, everything else on the error output.
   const line = reasonLine(err === '' ? out : err);
   return no(visible(line).slice(0, MAX_REASON) || `ended with ${code}`);
@@ -104,10 +142,16 @@ export function runChild(command: string, args: readonly string[], env: NodeJS.P
   });
 }
 
+// Where a program keeps a log of its own, every line goes there and not to the output.
+let kept: ((line: string) => void) | null = null;
+export const keepLog = (write: (line: string) => void): void => void (kept = write);
+
 // Never throws: a log that nobody reads must not stop the builds.
 export function log(line: string): void {
   try {
-    process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+    const dated = `${new Date().toISOString()} ${line}`;
+    if (kept === null) process.stdout.write(`${dated}\n`);
+    else kept(dated);
   } catch {
     // Nothing to tell it to.
   }
@@ -115,6 +159,7 @@ export function log(line: string): void {
 
 export function refuse(line: string): number {
   process.stderr.write(`${line}\n`);
+  if (kept !== null) log(line);
   return 2;
 }
 

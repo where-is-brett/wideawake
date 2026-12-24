@@ -6,6 +6,16 @@ import { execFileSync } from 'node:child_process';
 
 export const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 export const HASH_RE = /^sha256:[0-9a-f]{64}$/;
+
+// -1, 0 or 1 as version `a` is before, is or is after `b`, part by part as numbers.
+export function compareVersions(a, b) {
+  const x = a.split('.').map(Number);
+  const y = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  }
+  return 0;
+}
 export const PATH_RE = /^[A-Za-z0-9._@+-]+(\/[A-Za-z0-9._@+-]+)*$/;
 export const NOT_HASHED = ['CHANGELOG.md'];
 export const NODE_RECORD = path.join('.wideawake', 'node');

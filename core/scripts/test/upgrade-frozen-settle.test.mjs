@@ -8,14 +8,16 @@ import path from 'node:path';
 import { mkTmp, write } from './land-kit.mjs';
 import { kitGit, tmpHome } from './install-kit.mjs';
 import { frozenProject, ran, run, runScript, today } from './frozen-kit.mjs';
-import { LIMIT, HANDOVER, released, planBrief, answered, nextVersion, upgrade, assertMoved } from './upgrade-frozen-kit.mjs';
+import { LIMIT, HANDOVER, released, answered, nextVersion, upgrade, assertMoved } from './upgrade-frozen-kit.mjs';
+import { briefPath } from './move-kit.mjs';
+import { moveBrief } from '../lib/move-brief.mjs';
 
 // The second question, for the settle: the three scripts.
-const SETTLE_BRIEF = 'docs/product/briefs/tea-stand-settle.md';
-const settleBrief = (o) => planBrief(o)
-  .replace('brief: tea-stand-plan', 'brief: tea-stand-settle')
-  .replace('Should the project move to Wideawake 0.1.1?', 'Take the files Wideawake 0.1.1 hands over?')
-  .replace('Protected: CLAUDE.md; wideawake.yaml', 'Protected: scripts/check; scripts/land; scripts/status');
+const SETTLE_BRIEF = briefPath('tea-stand-settle');
+const settleBrief = ({ day, ...rest }) => moveBrief({
+  move: 'settle', cur: '0.1.1', protectedPaths: HANDOVER.map((name) => `scripts/${name}`),
+  name: 'tea-stand-settle', principal: 'Marlo', asked: day, updated: day, ...rest,
+});
 
 test('from 0.1.0 to a version with a changed script, the second landing settles', LIMIT, () => {
   const p = frozenProject();
@@ -28,9 +30,9 @@ test('from 0.1.0 to a version with a changed script, the second landing settles'
   upgrade(p, from, message);
 
   const day = today();
-  write(p.repo, { [SETTLE_BRIEF]: settleBrief({ day }) });
+  write(p.repo, { [SETTLE_BRIEF]: settleBrief({ day, hash: copy.hash }) });
   ran(runScript(p, 'land', ['pages', '-m', 'Ask about the files of the version']), 'land pages, on 0.1.1');
-  write(p.repo, { [SETTLE_BRIEF]: settleBrief({ day, answer: ` Marlo, "yes", ${day}`, state: 'closed' }) });
+  write(p.repo, { [SETTLE_BRIEF]: settleBrief({ day, hash: copy.hash, answer: `Marlo, "yes", ${day}`, state: 'closed' }) });
   fs.writeFileSync(message, `Take the files of 0.1.1\n\nPrincipal-words: tea-stand-settle#T1: "yes" (${day})\n`);
   upgrade(p, from, message);
 

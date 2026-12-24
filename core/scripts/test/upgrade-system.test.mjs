@@ -15,10 +15,12 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
-import { sh, write, head, show, porcelain, lockDir, makeRepo, landYaml, DOC, BRIEF, AGREED, turn, brief, PRINCIPAL_ANSWER } from './land-kit.mjs';
+import { sh, write, head, show, porcelain, lockDir, makeRepo, landYaml, DOC, BRIEF, AGREED, turn } from './land-kit.mjs';
+import { askMove } from './move-kit.mjs';
 import { wideawakeRepo } from './install-kit.mjs';
 import { repoSource, installVersion } from './root-installer-kit.mjs';
 import { PROJECT_CHECK, holdScripts, scriptFor } from './handover-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
 import { HANDOVER } from '../lib/move.mjs';
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -28,7 +30,7 @@ const OLD_HASH = `sha256:${'a'.repeat(64)}`;
 const OTHER = `sha256:${'b'.repeat(64)}`;
 const PAGE = '# Rules\n\nPlain text of the project.\n';
 const ID = 'tea-stand';
-const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
+const WORDS = 'Principal-words: order-form#T1: "yes" (2026-11-22)';
 const WORDS_LINE = /^land: refused: land upgrade needs the principal's dated words: a Principal-words trailer in the landing message$/;
 const SYSTEM_LINE = /^land: refused: the installed Wideawake 0\.1\.1 in the system form: .+$/;
 
@@ -92,7 +94,7 @@ function scenario({ from = '0.1.0', to = '0.1.1', projects, entries, install } =
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': pageFor(yaml) },
   });
   holdScripts(dir, { text: script });
-  write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths })], state: 'closed' }) });
+  askMove(dir, { cur: from, to, hash: src.hash, protectedPaths, name: 'order-form', day: '2026-11-22' });
   lock(base);
   const home = plain('home');
   const tmp = plain('tmp');
@@ -111,7 +113,7 @@ function scenario({ from = '0.1.0', to = '0.1.1', projects, entries, install } =
     msgs,
     ver: path.join(sys, to),
     rec: path.join(sys, 'records', to),
-    env: { HOME: home, TMPDIR: tmp },
+    env: { HOME: home, TMPDIR: tmp, ...DEV_TOOLS },
     system: { root: sys, rootUid: ME, up: [base] },
     // The installed tree is changed with write back, then made read-only again.
     edit(fn) {

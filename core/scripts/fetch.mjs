@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { VERSION_RE, treeEntries, hashEntries, dirHash, hardGit, versionDir, NODE_RECORD } from './lib/version.mjs';
 
 const USAGE = 'usage: fetch <version> --from <repo>';
+const NO_CLONE_LINE =
+  "fetch: this copy is not a git clone, and fetch reads a tag; clone the repository";
 const SYSTEM_LINE =
   'the system form is installed by the principal at the admin login with its own installer; fetch makes only the user form';
 
@@ -188,7 +190,7 @@ export async function run(argv, env = process.env) {
     try {
       from = hardGit(path.dirname(fileURLToPath(import.meta.url)), ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
     } catch {
-      process.stderr.write(USAGE + '\n');
+      process.stderr.write(NO_CLONE_LINE + '\n');
       return 2;
     }
   }

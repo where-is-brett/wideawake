@@ -6,11 +6,12 @@ import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import { canonical, valueSha256 } from '../lib/hook-decls.mjs';
 import {
-  mkTmp, sh, write, landYaml, makeRepo, designRepo, prdBranchRepo, principalTurn, turn, brief, row, AGREED, DOC, BRIEF,
+  mkTmp, sh, write, landYaml, makeRepo, designRepo, prdBranchRepo, principalTurn, turn, row, AGREED, DOC,
   PRINCIPAL_ANSWER,
 } from './land-kit.mjs';
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
 import { PROJECT_CHECK, holdScripts } from './handover-kit.mjs';
+import { askMove } from './move-kit.mjs';
 
 export const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
 export const LAND_WORDS = `Land order form\n\n${WORDS}`;
@@ -113,7 +114,7 @@ export function pieceRig(o = {}) {
 }
 
 export const OLD_HASH = `sha256:${'a'.repeat(64)}`;
-export const UPGRADE_MESSAGE = 'Move to a new version\n\nPrincipal-words: order-form#T1: "ship it" (2026-11-22)\n';
+export const UPGRADE_MESSAGE = 'Move to a new version\n\nPrincipal-words: order-form#T1: "yes" (2026-11-22)\n';
 export const OUTSIDE_MESSAGE = 'Add the proof of concept\n\nReviewed-by: Test Lead';
 export const ownEnv = () => ({ HOME: mkTmp('home-'), XDG_CONFIG_HOME: mkTmp('xdg-') });
 
@@ -154,7 +155,7 @@ export function rig(form, o = {}) {
       const page = placeRuleBlock('# Rules\n\nPlain text of the project.\n', readProject(y).value).value;
       const dir = makeRepo({ turns: [turn(1, { needs: 'Marlo', answer: '', protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })], extra: { 'wideawake.yaml': y, 'CLAUDE.md': page, ...main } });
       holdScripts(dir);
-      write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })], state: 'closed' }) });
+      askMove(dir, { cur: '0.1.0', to: '0.1.1', hash: copy.hash, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'], name: 'order-form', day: '2026-11-22' });
       const file = path.join(mkTmp('msg-'), 'message.txt');
       fs.writeFileSync(file, UPGRADE_MESSAGE);
       return { dir, args: ['upgrade', '0.1.1', '--from', upstream, '-F', file], env: { HOME: home, TMPDIR: tmp, XDG_CONFIG_HOME: mkTmp('xdg-') } };

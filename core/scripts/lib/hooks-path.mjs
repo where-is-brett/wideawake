@@ -13,6 +13,7 @@ import { cleanEnv, runEnv, insideByIdentity, relByIdentity, placeByIdentity } fr
 const DATA_VOLUME = '/System/Volumes/Data';
 import { norm } from './protected.mjs';
 import { refuse } from './refusal.mjs';
+import { splitKey } from './config-names.mjs';
 
 const CANNOT_READ = "git cannot read the repository's configuration";
 const UNRESOLVED = 'core.hooksPath cannot be resolved';
@@ -298,7 +299,7 @@ function regularOutsideDev(p) {
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 // the placeholders git documents for a filter command: %f (the path) and %% (a percent sign)
 const PLACEHOLDER = /^(%f|%%)$/;
-const FILTER_KEY = /^filter\.(.+)\.(clean|smudge|process)$/i;
+const FILTER_COMMANDS = ['clean', 'smudge', 'process'];
 const plainName = (d) => (/^[A-Za-z0-9._-]{1,64}$/.test(d) ? d : '*');
 function refuseFilterRuns(root, inTree) {
   const env = everyLevelEnv(root);
@@ -310,10 +311,11 @@ function refuseFilterRuns(root, inTree) {
   const topNames = () => {
     if (tops !== null) return tops;
     tops = new Set();
-    const refs = git(root, ['for-each-ref', '--format=%(refname)', 'refs/heads/']);
+    // by the commit listed: a name looked up again can give another branch's commit
+    const refs = git(root, ['for-each-ref', '--format=%(objectname)', 'refs/heads/']);
     if (refs.status !== 0) refuse(CANNOT_READ);
-    for (const ref of stdoutLine(refs).split('\n').filter(Boolean)) {
-      const t = git(root, ['ls-tree', '--name-only', '-z', ref]);
+    for (const commit of stdoutLine(refs).split('\n').filter(Boolean)) {
+      const t = git(root, ['ls-tree', '--name-only', '-z', commit]);
       if (t.status !== 0) refuse(CANNOT_READ);
       for (const n of String(t.stdout).split('\0')) if (n !== '') tops.add(n);
     }
@@ -326,11 +328,11 @@ function refuseFilterRuns(root, inTree) {
     const kv = parts[i + 2] ?? '';
     const nl = kv.indexOf('\n');
     if (nl < 0) continue;
-    const m = FILTER_KEY.exec(kv.slice(0, nl));
-    if (!m) continue;
+    const key = splitKey(kv.slice(0, nl));
+    if (key === null || key.section !== 'filter' || !FILTER_COMMANDS.includes(key.variable)) continue;
     const owner = scope === 'local' || scope === 'worktree' ? "the repository's" : scope === 'global' || scope === 'system' ? "the user's" : null;
     if (owner === null) continue;
-    const start = `${owner} filter ${plainName(m[1])}`;
+    const start = `${owner} filter ${plainName(key.name)}`;
     const cmd = kv.slice(nl + 1);
     let bad = NOT_PRINTABLE_ASCII.test(cmd) || UNJUDGEABLE.test(cmd);
     for (let t = cmd.indexOf('~'); !bad && t >= 0; t = cmd.indexOf('~', t + 1)) {

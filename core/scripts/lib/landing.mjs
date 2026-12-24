@@ -18,7 +18,7 @@ import { namedOnMain, messageTrailers, protectedCovered } from './words.mjs';
 import { loadProject } from './project.mjs';
 import { readYaml } from './yaml.mjs';
 import { blockEdits } from './rule-place.mjs';
-import { mainRefusal, ruleProtected, ruleTrail, ruleWords, ruleOneWriter, ruleOutside, ruleSound, ruleWorktrees, ruleShown } from './gate.mjs';
+import { mainRefusal, ruleMove, ruleProtected, ruleTrail, ruleWords, ruleOneWriter, ruleOutside, ruleSound, ruleWorktrees, ruleShown } from './gate.mjs';
 import { RULE_BLOCK_OF, ruleBlockSound } from './rule-block.mjs';
 import { isObjectId, objectFormat } from './object-format.mjs';
 import { Refusal, refuse } from './refusal.mjs';
@@ -26,7 +26,8 @@ import { readHookTree } from './hook-tree.mjs';
 import { sealOf, sealDiff, sha256Of, entriesUnder } from './seal.mjs';
 import { withView, filteredPaths, untrackedFilteredPaths, refuseFilteredWrites } from './attrs.mjs';
 import { HANDOVER } from './move.mjs';
-import { NOT_ONE_MAIN, NO_MAIN, commitOfMain } from './main-ref.mjs';
+import { programKeys, splitKey } from './config-names.mjs';
+import { NOT_ONE_MAIN, NO_MAIN, NotPlain, commitOfMain, commitOfBranch, noBranchLine } from './main-ref.mjs';
 
 export { RULE_BLOCK_OF, linkOnTheWay, lstatOrNull, runnableHead };
 
@@ -822,12 +823,12 @@ export function filterDriversOfMain(root) {
     if (p !== '.gitattributes' && !p.endsWith('/.gitattributes')) continue;
     const text = gitTry(root, 'show', `HEAD:${p}`);
     if (text === null) continue;
-    for (const line of text.split(/\r?\n/)) {
-      const t = line.trim();
-      if (t === '' || t.startsWith('#')) continue;
-      for (const word of t.split(/\s+/).slice(1)) {
-        const m = /^filter=(.+)$/.exec(word);
-        if (m) names.add(m[1]);
+    // git's own separators only: any other white space, U+2028 among it, is part of a name
+    for (const line of text.replace(/^\uFEFF/, '').split('\n')) {
+      const words = line.split(/[ \t\r]+/).filter((w) => w !== '');
+      if (words.length === 0 || words[0].startsWith('#')) continue;
+      for (const word of words.slice(1)) {
+        if (word.startsWith('filter=')) names.add(word.slice('filter='.length));
       }
     }
   }
@@ -847,8 +848,8 @@ function userFilterValues(root, named) {
     const nl = parts[i + 1].indexOf('\n');
     const key = nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl);
     const value = nl < 0 ? 'true' : parts[i + 1].slice(nl + 1);
-    const m = /^filter\.(.+)\.([^.]+)$/i.exec(key);
-    if (m && named.has(m[1]) && ['clean', 'smudge', 'process', 'required'].includes(m[2].toLowerCase())) out.push([key, value]);
+    const k = splitKey(key);
+    if (k && named.has(k.name) && ['clean', 'smudge', 'process', 'required'].includes(k.variable)) out.push([key, value]);
   }
   return out;
 }
@@ -856,12 +857,16 @@ function userFilterValues(root, named) {
 // The one place a user's filter drivers run: the status that asks whether main is clean. A checkout made
 // through a driver (an LFS pointer, say) reads as changed unless the same driver cleans it, so that one
 // status, and only it, carries the user's values for the drivers main's own attributes name. Nothing
-// else in the landing carries them.
+// else in the landing carries them. It runs under the landing's environment with the repository's filters
+// put back by value, so no config hook, driver or signing program runs there. That environment also sets
+// the hooks folder to /dev/null, so no file hook runs at this one status either.
 export function requireClean(root) {
   requireNothingHidden(root);
-  const env = cleanEnv(root);
+  // the user's values are read first: a failure there is the user's configuration, and says so
+  const users = userFilterValues(root, filterDriversOfMain(root));
+  const env = landingEnv(root, filterValues(root));
   let n = Number(env.GIT_CONFIG_COUNT);
-  for (const [k, v] of userFilterValues(root, filterDriversOfMain(root))) {
+  for (const [k, v] of users) {
     env[`GIT_CONFIG_KEY_${n}`] = k;
     env[`GIT_CONFIG_VALUE_${n}`] = v;
     n += 1;
@@ -870,8 +875,15 @@ export function requireClean(root) {
   if (gitIn(root, ['status', '--ignore-submodules=dirty', '--porcelain', '-uall'], { env, what: 'status --porcelain -uall' }).trim() !== '') refuse('the working tree on main is not clean');
 }
 export function loadBranch(root, branch) {
-  const sha = (gitTry(root, 'rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`) || '').trim();
-  if (!sha) refuse(`no branch ${branch}`);
+  const run = (args) => git(root, ...args);
+  let sha = null;
+  try {
+    sha = commitOfBranch(run, branch);
+  } catch (e) {
+    if (!(e instanceof NotPlain)) throw e;
+    refuse(e.message);
+  }
+  if (sha === null) refuse(noBranchLine(run, branch));
   return sha;
 }
 export function mergeBase(root, head, sha, branch) {
@@ -907,7 +919,8 @@ export function recordsMoveRefusal(before, after) {
   return `refused: wideawake.yaml changes records.${key} from ${shown(a.records[key])} to ${shown(b.records[key])}: no landing moves the records`;
 }
 
-export function runRules(c, { form, stream, beforeId, afterId, baseId, branchId, versionLines = true }) {
+// `move` is what land upgrade is about to do (ruleMove reads it), and null in every other form.
+export function runRules(c, { form, stream, beforeId, afterId, baseId, branchId, versionLines = true, move = null }) {
   const before = refTree(c.root, beforeId);
   const after = refTree(c.root, afterId);
   const changed = diffNames(c.root, beforeId, afterId);
@@ -927,6 +940,8 @@ export function runRules(c, { form, stream, beforeId, afterId, baseId, branchId,
   const { derived, market } = hooks;
   const protectedSide = [...changed, ...hooks.attrChanged];
   const out = {};
+  // Before the protected rule, so that a move's answer put to another use is told as that.
+  ruled(ruleMove({ form, changed, before, after, trailers, move }));
   ruled(ruleProtected({ changed: protectedSide, modeChanged, trailers, before, after, ruleBlock: c.ruleBlock, derived, market, out }));
   c.namedProtected = out.named ?? new Map();
   c.extraNotes = c.registry.messageNotes.map((f) => f(c.namedProtected)).filter((x) => x !== null);
@@ -1058,11 +1073,13 @@ export function replaceFile(root, p, bytes, mode) {
 }
 
 // Refuses a file a replacement left beside `p`, tracked or not, so it is looked for on disk. One that
-// main holds cannot be deleted in the same landing, since that is an edit of its own.
+// main holds cannot be deleted in the same landing, since that is an edit of its own. With `onMain`
+// one that main holds is refused though the checkout, on another branch, lacks it.
 export function requireNoLeftover(c, p) {
   const left = newBeside(p);
-  if (!lstatOrNull(path.join(c.root, left))) return;
+  if (!c.onMain && !lstatOrNull(path.join(c.root, left))) return;
   if (refTree(c.root, c.mainTree).oid(left) !== null) refuse(`${left} is tracked on main, and the landing would write over it; take it off main in a landing of its own and run this again`);
+  if (!lstatOrNull(path.join(c.root, left))) return;
   refuse(`${left} exists in the checkout, and the landing would write over it; delete it and run this again`);
 }
 
@@ -1134,45 +1151,33 @@ export function requireAfterCommit(c) {
   requireConfigSame(c);
 }
 
-// A merge driver is switched off by its name, and node cannot put a name that is not UTF-8 into the
-// environment. So the keys are read as bytes, and such a driver refuses the landing.
-export function requireDriverNamesReadable(root) {
-  const r = spawnSync('git', ['config', '--list', '--name-only', '-z', '--includes'], { cwd: root, env: cleanEnv(root), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
-  if (r.status !== 0 && r.status !== 1) throw new Refusal(`refused: ${UNREADABLE_REPO}`);
-  const out = r.stdout ?? Buffer.alloc(0);
-  for (let from = 0, to = out.indexOf(0); to !== -1; from = to + 1, to = out.indexOf(0, from)) {
-    const raw = out.subarray(from, to);
-    const key = raw.toString('utf8');
-    if (/^merge\.(.*)\.driver$/is.test(key) && !Buffer.from(key, 'utf8').equals(raw)) refuse("a merge driver in the repository's git configuration has a name that is not UTF-8");
-  }
-}
-
-// The environment of every git call of a landing (the repository's own config is still read). On top
-// of cleanEnv(root) it switches off every program that config can name and a landing call can reach:
-// filter drivers (empty commands, not required), merge drivers (`false`, so a path that needs one
-// conflicts), config hooks (disabled; the hooks folder still runs), signing (commit, merge, log) and
-// automatic gc and maintenance. Names come from the repository's own config, the one level left.
+// The environment of a landing's git calls (the repository's own config is still read). On top of
+// cleanEnv(root) it switches off these programs that config can name: filter drivers (empty commands,
+// not required), merge drivers (`false`, so a path that needs one conflicts), config hooks (disabled; the
+// hooks folder still runs), signing (commit, merge, log) and automatic gc and maintenance. It leaves on
+// at least one: the `uploadpack` program of a remote, which git runs in a partial clone to fetch a missing
+// object. Names come from the repository's own config, the one level left; a name
+// that cannot be put into the environment refuses (programKeys), so no caller gets one without it unless
+// it asks with `odd: 'leave out'` (the undo's ref-only steps).
 // With `restore` (the undo: repository filter values held at the start), a filter key that the start
 // held gets its start value, a key present now but not at the start stays emptied, and a key neither
 // held is not set at all (an empty `process` would stop git from running the smudge).
-export function landingEnv(root, restore = null) {
+export function landingEnv(root, restore = null, { odd } = {}) {
   const env = cleanEnv(root);
-  const r = spawnSync('git', ['config', '--list', '--name-only', '-z', '--includes'], { cwd: root, encoding: 'utf8', env: cleanEnv(root), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
-  if (r.status !== 0 && r.status !== 1) throw new Error(UNREADABLE_REPO);
+  const r = spawnSync('git', ['config', '--list', '--name-only', '-z', '--includes'], { cwd: root, env: cleanEnv(root), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
+  if (r.status !== 0 && r.status !== 1) throw new Refusal(`refused: ${UNREADABLE_REPO}`);
   const filters = new Set();
   const drivers = new Set();
   const hooks = new Set();
   const present = new Set();
-  for (const key of String(r.stdout ?? '').split('\0')) {
-    let m = /^filter\.(.+)\.([^.]+)$/i.exec(key);
-    if (m) {
-      filters.add(m[1]);
-      present.add(`${m[1]}\0${m[2].toLowerCase()}`);
+  for (const { section, name, variable } of programKeys(r.stdout ?? Buffer.alloc(0), { odd })) {
+    if (section === 'filter') {
+      filters.add(name);
+      present.add(`${name}\0${variable}`);
     }
-    m = /^merge\.(.*)\.driver$/is.exec(key);
-    if (m) drivers.add(m[1]);
-    m = /^hook\.(.+)\.command$/i.exec(key);
-    if (m) hooks.add(m[1]);
+    if (section === 'merge' && variable === 'driver') drivers.add(name);
+    // a hook with an event and no command too: git stops at its event unless it is disabled
+    if (section === 'hook' && (variable === 'command' || variable === 'event')) hooks.add(name);
   }
   const pairs = [];
   if (restore === null) {
@@ -1182,9 +1187,9 @@ export function landingEnv(root, restore = null) {
   } else {
     const held = new Map();
     for (const [key, value] of restore) {
-      const m = /^filter\.(.+)\.([^.]+)$/i.exec(key);
-      held.set(`${m[1]}\0${m[2].toLowerCase()}`, value);
-      filters.add(m[1]);
+      const { name, variable } = splitKey(key);
+      held.set(`${name}\0${variable}`, value);
+      filters.add(name);
     }
     for (const name of filters) {
       for (const [k, off] of [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]) {
@@ -1222,8 +1227,8 @@ export function filterValues(root) {
     const nl = parts[i + 1].indexOf('\n');
     const key = nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl);
     const value = nl < 0 ? 'true' : parts[i + 1].slice(nl + 1);
-    const m = /^filter\.(.+)\.([^.]+)$/i.exec(key);
-    if (m && ['clean', 'smudge', 'process', 'required'].includes(m[2].toLowerCase())) out.push([key, value]);
+    const k = splitKey(key);
+    if (k && ['clean', 'smudge', 'process', 'required'].includes(k.variable)) out.push([key, value]);
   }
   return out;
 }
@@ -1312,7 +1317,10 @@ export function commit(c, message, paths) {
 // Each step of an undo runs whatever the others did.
 // While the clean-up runs the undo, the undo environment is built before every step; when it cannot be
 // built, the step is skipped (nothing writes the checkout under the start environment) and one line says
-// so. A step marked `safe` writes no checkout and runs regardless.
+// so. A step marked `safe` writes no checkout and runs regardless, under refOnlyEnv: these are the ones
+// that only set a ref (HEAD back on main, main back at its start), so main goes back even when that
+// environment cannot be built. It stays where it is when the index was blocked, or when git itself will
+// set no ref: a config it cannot read, or a hook with an event, no command and a name that is not UTF-8.
 export const UNDO_FAILED = "refused: the landing could not be undone safely; main's checkout may differ from main";
 function refreshUndoEnv() {
   if (!(live.hooks && live.hooks.filters && live.root)) return true;
@@ -1321,6 +1329,21 @@ function refreshUndoEnv() {
     return true;
   } catch {
     return false;
+  }
+}
+// For a ref-only step when the undo environment cannot be built: everything that can be named is off, the
+// hooks folder too, and no start value is put back. A hook whose name is not UTF-8 can still run at such a
+// step. When git cannot read the configuration, the narrowest environment, which switches off no config hook.
+function refOnlyEnv(root) {
+  try {
+    return landingEnv(root, [], { odd: 'leave out' });
+  } catch {
+    const env = cleanEnvCarryingNothing();
+    const n = Number(env.GIT_CONFIG_COUNT);
+    env[`GIT_CONFIG_KEY_${n}`] = 'core.hooksPath';
+    env[`GIT_CONFIG_VALUE_${n}`] = '/dev/null';
+    env.GIT_CONFIG_COUNT = String(n + 1);
+    return env;
   }
 }
 export const safe = (fn) => {
@@ -1336,15 +1359,8 @@ export const steps = (...fns) => () => {
         skipped = true;
         continue;
       }
-      // a ref-only step runs even so, but never a hook: the narrowest environment, hooks off
-      if (!built && live.root) {
-        const env = cleanEnvCarryingNothing();
-        const n = Number(env.GIT_CONFIG_COUNT);
-        env[`GIT_CONFIG_KEY_${n}`] = 'core.hooksPath';
-        env[`GIT_CONFIG_VALUE_${n}`] = '/dev/null';
-        env.GIT_CONFIG_COUNT = String(n + 1);
-        useEnvFor(live.root, env);
-      }
+      // a ref-only step runs even so
+      if (!built && live.root) useEnvFor(live.root, refOnlyEnv(live.root));
     }
     try {
       f();
@@ -1353,6 +1369,8 @@ export const steps = (...fns) => () => {
   if (skipped) console.error(`land: ${UNDO_FAILED}`);
 };
 export const backOnMain = (root) => gitTry(root, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+// main back at the commit the landing started from; the index and the checkout are not touched
+export const mainBack = (c) => headSha(c.root) !== c.head && gitTry(c.root, 'update-ref', 'refs/heads/main', c.head);
 const underClaude = (p) => norm(p).replace(/^(\.\/)+/, '').startsWith('.claude/');
 
 // What undoes a landing of a clean checkout: the merge, anything written, the commit if one was made.
@@ -1362,6 +1380,7 @@ export function armCleanUndo(c) {
     () => unstageForeign(c),
     () => !c.undoBlocked && gitTry(c.root, '-c', 'rerere.enabled=false', 'merge', '--abort'),
     () => !c.undoBlocked && gitTry(c.root, 'reset', '-q', '--hard', c.head),
+    safe(() => !c.undoBlocked && mainBack(c)),
     () => removeWritten(c),
     () => reportLeft(c),
   );

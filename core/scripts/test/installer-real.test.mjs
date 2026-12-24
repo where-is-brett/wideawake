@@ -421,6 +421,18 @@ const TERMINAL_PROBE = `if (: </dev/tty) 2>/dev/null; then echo tty=opens; else 
 if (: >/dev/tty) 2>/dev/null; then echo write=opens; else echo write=refused; fi
 /usr/bin/find /dev -maxdepth 1 -name 'tty*' -user "$(/usr/bin/id -u)" 2>/dev/null | /usr/bin/sed 's/^/owns=/'
 echo end`;
+// The same for the terminal the run itself has, by its name: $1. A name that is not there is refused too.
+const NAME_PROBE = `if [ -c "$1" ]; then echo name=there; else echo name=missing; fi
+if (: <"$1") 2>/dev/null; then echo byname=opens; else echo byname=refused; fi
+if (: >"$1") 2>/dev/null; then echo writename=opens; else echo writename=refused; fi
+echo end`;
+// Runs a command on an input that stays open until it has ended, and passes its status on, and to it the
+// signal that go() sends after its ten minutes. At the end of its
+// input script(1) would type end-of-file, and each terminal echoes that: sudo adds one of its own to script's.
+const HELD = `pipe(my $in, my $held) or die; defined(my $p = fork) or die;
+if (!$p) { open STDIN, '<&', $in or die; exec @ARGV; exit 127 }
+$SIG{TERM} = sub { kill TERM => $p };
+waitpid $p, 0; exit($? & 127 ? 1 : $? >> 8)`;
 // The line as it stood before the command was given no terminal: plain sudo.
 const OLD_AS = 'as() { /usr/bin/sudo -n -H -u "$acct" -- "$@" </dev/null 2>/dev/null; }';
 
@@ -434,19 +446,19 @@ row('M9: a command run as the account has no terminal', (t) => {
     return found[0];
   });
   const folder = mkTmp('terminal-');
-  const probe = (name, asLine) => {
+  const probe = (name, asLine, ask) => {
     const file = path.join(folder, name);
     fs.writeFileSync(
       file,
-      `set -u\n${apart}\n${asLine}\nacct=$1\nif (: </dev/tty) 2>/dev/null; then echo root=terminal; else echo root=none; fi\nout=$(as /bin/sh -c "$2")\nprintf '%s\\n' "$out"\n`,
+      `set -u\n${apart}\n${asLine}\nacct=$1\nif (: </dev/tty) 2>/dev/null; then echo root=terminal; else echo root=none; fi\nt=$(/usr/bin/tty) || exit 1\nout=$(as /bin/sh -c "$2" sh "$t")\nprintf '%s\\n' "$out"\n`,
     );
-    const r = must('/usr/bin/script', ['-q', '/dev/null', '/usr/bin/sudo', '-n', '/bin/sh', '-p', file, STANDARD, TERMINAL_PROBE]);
-    // At the end of its input script(1) types end-of-file, which a new terminal echoes as ^D and two backspaces.
-    return r.stdout.split('\n').map((l) => l.replace(/^\^D[\b]+/, '').trim()).filter(Boolean);
+    const r = must('/usr/bin/perl', ['-e', HELD, '/usr/bin/script', '-q', '/dev/null', '/usr/bin/sudo', '-n', '/bin/sh', '-p', file, STANDARD, ask]);
+    return r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
   };
-  assert.deepEqual(probe('shipped', as), ['root=terminal', 'tty=refused', 'write=refused', 'end']);
+  assert.deepEqual(probe('shipped', as, TERMINAL_PROBE), ['root=terminal', 'tty=refused', 'write=refused', 'end']);
+  assert.deepEqual(probe('by-name', as, NAME_PROBE), ['root=terminal', 'name=there', 'byname=refused', 'writename=refused', 'end']);
   // Not asserted: it shows whether the danger was real on this Mac.
-  t.diagnostic(`with plain sudo the account got: ${probe('old', OLD_AS).join(' ')}`);
+  t.diagnostic(`with plain sudo the account got: ${probe('old', OLD_AS, TERMINAL_PROBE).join(' ')}`);
 });
 
 // Ctrl-C typed at a real terminal while the installer waits for a command of the account's. The command

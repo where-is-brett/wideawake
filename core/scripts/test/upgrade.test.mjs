@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
-import { mkTmp, sh, write, land, head, show, refuses, succeeds, DOC, BRIEF, AGREED, turn, brief, PRINCIPAL_ANSWER, makeRepo, landYaml } from './land-kit.mjs';
+import { mkTmp, sh, write, land, head, show, refuses, succeeds, DOC, BRIEF, AGREED, turn, makeRepo, landYaml } from './land-kit.mjs';
+import { askMove } from './move-kit.mjs';
 import { dirHash } from '../lib/version.mjs';
 import { systemVersion } from '../lib/install-record.mjs';
 import { fetchLine } from '../lib/fetch-hint.mjs';
@@ -22,7 +23,7 @@ const OTHER = `sha256:${'b'.repeat(64)}`;
 const PAGE = '# Rules\n\nPlain text of the project.\n';
 const PLAN = 'docs/superpowers/plans/p.md';
 const PLAN_ROW = `| order-form | agreed | lead | | ${AGREED} | ${DOC} | ${PLAN} | |`;
-const WORDS = 'Principal-words: order-form#T1: "ship it" (2026-11-22)';
+const WORDS = 'Principal-words: order-form#T1: "yes" (2026-11-22)';
 const WORDS_LINE = /^land: refused: land upgrade needs the principal's dated words: a Principal-words trailer in the landing message$/;
 const PROTECTED = /is protected/;
 
@@ -47,7 +48,7 @@ function scenario({ from = '0.1.0', to = '0.1.1', rows, safe, installed = true, 
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': system || !page ? null : pageFor(yaml), ...(rows ? { [DOC]: '# Design\n', [PLAN]: '# Plan\n' } : {}) },
   });
   holdScripts(dir);
-  if (answered) write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths })], state }) });
+  if (answered) askMove(dir, { cur: from, to, hash: copy.hash, protectedPaths, name: 'order-form', day: '2026-11-22', state });
   return { home, tmp, copy, upstream, dir, from, to, yaml, env: { HOME: home, TMPDIR: tmp }, msgs: mkTmp('msg-') };
 }
 
@@ -77,7 +78,7 @@ test('an upgrade lands the version lines, the new block and the answer in one co
   assert.ok(!page.includes('Wideawake 0.1.0'));
   assert.ok(page.startsWith(PAGE));
   assert.match(show(s.dir, 'HEAD', BRIEF), /^state: closed$/m);
-  assert.ok(show(s.dir, 'HEAD', BRIEF).includes(PRINCIPAL_ANSWER));
+  assert.ok(show(s.dir, 'HEAD', BRIEF).includes('Marlo, "yes", 2026-11-22'));
   assert.deepEqual(sh(s.dir, 'rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' '), [after, before]);
   assert.equal(sh(s.dir, 'rev-list', '--count', `${before}..HEAD`).trim(), '1');
   const msg = sh(s.dir, 'log', '-1', '--format=%B', 'HEAD');

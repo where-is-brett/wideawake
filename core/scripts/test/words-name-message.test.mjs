@@ -17,6 +17,7 @@ import {
   mkTmp, sh, write, refuses, succeeds, landYaml, makeRepo, pieceRepo, designRepo, prdBranchRepo, message,
   turn, brief, porcelain, head, PRINCIPAL_ANSWER, BRIEF,
 } from './land-kit.mjs';
+import { askMove } from './move-kit.mjs';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
@@ -175,6 +176,13 @@ test('a piece landing with a protected path not named is refused as before (no c
   assert.equal(head(dir), h);
 });
 
+test('a covering turn on main that names nothing is refused with the second line (piece)', () => {
+  const dir = pieceRig({ turns: [naming(undefined)], files: { 'scripts/land': 'two\n', 'scripts/x': 'new\n' } });
+  const h = head(dir);
+  refuses(dir, ['piece', 'order-form', '-m', LAND_WORDS], {}, NOT_NAMED('scripts/land', '1'));
+  assert.equal(head(dir), h);
+});
+
 // ---- pages ----
 
 const LEAD = 'docs/product/lead.md';
@@ -238,18 +246,18 @@ function upgradeScenario(field) {
     extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': pageFor(yaml) },
   });
   holdScripts(dir);
-  write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: field })], state: 'closed' }) });
-  return { dir, upstream, copy, env: { HOME: home, TMPDIR: tmp }, msgs: mkTmp('msg-') };
+  const words = askMove(dir, { cur: '0.1.0', to: '0.1.1', hash: copy.hash, protectedPaths: field ?? [], name: 'order-form', day: '2026-11-22' });
+  return { dir, upstream, copy, words, env: { HOME: home, TMPDIR: tmp }, msgs: mkTmp('msg-') };
 }
 function upgradeArgv(s) {
   const file = path.join(s.msgs, 'message.txt');
-  fs.writeFileSync(file, `Move to a new version\n\n${WORDS}\n`);
+  fs.writeFileSync(file, `Move to a new version\n\n${s.words}\n`);
   return ['upgrade', '0.1.1', '--from', s.upstream, '-F', file];
 }
 
-test('upgrade needs naming: a covering trailer and a turn that names nothing is refused with the second line', () => {
+test('upgrade needs naming: a covering trailer and a turn that names nothing is refused as not asking this move', () => {
   const s = upgradeScenario(undefined);
-  refuses(s.dir, upgradeArgv(s), s.env, NOT_NAMED('CLAUDE.md', '1'));
+  refuses(s.dir, upgradeArgv(s), s.env, /^land: refused: the brief order-form does not ask this move; plan-upgrade prints it$/);
 });
 
 test('the message lists each landed protected path with its turn (upgrade)', () => {
@@ -257,14 +265,14 @@ test('the message lists each landed protected path with its turn (upgrade)', () 
   succeeds(s.dir, upgradeArgv(s), s.env);
   assert.equal(porcelain(s.dir), '');
   const msg = message(s.dir).trimEnd();
-  assert.ok(msg.endsWith(`\n\n${NOTE(['CLAUDE.md', [T1]], ['wideawake.yaml', [T1]])}\n\n${WORDS}`), msg);
+  assert.ok(msg.endsWith(`\n\n${NOTE(['CLAUDE.md', [T1]], ['wideawake.yaml', [T1]])}\n\n${s.words}`), msg);
   assert.ok(msg.startsWith(`Move to a new version\n\nUpgrade: 0.1.0 (${OLD_HASH}) to 0.1.1 (${s.copy.hash}), from the change log on ${s.upstream}'s main.\n\n${HEADLINE}`), msg);
-  assert.equal(trailersOf(message(s.dir)), trailersOf(`Move to a new version\n\n${WORDS}\n`));
+  assert.equal(trailersOf(message(s.dir)), trailersOf(`Move to a new version\n\n${s.words}\n`));
 });
 
-test('upgrade: a naming turn that lists only wideawake.yaml is refused naming the rule page', () => {
+test('upgrade: a naming turn that lists only wideawake.yaml is refused as not asking this move', () => {
   const s = upgradeScenario(['wideawake.yaml']);
-  refuses(s.dir, upgradeArgv(s), s.env, NOT_NAMED('CLAUDE.md'));
+  refuses(s.dir, upgradeArgv(s), s.env, /^land: refused: the brief order-form does not ask this move; plan-upgrade prints it$/);
 });
 
 // ---- a second path through the same helper ----

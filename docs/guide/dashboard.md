@@ -214,7 +214,7 @@ Use npm. With pnpm the package is a link, and the installer for the Mac's jobs r
 npm install https://github.com/where-is-brett/wideawake/releases/download/v0.2.0/wideawake-0.2.0.tgz
 ```
 
-**Install it only from the address of a release file, as above.** This version is not on the npm registry, and what you may find there under the name `wideawake` can be somebody else's. For the same reason every `npx` here has `--no-install`: in the wrong folder it then stops, and installs and runs nothing.
+**Install it only from the address of a release file, as above.** This version is not on npm: what you would get there by name, 0.0.1, is only a placeholder of this project that says where to install from. For the same reason every `npx` here has `--no-install`: in the wrong folder it then stops, and installs and runs nothing.
 
 ```bash
 npm install --save-dev wrangler typescript @types/node

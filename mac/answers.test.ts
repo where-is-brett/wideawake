@@ -13,6 +13,7 @@ import { madeUpAnswers } from '../package/made-up-answers.ts';
 import { answersFor, commandFor, fileAt, messageSets } from './answers.ts';
 import type { AnswersCase } from './answers.ts';
 import type { Field } from '../format/display.ts';
+import { madeUpKey } from '../format/test-p256.ts';
 import type { AnswersIO } from './registry.ts';
 
 const ZONE = 'Pacific/Kiritimati';
@@ -1701,4 +1702,88 @@ test('landing again asks about the keys of its repository, resolved', async () =
   expect(code).toBe(0);
   expect(s.keyCalls.map(([repo]) => repo)).toEqual([s.repo]);
   expect(given).toEqual([{ repo: s.repo }]);
+});
+
+// ---- an answer made from a list that was too old ----
+
+// The list was built on the 3rd of the case's zone, and main's next commit is of that day too. The answer is of the 7th:
+// more than two days later.
+const THEN = new Date('2026-12-07T02:00:00Z');
+
+async function late() {
+  const { repo, spool, of: base, receipts } = await real();
+  const passkey = await madeUpKey();
+  const command = answersFor({ ...base, keys: () => [{ spki: base64urlEncode(passkey.spki), from: '2026-01-01', until: null }] });
+  const sign = async (builtFrom: string) => {
+    const signed = await madeUpAnswers({ project: 'tea-stall', item: ITEM, fields: FIELDS, hostname: HOST, builtFrom, passkey, day: '2026-12-07', from: '2026-12-07T01:00:00Z' });
+    return { answer: signed.answers[0]!, session: signed.sessions[0]!, id: signed.answers[0]!.id };
+  };
+  type Signed = Awaited<ReturnType<typeof sign>>;
+  const holds = (...all: Signed[]): void => {
+    rmSync(join(spool, 'answers-picked.json'), { force: true });
+    writeFileSync(join(spool, 'answers.json'), JSON.stringify({ answers: all.map((s) => s.answer), sessions: all.map((s) => s.session) }));
+  };
+  const old = await sign(git(repo, ['rev-parse', 'HEAD']));
+  holds(old);
+  return {
+    repo, sign, holds, receipts, id: old.id, old,
+    next: () => commit(repo, 'next', D2),
+    land: (s: Signed) => commit(repo, `landed\n\n${realSessionMark(s.session as never)!}\n${realAnswerMark(s.answer, ITEM)!}`, D2),
+    run: async (now = THEN) => (await command.run({ repo, spool, now, nowGiven: false, hostname: HOST })).lines,
+    refusals: () => receipts().filter((r) => r.state === 'not-recorded'),
+  };
+}
+
+test('a late answer: told once that it is behind, however often it runs, when main has a commit after the list\'s', async () => {
+  const s = await late();
+  s.next();
+  for (let i = 0; i < 3; i += 1) expect(await s.run()).toEqual([`not-recorded ${s.id} behind`]);
+  expect(s.refusals()).toEqual([notRecorded(s.id, 'behind')]);
+});
+
+test('a late answer: with no commit after the list\'s nothing is sent, and it passes when its day has come', async () => {
+  const s = await late();
+  expect(await s.run(NOW)).toEqual([`not-recorded ${s.id} behind`]);
+  expect(s.refusals()).toEqual([]);
+  expect((await s.run())[0]).toBe(`pass ${s.id} ${ITEM}`);
+  expect(s.refusals()).toEqual([]);
+});
+
+test('a late answer: held back while another answer to the question passes, whichever comes first', async () => {
+  const s = await late();
+  const newer = await s.sign(s.next());
+  for (const order of [[s.old, newer], [newer, s.old]]) {
+    s.holds(...order);
+    const lines = await s.run();
+    expect(lines).toContain(`not-recorded ${s.id} behind`);
+    expect(lines).toContain(`pass ${newer.id} ${ITEM}`);
+    expect(s.refusals()).toEqual([]);
+  }
+});
+
+test('a late answer: "answered", not "behind", when another answer to the question stands on main', async () => {
+  const s = await late();
+  const newer = await s.sign(s.next());
+  s.holds(s.old, newer);
+  await s.run();
+  s.land(newer);
+  for (let i = 0; i < 2; i += 1) expect(await s.run()).toContain(`not-recorded ${s.id} answered`);
+  expect(s.refusals()).toEqual([notRecorded(s.id, 'answered')]);
+});
+
+test('a late answer: another late one to the same question holds nothing back, and each is told once', async () => {
+  const s = await late();
+  const other = await s.sign(s.old.answer.builtFrom);
+  s.next();
+  s.holds(s.old, other);
+  for (let i = 0; i < 2; i += 1) await s.run();
+  expect(s.refusals()).toEqual([notRecorded(s.id, 'behind'), notRecorded(other.id, 'behind')]);
+});
+
+test('a late answer: "not-waiting" when the question is gone from main, and nobody is asked to answer again', async () => {
+  const s = await late();
+  git(s.repo, ['rm', '-q', 'question.json']);
+  s.next();
+  expect(await s.run()).toEqual([`not-recorded ${s.id} not-waiting`]);
+  expect(s.refusals().filter((r) => (r as { reason?: string }).reason === 'behind')).toEqual([]);
 });

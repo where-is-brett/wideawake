@@ -429,16 +429,16 @@ test('entryOn reads main, not the checkout or a branch', () => {
 
   const missingEntry = entryOn(repo, '0.2.0');
   assert.equal(missingEntry.entry, null);
-  assert.deepEqual(missingEntry.problems, [`no change log entry for 0.2.0 on ${repo}'s main`]);
-  const missing = (r, where) => {
+  assert.deepEqual(missingEntry.problems, [`no change log entry for 0.2.0 on ${repo}'s main; bring the clone up to date: git -C ${repo} pull --ff-only --tags`]);
+  const missing = (r, expected) => {
     assert.equal(r.entry, null);
-    assert.deepEqual(r.problems, [`no change log entry for 0.1.0 on ${where}'s main`]);
+    assert.deepEqual(r.problems, [expected]);
   };
   const absent = path.join(mkTmp('none-'), 'absent');
-  missing(entryOn(absent, '0.1.0'), absent);
+  missing(entryOn(absent, '0.1.0'), `${absent} has no main to read the change log from; use a full clone, or a clone of the release's bundle`);
   const noFile = fixtureRepo({ 'README.md': 'x\n' });
   commitAll(noFile);
-  missing(entryOn(noFile, '0.1.0'), noFile);
+  missing(entryOn(noFile, '0.1.0'), `no change log entry for 0.1.0 on ${noFile}'s main; bring the clone up to date: git -C ${noFile} pull --ff-only --tags`);
 });
 
 test('entryOn does not read an enclosing repository', () => {
@@ -448,7 +448,7 @@ test('entryOn does not read an enclosing repository', () => {
   assert.equal(entryOn(outer, '0.1.0').entry.hash, H('a'));
   const r = entryOn(inner, '0.1.0');
   assert.equal(r.entry, null);
-  assert.deepEqual(r.problems, [`no change log entry for 0.1.0 on ${inner}'s main`]);
+  assert.deepEqual(r.problems, [`${inner} has no main to read the change log from; use a full clone, or a clone of the release's bundle`]);
 });
 
 test('the running version is the installed folder, never a look-alike', () => {

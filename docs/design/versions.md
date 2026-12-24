@@ -70,7 +70,7 @@ Tests: `core/scripts/test/fetch.test.mjs` ("fetch reads the tag, not the working
 
 **`land upgrade <version>`** is the only way the version lines move (`land-upgrade.mjs`):
 
-- it needs the principal's dated words in the message;
+- it needs the principal's dated answer to one brief, whose text is fixed (`move-brief.mjs`): the brief on `main` must be exactly what `plan-upgrade` prints for that move, and the answer must be `yes` and land with the move: one that is on `main` already moves nothing (`ruleMove` in `gate.mjs`). No other landing takes that answer, and no other question of the principal's may cover a file the move writes;
 - it refuses a move across a major version, either way;
 - it copies and hashes the new installed version against its change log entry on the clone's `main`;
 - it waits, for a minor or major move, while any piece is between "plan confirmed" and "landed", unless the change log entry says the version is safe mid-piece;
@@ -82,9 +82,11 @@ Tests: `core/scripts/test/fetch.test.mjs` ("fetch reads the tag, not the working
 
 The published 0.1.0 has its own `land upgrade`, which moves the version lines and the rule block only, with no trial. After a move from it, a settle brings any script that differs.
 
+**`plan-upgrade`** prints that brief, with the change log entries, the landing's message and the command (`plan-upgrade.mjs`). It takes the steps of `land upgrade` that can be taken before the answer, the trial among them, and writes nothing in the project but git objects. The version `main` pins prints its own questions, since its code compares them; 0.1.0 has no such command, so the new version's copy is run there. It is advice: the landing judges everything again. Its entries come from a clone the sessions can write, so each line of them is printed behind a mark, and the principal compares the hash on the brief with the published page.
+
 A landing always runs the version pinned on `main`. So a piece that started under one version and lands after the project moved is judged by the new rules.
 
-Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashes agree"; "install lands only what init writes"), `upgrade.test.mjs` ("across a major, never"; "a minor waits for pieces in flight"), `upgrade-carry.test.mjs` ("the same version settles"), `upgrade-trial.test.mjs`, `upgrade-trial-runs.test.mjs`, `upgrade-trial-repos.test.mjs`.
+Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashes agree"; "install lands only what init writes"), `upgrade.test.mjs` ("across a major, never"; "a minor waits for pieces in flight"), `upgrade-carry.test.mjs` ("the same version settles"), `upgrade-rules.test.mjs`, `upgrade-plan-command.test.mjs`, `upgrade-plan-walk.test.mjs`, `upgrade-check.test.mjs`, `upgrade-trial.test.mjs`, `upgrade-trial-runs.test.mjs`, `upgrade-trial-repos.test.mjs`.
 
 ## Two forms of install
 
@@ -115,7 +117,7 @@ Its commands are `adopt`, which puts it in place, `install <version> --node <pat
 - It asks for the sessions' account and passes the same ground and account checks as an install. It takes no lock and writes nothing.
 - The sessions' account does every read of the project, each 1 MB at most. It uses Apple's own `git`, found by `xcode-select -p` and walked like Node, with the hand-over's own options.
 - It asks that `git` for the top of the repository, in the hand-over's own words, and refuses unless it is the very folder given: `core.worktree` or `core.bare` would send the hand-over scripts elsewhere, or nowhere.
-- It finds the commit `main` is on once, and reads `wideawake.yaml`, by the hand-over's strict rules, and the three scripts from that commit.
+- It takes `main` only as one plain branch, by the hand-over's own rule: a commit under that one name. It refuses, for example, when `main` points at another branch, or when another branch has its name in other capitals. It finds the commit `main` is on once, and reads `wideawake.yaml`, by the hand-over's strict rules, and the three scripts from that commit.
 - It refuses, as the hand-over does, when the version's folder or its record is not as an install left it, when the record names the sessions' account as its administrator, or when the recorded Node is gone, can be changed by the sessions' account, or does not start. Like the hand-over it judges that Node for the record's administrator, not for the one who runs `check`.
 - It does not look at everything the scripts start. They run `/usr/bin/git`, which keeps a cache that a session can write; `check` runs the real `git` and does not look at that cache.
 - It says one line for each difference: `core_from` is not `system`; `main` names another hash than the installed version; the version's record does not name the project; one of `scripts/land`, `check` and `status`, on `main` or in the folder, is not the version's copy at mode 755.
@@ -123,7 +125,7 @@ Its commands are `adopt`, which puts it in place, `install <version> --node <pat
 
 Tests: `core/scripts/test/installer-check.test.mjs`.
 
-0.1.0 had no such installer: its `core/install/wideawake-install-version` ran as root from inside the version being installed. The hand-over scripts still print that name for a missing version, with the hash from `main`; use neither.
+0.1.0 had no such installer: its `core/install/wideawake-install-version` ran as root from inside the version being installed. For a missing version the hand-over scripts of 0.1.0 print that name, with the hash from `main`; use neither.
 
 **The install record** names, one per line:
 - the version and its hash;
@@ -138,14 +140,14 @@ The record has three readers, which read the same text the same way: `readInstal
 - The Node must be a plain executable file outside the project folder.
 - A record that names the account running the hand-over as its administrator is refused.
 
-It then hashes the installed tree and runs it in place, with `--disable-sigusr1`, so that a signal does not open Node's inspector. A missing version stops with a line that says so and a line that gives an install command; that command still names 0.1.0's installer (above).
+It then hashes the installed tree and runs it in place, with `--disable-sigusr1`, so that a signal does not open Node's inspector. A missing version stops with a line that says so and a line that sends the principal to the system install guide. It names no command, link or hash, since a session can write `main`. The scripts of 0.1.0 still name one (above).
 
 **`land upgrade`** in this form:
 - reads the version only through the record and the walk;
 - requires the record to name the project;
 - checks the installed hash against the change log entry on the source's `main`;
 - generates the rule block from the installed root, with the recorded Node, and takes the scripts from that root;
-- still needs the principal's dated words.
+- still needs the principal's `yes` to the printed question.
 
 `init` and `land install` make only the `user` form and say so. `fetch` stays the `user` form's tool.
 
@@ -154,7 +156,7 @@ It then hashes the installed tree and runs it in place, with `--disable-sigusr1`
 - It does not carry the guard or signed answers. The record holds a project's guard pin folder and hostname, but nothing reads them yet. Wiring them in waits for the release that brings `signed_answers` and `guard`.
 - The Node binary's shared libraries are not walked, nor the OpenSSL configuration Node reads at start (which can load providers); on a Homebrew machine both sit under the administrator's `/opt/homebrew`.
 - There is no lead move: a version the principal installs does not move any project by itself.
-- The version's own `check` does not compare the project's hand-over scripts on `main` with the installed version's copies. A script that has fallen behind, or was changed, goes unreported by it until a `land upgrade` carries the version's copy again. The installer's `check` (above) does compare them.
+- The version's own `check` does not fail on a hand-over script that has fallen behind, or was changed. Where the running copy is the one `main` pins, by version and hash, it names each script on `main` that is missing, is not mode 100755 or holds other bytes than that version's, in one information line with the command that asks for them, and stays green. The installer's `check` (above) counts the same as a difference.
 
 **What the hash does not prove.** It proves that the principal installed the version that was published under that number, not that the version is honest. Sessions write most of the code, and a bad release that the principal approves is installed, though it runs as the sessions' account and not as root. The hash is the one in the version's change log entry at the release's tag, which the principal opens by its full address, with `refs/tags`; `main`, the clone and `~/.wideawake` are writable by the sessions' account, so none of them is used. That holds only if nobody but the repository's owner can make or move a tag, or make a branch, whose name starts with `v`, and no session or workflow holds an administrator's token for the repository. The published repository has two rules on GitHub, read from its public list on 24 December 2026: `branches`, active, on every branch but `main` and `piece/*`, and `release tags`, active, on every tag; each forbids creating, changing and deleting. Who may bypass them is not shown to an anonymous reader. The hash in block 1 of the guide stands on the same page as the program's address, so it is no second witness: it stops a broken download.
 

@@ -12,9 +12,10 @@ import { WRITE_TIMEOUT_MS } from './write.js';
 import { pageProject } from './project-path.js';
 
 /** @typedef {{ id: string, item: string, choice: 'proposed' | 'option', text: string, at: number, state: 'held' | 'sending' }} HeldRecord */
-/** @typedef {{ id: string, item: string, choice: 'proposed' | 'option', text: string, at: number, state: 'held' | 'waiting' | 'sending' | 'atSite' | 'cancelling' | 'refused', body: string | null, tries: number, claim: string | null, claimAt: number | null, reason: string | null, wait?: 0 | 10000 | 30000 }} OutboxRecord */
+/** @typedef {{ id: string, item: string, choice: 'proposed' | 'option', text: string, at: number, state: 'held' | 'waiting' | 'sending' | 'atSite' | 'cancelling' | 'refused', body: string | null, tries: number, claim: string | null, claimAt: number | null, reason: string | null, wait?: 0 | 10000 | 30000, now?: true }} OutboxRecord */
 /** @typedef {{ id: string, state: 'dismissed', at: number }} DismissedRecord */
 /** @typedef {{ id: string, state: 'withdrawn', at: number }} WithdrawnRecord */
+/** @typedef {{ id: string, state: 'released', at: number }} ReleasedRecord */
 /** @typedef {{ open(name: string, version?: number): any }} IdbFactoryLike */
 
 export const IDB_NAME = 'answering';
@@ -288,10 +289,14 @@ function isOutbox(r) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
   const o = /** @type {Record<string, unknown>} */ (r);
   const keys = Object.keys(o);
-  // The 11 fields, or those plus `wait` (ms: 0, 10000 or 30000). A wait of 60000 is written as absent, so it is refused.
-  const withWait = keys.length === OUTBOX_FIELDS.length + 1 && keys.includes('wait');
-  if (!(keys.length === OUTBOX_FIELDS.length || withWait) || !keys.every((k) => OUTBOX_FIELDS.includes(k) || (withWait && k === 'wait'))) return false;
+  // The 11 fields, plus `wait` (ms: 0, 10000 or 30000; 60000 is written as absent, so it is refused), plus `now`
+  // (only true, only atSite, sending or waiting), either or both.
+  const withWait = keys.includes('wait');
+  const withNow = keys.includes('now');
+  if (keys.length !== OUTBOX_FIELDS.length + Number(withWait) + Number(withNow)) return false;
+  if (!keys.every((k) => OUTBOX_FIELDS.includes(k) || k === 'wait' || k === 'now')) return false;
   if (withWait && !(o.wait === 0 || o.wait === 10_000 || o.wait === 30_000)) return false;
+  if (withNow && !(o.now === true && (o.state === 'atSite' || o.state === 'sending' || o.state === 'waiting'))) return false;
   if (
     !(typeof o.id === 'string' && ANSWER_ID_RE.test(o.id) &&
     typeof o.item === 'string' && o.item.length >= 1 && o.item.length <= ITEM_MAX &&
@@ -335,15 +340,28 @@ function isWithdrawn(r) {
   return typeof o.id === 'string' && ANSWER_ID_RE.test(o.id) && o.state === 'withdrawn' && typeof o.at === 'number' && Number.isSafeInteger(o.at);
 }
 
-/** A marker of either kind: the cap counts and prunes them together. @param {unknown} r @returns {r is DismissedRecord | WithdrawnRecord} */
-const isMarker = (r) => isDismissed(r) || isWithdrawn(r);
+/**
+ * The marker left when the site has let the answer go before its wait ended.
+ * @param {unknown} r
+ * @returns {r is ReleasedRecord}
+ */
+function isReleased(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+  const o = /** @type {Record<string, unknown>} */ (r);
+  const keys = Object.keys(o);
+  if (keys.length !== 3 || !['id', 'state', 'at'].every((k) => keys.includes(k))) return false;
+  return typeof o.id === 'string' && ANSWER_ID_RE.test(o.id) && o.state === 'released' && typeof o.at === 'number' && Number.isSafeInteger(o.at);
+}
 
-// A withdrawn marker is kept at least this long, the longest Undo wait (UNDO_MS, 60 s) and a minute more, whatever
-// wait the answer had, so another tab that still holds the answer at the site reads it before it can go.
-const WITHDRAWN_KEEP_MS = 120_000;
+/** A marker of any kind: the cap counts and prunes them together. @param {unknown} r @returns {r is DismissedRecord | WithdrawnRecord | ReleasedRecord} */
+const isMarker = (r) => isDismissed(r) || isWithdrawn(r) || isReleased(r);
 
-/** A marker the cap may prune now: any dismissed one, and a withdrawn one once it is older than WITHDRAWN_KEEP_MS. @param {unknown} r @returns {r is DismissedRecord | WithdrawnRecord} */
-const prunable = (r) => isDismissed(r) || (isWithdrawn(r) && Date.now() - r.at >= WITHDRAWN_KEEP_MS);
+// A withdrawn or released marker is kept at least this long, the longest Undo wait (UNDO_MS, 60 s) and a minute more,
+// whatever wait the answer had, so another tab that still holds the answer at the site reads it before it can go.
+const MARKER_KEEP_MS = 120_000;
+
+/** A marker the cap may prune now: any dismissed one, and another once it is older than MARKER_KEEP_MS. @param {unknown} r @returns {r is DismissedRecord | WithdrawnRecord | ReleasedRecord} */
+const prunable = (r) => isDismissed(r) || ((isWithdrawn(r) || isReleased(r)) && Date.now() - r.at >= MARKER_KEEP_MS);
 
 /** A stored record as an outbox record: an old-shape one is normalised; anything else is `null`. @param {unknown} r @returns {OutboxRecord | null} */
 function asOutbox(r) {
@@ -354,6 +372,16 @@ function asOutbox(r) {
 
 /** @param {unknown} id */
 const idOk = (id) => typeof id === 'string' && ANSWER_ID_RE.test(id);
+
+/** The record without its `now`: the key itself goes. @param {OutboxRecord} r @returns {OutboxRecord} */
+const withoutNow = (r) => {
+  const next = { ...r };
+  delete next.now;
+  return next;
+};
+
+/** A waiting record the site may have: a try was counted, or it is marked. @param {OutboxRecord} r */
+const mayHaveGone = (r) => r.tries > 0 || r.now === true;
 
 /**
  * Put a new held record for its item, in one transaction.
@@ -381,7 +409,7 @@ export async function outboxHold(rec) {
         }
         const v = asOutbox(r);
         if (!v || v.item !== whole.item) continue;
-        if (v.state === 'sending' || v.state === 'atSite' || v.state === 'cancelling' || (v.state === 'waiting' && v.tries > 0)) {
+        if (v.state === 'sending' || v.state === 'atSite' || v.state === 'cancelling' || (v.state === 'waiting' && mayHaveGone(v))) {
           out = 'busy';
           return;
         }
@@ -447,7 +475,8 @@ export async function outboxClaim(id, token, now, isDue, was) {
 }
 
 /**
- * Settle a record this page claimed: only if it is still sending with this token.
+ * Settle a record this page claimed: only if it is still sending with this token. Back to waiting it keeps its `now`:
+ * the call may have been heard.
  * @param {string} id
  * @param {string} token
  * @param {'waiting' | 'sent' | 'refused' | 'gone'} to
@@ -466,7 +495,7 @@ export async function outboxSettle(id, token, to, reason, noTry = false) {
       if (!isOutbox(r) || r.state !== 'sending' || r.claim !== token) return;
       acted = true;
       if (to === 'waiting') store.put({ ...r, state: 'waiting', tries: noTry === true ? r.tries : r.tries + 1, claim: null, claimAt: null });
-      else if (to === 'refused') store.put({ ...r, state: 'refused', body: null, claim: null, claimAt: null, reason });
+      else if (to === 'refused') store.put({ ...withoutNow(r), state: 'refused', body: null, claim: null, claimAt: null, reason });
       else store.delete(id);
     });
   }, () => acted, false);
@@ -558,8 +587,8 @@ export async function outboxUndo(id) {
 }
 
 /**
- * Cancel a waiting record: deleted if it never had a try, else cancelling with its body gone. An atSite record (or one
- * still sending under `claim`, see heldAtSite) goes to cancelling.
+ * Cancel a waiting record: deleted if the site cannot have it, else cancelling with its body gone. An atSite record (or
+ * one still sending under `claim`, see heldAtSite) goes to cancelling.
  * @param {string} id
  * @param {string} [claim]
  * @returns {Promise<'deleted' | 'cancelling' | false>}
@@ -573,11 +602,11 @@ export async function outboxCancel(id, claim) {
       store.get(id).addEventListener('success', (/** @type {any} */ e) => {
         const r = e.target.result;
         if (!isOutbox(r) || (r.state !== 'waiting' && !heldAtSite(r, claim))) return;
-        if (r.state === 'waiting' && r.tries === 0) {
+        if (r.state === 'waiting' && !mayHaveGone(r)) {
           store.delete(id);
           did = 'deleted';
         } else {
-          store.put({ ...r, state: 'cancelling', body: null, claim: null, claimAt: null });
+          store.put({ ...withoutNow(r), state: 'cancelling', body: null, claim: null, claimAt: null });
           did = 'cancelling';
         }
       });
@@ -587,35 +616,108 @@ export async function outboxCancel(id, claim) {
 }
 
 /**
+ * One write over a record held at the site (see heldAtSite), a failed transaction tried once more. `true` only if
+ * there was one and the write committed.
+ * @param {string} id
+ * @param {string | undefined} claim
+ * @param {(store: any, r: OutboxRecord) => void} write
+ * @returns {Promise<boolean>}
+ */
+async function changeAtSite(id, claim, write) {
+  if (!idOk(id) || (claim !== undefined && !textOf(claim, CLAIM_MAX))) return false;
+  const res = await twice(() => {
+    let found = false;
+    return transact('readwrite', (store) => {
+      store.get(id).addEventListener('success', (/** @type {any} */ e) => {
+        const r = e.target.result;
+        if (!heldAtSite(r, claim)) return;
+        found = true;
+        write(store, r);
+      });
+    }, () => /** @type {'yes' | 'no' | 'failed'} */ (found ? 'yes' : 'no'), /** @type {'yes' | 'no' | 'failed'} */ ('failed'));
+  });
+  return res === 'yes';
+}
+
+/**
+ * The record held at the site gets or loses `now: true`. `true` only if it was there, `'already'` where the mark to be
+ * put stood there before: another tab's call may be out.
+ * @param {string} id
+ * @param {boolean} on
+ * @param {string} [claim]
+ * @returns {Promise<boolean | 'already'>}
+ */
+export async function outboxNow(id, on, claim) {
+  if (on !== true && on !== false) return false;
+  let stood = false;
+  const ok = await changeAtSite(id, claim, (store, r) => {
+    stood = on && r.now === true;
+    store.put(on ? { ...r, now: true } : withoutNow(r));
+  });
+  return ok && stood ? 'already' : ok;
+}
+
+/**
+ * The site let the answer go: a released marker takes the record's place, and the markers are capped as a dismiss
+ * caps them.
+ * @param {string} id
+ * @param {number} at
+ * @param {string} [claim]
+ * @returns {Promise<boolean>}
+ */
+export async function outboxReleased(id, at, claim) {
+  if (!(typeof at === 'number' && Number.isSafeInteger(at))) return false;
+  return changeAtSite(id, claim, (store) => {
+    store.put({ id, state: 'released', at });
+    capMarkers(store, id);
+  });
+}
+
+/** The reason of a refusal that came once the site had said it held the answer. No word of the site's own has a space. */
+export const ONCE_HELD = 'unstored, once held';
+
+/**
+ * The site does not hold the answer after all: it is refused, with the reason ONCE_HELD.
+ * @param {string} id
+ * @param {string} [claim]
+ * @returns {Promise<boolean>}
+ */
+export async function outboxUnstored(id, claim) {
+  return changeAtSite(id, claim, (store, r) => store.put({ ...withoutNow(r), state: 'refused', body: null, claim: null, claimAt: null, reason: ONCE_HELD }));
+}
+
+/**
  * Takes an answer back, whatever its record says: one that no send has taken is deleted, and any other becomes
  * cancelling, its body and claim gone, so no page can send it again. With no record any more, the answer ended a moment
  * ago, here or in another tab: `whole` is put in its place, so the Undo outlives the page. One that a withdraw has
- * taken back already counts as deleted.
+ * taken back already counts as deleted. One the site let go before its wait ended, or did not hold after all, has ended
+ * by the site's own word: that stays.
  * @param {OutboxRecord} whole the answer as a cancelling record
- * @returns {Promise<'deleted' | 'cancelling' | false>}
+ * @returns {Promise<'deleted' | 'cancelling' | 'released' | false>}
  */
 export async function outboxTakeBack(whole) {
   if (!isOutbox(whole) || whole.state !== 'cancelling') return false;
   const res = await twice(() => {
-    /** @type {'deleted' | 'cancelling' | 'no'} */
+    /** @type {'deleted' | 'cancelling' | 'released' | 'no'} */
     let did = 'no';
     return transact('readwrite', (store) => {
       store.get(whole.id).addEventListener('success', (/** @type {any} */ e) => {
         const found = e.target.result;
         const r = found === undefined ? whole : asOutbox(found);
         if (isWithdrawn(found)) did = 'deleted';
-        else if (r === null) return;
-        else if (r.state === 'held' || (r.state === 'waiting' && r.tries === 0)) {
+        else if (isReleased(found)) did = 'released';
+        else if (r === null || r.reason === ONCE_HELD) return;
+        else if (r.state === 'held' || (r.state === 'waiting' && !mayHaveGone(r))) {
           store.delete(whole.id);
           did = 'deleted';
         } else {
-          store.put({ ...r, state: 'cancelling', body: null, claim: null, claimAt: null, reason: null });
+          store.put({ ...withoutNow(r), state: 'cancelling', body: null, claim: null, claimAt: null, reason: null });
           did = 'cancelling';
         }
       });
-    }, () => /** @type {'deleted' | 'cancelling' | 'no' | 'failed'} */ (did), /** @type {'deleted' | 'cancelling' | 'no' | 'failed'} */ ('failed'));
+    }, () => /** @type {'deleted' | 'cancelling' | 'released' | 'no' | 'failed'} */ (did), /** @type {'deleted' | 'cancelling' | 'released' | 'no' | 'failed'} */ ('failed'));
   });
-  return res === 'deleted' || res === 'cancelling' ? res : false;
+  return res === 'deleted' || res === 'cancelling' || res === 'released' ? res : false;
 }
 
 /**
@@ -667,7 +769,9 @@ export async function outboxCancelDone(id, withdrawnAt) {
 }
 
 /**
- * Dismiss a refused record, or mark an unknown id (a Worker receipt) as dismissed. Anything else stays as it is.
+ * Dismiss a refused record, or mark an unknown id (a Worker receipt) as dismissed; a released marker becomes a
+ * dismissed one, so that a refusal by the Mac can still be dismissed. So does a refusal of an answer the site had held:
+ * another tab may still hold it there, and must not read it as Sent. Anything else stays as it is.
  * @param {string} id
  * @param {number} now
  * @returns {Promise<boolean>}
@@ -678,7 +782,7 @@ export async function outboxDismiss(id, now) {
   return transact('readwrite', (store) => {
     store.get(id).addEventListener('success', (/** @type {any} */ e) => {
       const r = e.target.result;
-      if (r === undefined) {
+      if (r === undefined || isReleased(r) || (isOutbox(r) && r.reason === ONCE_HELD)) {
         store.put({ id, state: 'dismissed', at: now });
         acted = true;
         capMarkers(store, id);
@@ -690,9 +794,9 @@ export async function outboxDismiss(id, now) {
   }, () => acted, false);
 }
 
-/** @typedef {OutboxRecord | DismissedRecord | WithdrawnRecord} OutboxEntry */
+/** @typedef {OutboxRecord | DismissedRecord | WithdrawnRecord | ReleasedRecord} OutboxEntry */
 
-/** The stored records as read: each marker (dismissed or withdrawn) as it is, each outbox record normalised, the rest skipped. @param {unknown} all @returns {OutboxEntry[]} */
+/** The stored records as read: each marker (dismissed, withdrawn or released) as it is, each outbox record normalised, the rest skipped. @param {unknown} all @returns {OutboxEntry[]} */
 function normalised(all) {
   /** @type {OutboxEntry[]} */
   const out = [];

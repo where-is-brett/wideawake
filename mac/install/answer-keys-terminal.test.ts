@@ -40,6 +40,7 @@ const INTERRUPT = String.fromCharCode(3);
 const END_OF_INPUT = String.fromCharCode(4);
 const SUSPEND = String.fromCharCode(26);
 const STOP_OUTPUT = String.fromCharCode(19);
+const START_OUTPUT = String.fromCharCode(17);
 const BACKSPACE = String.fromCharCode(127);
 const ESCAPE = String.fromCharCode(27);
 const BELL = String.fromCharCode(7);
@@ -319,9 +320,10 @@ const pasted = (text: string) => text.replaceAll('\n', CR);
 
 /**
  * The guard's code staged under a made-up prefix, with a made-up repository, node and download in it. With seconds to
- * hold, the staged copy makes its first folder, at the start of step 3, only after them, and says HELD before.
+ * hold, the staged copy makes its first folder, at the start of step 3, only after them, and says HELD before; or it
+ * waits so at the start of the other step that is named.
  */
-function guardBox(hold = 0): { install: string[]; recover: string[] } {
+function guardBox(hold = 0, step = 3): { install: string[]; recover: string[] } {
   const root = temp();
   const top = join(import.meta.dirname, '..', '..');
   const stage = folders(root, 'private/var/db/wideawake-guard-stage/c0ffee');
@@ -331,7 +333,12 @@ function guardBox(hold = 0): { install: string[]; recover: string[] } {
     copyFileSync(join(top, n), to);
     chmodSync(to, n.endsWith('guard-install') ? 0o755 : 0o644);
   }
-  if (hold > 0) {
+  if (hold > 0 && step !== 3) {
+    const installer = join(stage, 'mac/install/guard-install');
+    const parts = readFileSync(installer, 'utf8').split(new RegExp(`^(step ${step} .*\\n)`, 'm'));
+    expect(parts).toHaveLength(3);
+    writeFileSync(installer, `${parts[0]}${parts[1]}print ${HELD}; /bin/sleep ${hold}\n${parts[2]}`);
+  } else if (hold > 0) {
     const [slow, installer] = [join(root, 'slow-mkdir'), join(stage, 'mac/install/guard-install')];
     writeFileSync(slow, `#!/bin/sh\nif [ ! -e "$0-done" ]; then : > "$0-done"; echo ${HELD}; /bin/sleep ${hold}; fi\nexec /bin/mkdir "$@"\n`, { mode: 0o755 });
     const parts = readFileSync(installer, 'utf8').split(' MKDIR=/bin/mkdir ');
@@ -549,6 +556,39 @@ describe("the guard's installer", () => {
       ], 0, { command: [...through, ...guardBox().install] });
       clean(r, 141);
       expect(r.out).not.toMatch(/ran-in-the-shell|[Bb]roken pipe|guard-install: /);
+    });
+
+    test('only the standard output closes in a step: the undo list, and where it is kept, are on the terminal', () => {
+      // As in the row before: only whole lines come through here.
+      const through = ['/bin/bash', '-c', 'set -o pipefail; "$@" | /usr/bin/sed "/^== step 3/q"', 'bash'];
+      const { install } = guardBox();
+      const r = terminal([
+        await_('== step 1'),
+        'after 5000',
+        send(`yes${CR}`),
+        await_('the daemon will run node at'),
+        'after 1000',
+        send(`${GUARD_DOWNLOAD}${CR}`),
+        await_('found that file'),
+        send(pasted(GUARD_KEY)),
+        await_('== step 3'),
+      ], 0, { command: [...through, ...install] });
+      clean(r, 141);
+      expect(r.shown.match(/^undo: the install stopped part way/gm)).toHaveLength(1);
+      const file = /^this list is also in (\/.*\/undo-[0-9]{10}\.txt)$/m.exec(r.shown)?.[1];
+      expect(file, r.shown).toBeDefined();
+      expect(readFileSync(file!, 'utf8')).toContain('undo: the install stopped part way');
+    });
+
+    test('^C in step 7, ^S at once, and ^Q three seconds later: the undo list is whole, stands there once, and the settings are as before', () => {
+      const r = terminal([...upToKey, send(pasted(GUARD_KEY)), await_('== step 7'), await_(HELD), send(INTERRUPT), send(STOP_OUTPUT), 'after 3000', send(START_OUTPUT)], 0, { command: guardBox(10, 7).install });
+      clean(r, 130);
+      const list = /^undo: the install stopped part way[^\n]*\n(?:undo[^\n]*\n)+(?=this list is also in (\/.*\/undo-[0-9]{10}\.txt)$)/gm;
+      const found = [...r.shown.matchAll(list)];
+      expect(found, r.shown).toHaveLength(1);
+      expect(r.shown.match(/stopped part way/g)).toHaveLength(1);
+      expect(found[0]![0]).toBe(readFileSync(found[0]![1]!, 'utf8'));
+      expect(found[0]![0]).toContain('make a new App key at GitHub');
     });
   });
 });

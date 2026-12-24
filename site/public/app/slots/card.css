@@ -9,9 +9,19 @@
 .screen-text { white-space: pre-wrap; }
 button.option { border: 0; color: inherit; font-family: inherit; font-size: 17px; text-align: left; width: 100%; }
 button.option .option-text { flex: 1 1 auto; min-width: 0; }
+/* The chosen answer's words for the second tap, on a line of their own under its text. */
+button:has(> .again-words) { flex-wrap: wrap; }
+button:has(> .again-words) > .option-text { flex: 1 1 0; min-width: 0; }
+.again-words { flex-basis: 100%; font-size: 13px; font-weight: 600; color: var(--text); }
 .option .selected-mark { flex: none; font-weight: 700; }
 button[data-none] { display: flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; min-height: 44px; width: 100%; margin-top: 8px; background: none; border: 0; color: var(--muted); font-family: inherit; font-size: 15px; font-weight: 400; cursor: pointer; }
 button[data-none] .selected-mark { flex: none; font-weight: 700; }
+/* With the words: clear of the ring, and a long text keeps to the tick's line. */
+button[data-none]:has(> .again-words) { padding-top: 11px; padding-bottom: 11px; }
+button[data-none]:has(> .again-words) > .option-text { flex: 0 1 auto; max-width: calc(100% - 2em); }
+/* "Sending now" is said at full strength, and a press on it shows nothing. */
+button[data-key][aria-disabled="true"]:has(> .again-words),
+button[data-key][aria-disabled="true"]:has(> .again-words):active { opacity: 1; transform: none; cursor: default; }
 button[data-none].selected { color: var(--text); box-shadow: inset 0 0 0 3px var(--text); border-radius: 16px; }
 .option.selected { box-shadow: inset 0 0 0 3px var(--text); }
 .option.recommended.selected { box-shadow: inset 0 0 0 3px var(--text); }

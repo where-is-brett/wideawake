@@ -24,6 +24,8 @@ const UNNAMED = (id) => `the record of ${V} does not name ${id}`;
 const OTHER = (n, where) => `scripts/${n} ${where} is not the one Wideawake ${V} hands over`;
 const NOT_YAML = 'wideawake.yaml on main is missing or cannot be read';
 const NO_REPO = (p) => `${p} is not a git repository with a main branch`;
+const NOT_PLAIN = 'main is not one plain branch: another branch or tag has its name, or it points elsewhere';
+const NOT_PLAIN_OF = (p) => `main of ${p} is not one plain branch: another branch or tag has its name, or it points elsewhere`;
 const UNREAD = (p) => `could not read ${p} as ${SESSION}`;
 const NO_TOOLS = "Apple's developer tools are not installed: xcode-select --install";
 const NO_GIT = "Apple's git could not be run. Update Apple's developer tools, or open Xcode once, then try again";
@@ -86,6 +88,22 @@ function topOf(dir) {
   const r = spawnSync('/bin/sh', ['-c', `${ASKS[0]}\ng rev-parse --show-toplevel`], { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
   return r.status === 0 ? r.stdout.slice(0, -1) : null;
 }
+
+// What the project's own hand-over script says when it is run there: a copy of it whose one line with the
+// system folder names none, so that no version installed on this Mac is reached.
+function handover(dir) {
+  const text = fs.readFileSync(path.join(dir, 'scripts', 'check'), 'utf8');
+  assert.equal(text.split('\nSYS=/usr/local/lib/wideawake\n').length, 2);
+  const base = real('handover-');
+  const copy = path.join(base, 'check');
+  fs.writeFileSync(copy, text.replace('\nSYS=/usr/local/lib/wideawake\n', `\nSYS=${base}/none\n`));
+  const r = spawnSync('/bin/sh', ['-p', copy], { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+  assert.equal(r.stdout, '');
+  assert.equal(r.status, 3);
+  return r.stderr;
+}
+// It got past main and wideawake.yaml, as far as the look for the installed version.
+const PAST_MAIN = `Wideawake ${V} is not installed in the system form on this machine`;
 
 const check = (mac, folder) => run(mac, ['check', folder], { input: `${SESSION}\n` });
 
@@ -565,6 +583,74 @@ describe('check says whether a project uses the installed version', () => {
     sh(dir, 'reset', '-q', '--hard', first);
     hooked(`case "$*" in *' ls-tree '*) /usr/bin/git -C '${dir}' update-ref refs/heads/main ${second} ;; esac`, () => clean(at, dir));
     assert.equal(sh(dir, 'rev-parse', 'main').trim(), second);
+  });
+
+  // `check` takes the hand-over scripts' rule for main, so each of these rows asks them too.
+  const notPlain = (at, dir) => {
+    assert.equal(handover(dir), `${NOT_PLAIN}\n`);
+    says(at, dir, NOT_PLAIN_OF(dir));
+  };
+
+  it('C10: a main that is a pointer to another branch', () => {
+    const at = shared();
+    const dir = project(yaml(at.hash));
+    sh(dir, 'branch', 'trunk');
+    sh(dir, 'symbolic-ref', 'refs/heads/main', 'refs/heads/trunk');
+    notPlain(at, dir);
+  });
+
+  // Where the disk does not tell capitals apart, a question for refs/heads/main finds Main.
+  it('C10: a branch called Main, and none called main', () => {
+    const at = shared();
+    notPlain(at, project(yaml(at.hash), { branch: 'Main' }));
+  });
+
+  it('C10: main and Main side by side', () => {
+    const at = shared();
+    const dir = project(yaml(at.hash));
+    // Packed, main leaves room for a file of the other name.
+    sh(dir, 'pack-refs', '--all');
+    sh(dir, 'update-ref', 'refs/heads/Main', sh(dir, 'rev-parse', 'HEAD').trim());
+    assert.equal(sh(dir, 'for-each-ref', '--format=%(refname)', 'refs/heads'), 'refs/heads/Main\nrefs/heads/main\n');
+    notPlain(at, dir);
+  });
+
+  // Where the disk does not tell capitals apart, the listing gives one clean line for main, and only
+  // `show-ref --verify` finds that the name leads elsewhere.
+  it('C10: Main as a pointer to a packed main', () => {
+    const at = shared();
+    const dir = project(yaml(at.hash));
+    sh(dir, 'pack-refs', '--all');
+    sh(dir, 'symbolic-ref', 'refs/heads/Main', 'refs/heads/main');
+    notPlain(at, dir);
+  });
+
+  // git itself refuses to set a branch to a tag object, so it is written into the file.
+  it('C10: a main that holds an annotated tag object', () => {
+    const at = shared();
+    const dir = project(yaml(at.hash));
+    sh(dir, 'tag', '-a', '-m', 'made up', 'marked');
+    fs.writeFileSync(`${dir}/.git/refs/heads/main`, sh(dir, 'rev-parse', 'refs/tags/marked'));
+    assert.equal(sh(dir, 'cat-file', '-t', 'refs/heads/main'), 'tag\n');
+    notPlain(at, dir);
+  });
+
+  it('C10: no main, and a tag whose name is refs/heads/main', () => {
+    const at = shared();
+    const dir = project(yaml(at.hash), { branch: 'trunk' });
+    sh(dir, 'tag', 'refs/heads/main');
+    assert.equal(handover(dir), 'wideawake.yaml is not on main\n');
+    says(at, dir, NO_REPO(dir));
+  });
+
+  it('C10: main beside a tag whose name is refs/heads/main is a plain branch, and it is what is read', () => {
+    const at = shared();
+    const dir = project(yaml(at.hash, { from: 'user' }));
+    sh(dir, 'tag', 'refs/heads/main');
+    write(dir, { 'wideawake.yaml': yaml(at.hash) });
+    commit(dir);
+    assert.equal(handover(dir).split('\n')[0], PAST_MAIN);
+    clean(at, dir);
   });
 
   it('C9: a byte that is not printable never reaches the screen', () => {

@@ -13,6 +13,7 @@ import { dateText } from '../public/app/model.js';
 
 // Read by a path in a variable, so that each case fails on its own while a module is missing.
 const START_JS = '../public/app/look/start.js';
+const MAIN_JS = '../public/app/main.js';
 const LIST_START_JS = '../public/app/look/start-list.js';
 const LOCK_JS = '../public/app/lock.js';
 const FETCH_JS = '../public/app/page-fetch.js';
@@ -112,8 +113,15 @@ const reply = (status: number, body: unknown = {}) => new Response(JSON.stringif
 let sent: { method: string; path: string; body: any }[];
 /** Set by `signing`: the site then takes answers. `refuse` is the word it refuses the next ones with. */
 let takes: { on: boolean; refuse: string | null; ids: number; held: Set<string> };
+/** The replies to the next calls of the route that sends now; with none left the site lets the answer go. */
+let nowReplies: (Response | Promise<Response>)[];
+/** While set, the site has not yet taken an answer that was sent to it. */
+let gate: Promise<void> | null;
+/** What the site says it holds of the ids asked; with none set, none of them. */
+let heldReply: ((ids: string[]) => Response) | null;
 /** The answer routes, as far as the page reads them. */
-const answerRoute = (path: string, method: string, body: any): Response | null => {
+const answerRoute = (path: string, method: string, body: any): Response | Promise<Response> | null => {
+  if (path === '/api/answers/now') return nowReplies.shift() ?? reply(200, { state: 'released' });
   const holds = /^\/api\/holds\/(.+)$/.exec(path);
   if (holds !== null) {
     const id = decodeURIComponent(holds[1]!);
@@ -135,7 +143,8 @@ const answerRoute = (path: string, method: string, body: any): Response | null =
   if (path === '/api/answers') {
     if (takes.refuse !== null) return reply(422, { error: takes.refuse });
     takes.held.add(body.answer.id);
-    return reply(201, { id: body.answer.id, wait: site.state.answering.undoWait });
+    const taken = () => reply(201, { id: body.answer.id, wait: site.state.answering.undoWait });
+    return gate === null ? taken() : gate.then(taken);
   }
   return null;
 };
@@ -152,7 +161,7 @@ const network = async (url: string, init?: any) => {
   // While the lock is up, the call that prepares its session is left unanswered.
   if (site.lock.status === 200 && (site.lock.body as any).answering === 'on') return new Promise<Response>(() => {});
   if (path === '/api/pulse') return reply(200, { seq: site.seq });
-  if (path === '/api/answers/held') return reply(200, { held: [] });
+  if (path === '/api/answers/held') return heldReply === null ? reply(200, { held: [] }) : heldReply(body.ids);
   if (path === '/api/projects') return reply(200, { projects: ['alpha', 'beta'] });
   return reply(200);
 };
@@ -238,6 +247,9 @@ beforeEach(() => {
   asked = [];
   sent = [];
   takes = { on: false, refuse: null, ids: 0, held: new Set() };
+  nowReplies = [];
+  gate = null;
+  heldReply = null;
   site = { state: stateOf(), status: 200, lock: { status: 403 }, seq: 1 };
   vi.stubGlobal('fetch', network);
   startPage();
@@ -365,6 +377,59 @@ const swipe = async (from: number, to: number) => {
   await done;
   await settle();
 };
+
+// ------------------------------------------------------------------------------------------------ the second tap
+
+const AGAIN = 'Tap again to send';
+const NOW_WORDS = 'Sending now';
+/** The strip of an answer in its wait names it, counts its seconds and has Undo. */
+const STRIP_WAITS = /^Sending .+ in \d+ s.*Undo/;
+/** A reply of the site that comes when it is called for, or never. */
+const later = () => {
+  let come = (_r: Response) => {};
+  const reply = new Promise<Response>((resolve) => (come = resolve));
+  return { reply, come };
+};
+/** A decision's card on the panel, the second tap switched on; with `passkey` and the site's gate set as the case needs. */
+async function secondTapPanel() {
+  await signing();
+  laidOut();
+  site.state = answering({ sendNow: true }, { items: [itemOf('v2-tap'), SECOND] });
+  await open();
+  await tappable();
+}
+const chosen = (k = 'option-1') => app().querySelector<HTMLButtonElement>(`.plain-answers button[data-key="${k}"]`);
+/** A tap on an answer, and the wait for what it starts: the answer sent and its Undo drawn. */
+async function firstTap(k = 'option-1') {
+  const before = posted('/api/answers').length;
+  await press(answerButton(k));
+  await until(() => posted('/api/answers').length > before && undoIn('.plain-panel .answer-bar'), 'the answer on its way');
+}
+/** The second tap, 600 ms after the words came. */
+const secondTap = (k = 'option-1') => press600(chosen(k));
+/** What stands on the chosen button, on the line under it, and how many Undos are to be had. */
+const sight = (k = 'option-1') => ({
+  button: textsOf('.plain-again:not([aria-hidden="true"])', chosen(k) ?? app()).join(''),
+  line: textsOf('.plain-panel .answer-bar .row-b').join(''),
+  undo: allSeen('button').filter((b) => b.textContent === 'Undo').length,
+});
+/** What the strip says on another screen. */
+const stripElsewhere = async () => {
+  await go('#/settings');
+  return textsOf('.hold-strip').join('');
+};
+
+/** Today's page on its own start, as `open` does the look's. */
+async function openToday(hash: string) {
+  const done = moved();
+  location.hash = hash;
+  await done;
+  vi.doMock(FETCH_JS, async (original) => ({ ...(await original<object>()), pageFetch: network }));
+  vi.doMock(LOCK_JS, async (original) => ({ ...(await original<object>()), openLock: async () => {} }));
+  ((await import(/* @vite-ignore */ DEVICE_KEY_JS)) as any).useIdbFactory(fakeIdb().factory);
+  await import(/* @vite-ignore */ MAIN_JS);
+  await settle();
+}
 
 // ------------------------------------------------------------------------------------------------ every function, one by one
 
@@ -1095,6 +1160,192 @@ describe('Decisions', () => {
     await go('#/');
     await tap(allSeen('a[href="#/heavy/g1"]')[0]);
     expect(textsOf('button')).toContain('Approve with Face ID');
+  });
+
+  it('Second tap, the site has not yet got the answer: "Sending now", the seconds and Undo stay, and Undo forgets the tap', async () => {
+    await secondTapPanel();
+    let arrive = () => {};
+    gate = new Promise<void>((resolve) => (arrive = resolve));
+    await firstTap();
+    expect(sight()).toEqual({ button: AGAIN, line: expect.stringMatching(/Sending in \d+ s.*Undo/), undo: 1 });
+    await secondTap();
+    expect(sight()).toEqual({ button: NOW_WORDS, line: expect.stringMatching(/Sending in \d+ s.*Undo/), undo: 1 });
+    expect(await stripElsewhere()).toMatch(STRIP_WAITS);
+    await press600(undoIn('.hold-strip'));
+    arrive();
+    await until(() => words().includes('Undone. Nothing was sent.'), 'undone');
+    expect(posted('/api/answers/now')).toEqual([]);
+
+    // Left alone, the tap is asked the moment the site has the answer.
+    gate = new Promise<void>((resolve) => (arrive = resolve));
+    await go('#/');
+    await tappable();
+    await firstTap('proposed');
+    await secondTap('proposed');
+    expect(posted('/api/answers/now')).toEqual([]);
+    arrive();
+    await until(() => sight('proposed').line.includes('Sent'), 'sent');
+    expect(posted('/api/answers/now')).toHaveLength(1);
+  });
+
+  it('Second tap, nothing back yet: "Sending now" on the button and the line, no Undo', async () => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [later().reply];
+    await secondTap();
+    expect(sight()).toEqual({ button: NOW_WORDS, line: NOW_WORDS, undo: 0 });
+    expect(await stripElsewhere(), 'no strip for it until it ends').toBe('');
+    expect(allSeen('button').filter((b) => b.textContent === 'Undo')).toEqual([]);
+  });
+
+  it('Second tap, released: "Sent", no Undo', async () => {
+    await secondTapPanel();
+    await firstTap();
+    await secondTap();
+    expect(posted('/api/answers/now').map((c) => c.body)).toEqual([{ id: posted('/api/answers')[0]!.body.answer.id }]);
+    expect(sight()).toEqual({ button: '', line: 'Sent', undo: 0 });
+    expect(await stripElsewhere()).toBe('Sent');
+  });
+
+  it.each([
+    ['no reply in 15 seconds', () => later().reply, 15_000],
+    ['a 5xx', () => reply(503), 0],
+    ['a 200 that cannot be read', () => new Response('not json', { status: 200 }), 0],
+  ])('Second tap, %s: "Sending now", no Undo, asked again', async (_name, first, until15) => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [first(), later().reply];
+    await secondTap();
+    await advance(until15);
+    const sending = { button: NOW_WORDS, line: NOW_WORDS, undo: 0 };
+    expect(sight()).toEqual(sending);
+    expect(posted('/api/answers/now')).toHaveLength(1);
+    await advance(3_000);
+    expect(posted('/api/answers/now')).toHaveLength(2);
+    expect(sight()).toEqual(sending);
+  });
+
+  it('Second tap, the wait runs out first: "Sending now" until then, then "Sent", no Undo', async () => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [later().reply, later().reply, later().reply, later().reply];
+    await secondTap();
+    await advance(50_000);
+    expect(sight()).toEqual({ button: NOW_WORDS, line: NOW_WORDS, undo: 0 });
+    for (let i = 0; i < 15 && sight().line !== 'Sent'; i++) await advance(1_000);
+    expect(sight()).toEqual({ button: '', line: 'Sent', undo: 0 });
+    expect(await stripElsewhere()).toBe('Sent');
+  });
+
+  it.each([
+    ['404', () => reply(404), ''],
+    ['401', () => reply(401), AGAIN],
+    ['403', () => reply(403), AGAIN],
+    ['409', () => reply(409), AGAIN],
+    ['a redirect', () => ({ type: 'opaqueredirect', status: 0 }) as unknown as Response, AGAIN],
+  ])('Second tap, a clear no (%s): the seconds go on, "Could not send it sooner", Undo back and dead for 600 ms', async (_name, no, button) => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [no()];
+    await secondTap();
+    const said = sight();
+    expect(said).toEqual({ button, line: expect.stringMatching(/Sending in \d+ s/), undo: 1 });
+    expect(said.line).toContain('Could not send it sooner. It goes by itself.');
+    await press(undoIn('.plain-panel .answer-bar'));
+    expect(posted('/api/answers/withdraw')).toEqual([]);
+    expect(await stripElsewhere()).toMatch(STRIP_WAITS);
+    await press600(undoIn('.hold-strip'));
+    await until(() => words().includes('Undone. Nothing was sent.'), 'undone');
+  });
+
+  it('Second tap, a clear no after a call with no clear reply: "Sending now" until the wait is over, no Undo', async () => {
+    await secondTapPanel();
+    await firstTap();
+    const taken = Date.now();
+    nowReplies = [reply(503), ...Array.from({ length: 9 }, () => reply(403))];
+    await secondTap();
+    while (sight().line !== 'Sent') {
+      expect(sight(), `${Date.now() - taken} ms after the site took it`).toEqual({ button: NOW_WORDS, line: NOW_WORDS, undo: 0 });
+      expect(Date.now() - taken).toBeLessThan(65_000);
+      await advance(1_000);
+    }
+    expect(Date.now() - taken, 'at the wait\'s end, not before').toBeGreaterThanOrEqual(60_000);
+    // At once, and after 3, 10 and 30 seconds: each no after the first call was heard.
+    expect(posted('/api/answers/now')).toHaveLength(4);
+    expect(sight()).toEqual({ button: '', line: 'Sent', undo: 0 });
+    expect(await stripElsewhere()).toBe('Sent');
+  });
+
+  it('Second tap, taken back elsewhere: "Undone. Nothing was sent."', async () => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [reply(200, { state: 'withdrawn' })];
+    await secondTap();
+    await until(() => sight().line.includes('Undone'), 'undone');
+    expect(sight()).toEqual({ button: '', line: 'Undone. Nothing was sent.', undo: 0 });
+    expect(await stripElsewhere()).toBe('Undone. Nothing was sent.');
+  });
+
+  it('Second tap, the site could not store the answer: "Not delivered", answer again', async () => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [reply(200, { state: 'not-stored' })];
+    await secondTap();
+    await until(() => sight().line.includes('Not delivered'), 'not delivered');
+    expect(sight()).toEqual({ button: '', line: expect.stringContaining('Not delivered: the site could not store it. Answer again.'), undo: 0 });
+    expect(words()).not.toContain('Sent');
+    expect(await stripElsewhere(), 'the line alone says it, as for any refusal').toBe('');
+  });
+
+  it('Second tap, not stored, and not known until the wait ends: "No reply yet. Checking…", never "Sent", no Undo', async () => {
+    await secondTapPanel();
+    await firstTap();
+    const taken = Date.now();
+    nowReplies = Array.from({ length: 20 }, () => reply(200, { state: 'not-stored' }));
+    heldReply = () => reply(503);
+    await secondTap();
+    while (Date.now() - taken < 150_000) {
+      const { line, undo } = sight();
+      const over = Date.now() - taken >= 60_000;
+      expect([line, undo], `${Date.now() - taken} ms after the site took it`).toEqual([over ? 'No reply yet. Checking…' : NOW_WORDS, 0]);
+      await advance(1_000);
+    }
+    expect(words()).not.toContain('Sent');
+    expect(await stripElsewhere()).not.toContain('Sent');
+  });
+
+  it('Second tap, not stored, but the site does hold it: asked again, and "Sent"', async () => {
+    await secondTapPanel();
+    await firstTap();
+    nowReplies = [reply(200, { state: 'not-stored' })];
+    heldReply = (ids) => reply(200, { held: ids });
+    await secondTap();
+    expect(sight()).toEqual({ button: NOW_WORDS, line: NOW_WORDS, undo: 0 });
+    await advance(3_000);
+    expect(posted('/api/answers/now')).toHaveLength(2);
+    expect(sight()).toEqual({ button: '', line: 'Sent', undo: 0 });
+  });
+
+  it("Where to tap twice, on today's page: a decision's own sheet and a card gone back to, not the card that comes next", async () => {
+    await signing();
+    site.state = answering({ sendNow: true }, { items: [itemOf('v2-tap'), SECOND] });
+    const offered = () => textsOf('.options .again-words');
+    const option = (k = 'proposed') => app().querySelector<HTMLButtonElement>(`.options button[data-key="${k}"]`)!;
+    await openToday('#/run/v2-tap');
+    await until(() => seen(app().querySelector('button.confirm')), 'the card');
+    await press600(app().querySelector('button.confirm'));
+    await until(() => posted('/api/answers').length === 1 && location.hash === '#/run/v2-tap2', 'the next card');
+    await advance(600);
+    expect(offered(), 'the card that comes next').toEqual([]);
+
+    await go('#/run/v2-tap');
+    expect(offered(), 'the card gone back to').toEqual([AGAIN]);
+    await go('#/item/v2-tap');
+    expect(offered(), "the decision's own sheet").toEqual([AGAIN]);
+    expect(posted('/api/answers/now')).toEqual([]);
+    await press600(option());
+    await until(() => words().includes('Sent'), 'sent');
+    expect(posted('/api/answers/now')).toHaveLength(1);
   });
 });
 

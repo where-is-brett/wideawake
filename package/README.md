@@ -4,7 +4,7 @@ A private page that shows what is waiting on you across your projects, and follo
 Answering there needs keys and jobs on your Mac, and is not offered yet.
 This package is the dashboard, to run in a project of your own with an adapter of your own.
 
-The first version with the package is 0.2.0. Install it only from its release file, at that file's own address, never by name from the npm registry: this version is not there, and what you may find under that name can be somebody else's.
+The first version with the package is 0.2.0. Install it only from its release file, at that file's own address, never by name. In the npm registry, `wideawake` is this project's too, but the version you would get there, 0.0.1, is a placeholder that says where to install from.
 
 A project may import `wideawake/adapter`, `wideawake/certificate`, `wideawake/contract`, `wideawake/proof`, `wideawake/guard-client`, `wideawake/testing`, `wideawake/records` and `wideawake/answers`.
 The command is `wideawake`. It works for the folder it is run in.

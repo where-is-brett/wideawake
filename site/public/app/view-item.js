@@ -8,6 +8,7 @@ import { UNDO_OFF_WARNING, advanced, captureWait, cardLineOf, confirmFace, confi
 import { moreButton } from './menu.js';
 import { staleAbove } from './view-status.js';
 import { failureText } from './write.js';
+import { AGAIN_WORDS, againFace, pressesOf, tapAgain } from './send-again.js';
 
 /** @typedef {import('./model.js').State} State */
 /** @typedef {NonNullable<ReturnType<typeof itemModel>>} ItemModel */
@@ -64,6 +65,34 @@ function drawChoices(box, view, chat = false) {
   if (tick.locked && tick.key !== null && view.selected !== tick.key) view.selected = tick.key;
   const isLocked = () => tickOf(view).locked;
   const locked = tick.locked;
+  // Only a locked chosen answer takes the second tap.
+  const face = againFace(view.itemId, locked && tick.key !== null ? view.key : null);
+  /** @param {string} key */
+  const faceOf = (key) => (tick.key === key ? face : null);
+  /** @param {'again' | 'going' | null} own */
+  const againWords = (own) => (own === null ? null : h('span', { class: 'again-words' }, AGAIN_WORDS[own]));
+  /**
+   * An answer that says "Tap again to send" sends; one being sent does nothing, but is not `disabled`, so that it can
+   * hold the focus; any other picks.
+   * @param {HTMLElement} b @param {string} key
+   */
+  const wire = (b, key) => {
+    if (faceOf(key) === 'going') b.setAttribute('aria-disabled', 'true');
+    else if (faceOf(key) === 'again') {
+      presses.on(b, view, key);
+      b.addEventListener('click', (e) => {
+        const press = presses.take(e, view, key);
+        if (!press.far) tapAgain(view.itemId, press.begun);
+      });
+    } else {
+      b.addEventListener('click', () => {
+        if (!tapOk() || isLocked()) return;
+        view.selected = key;
+        redrawView(view);
+      });
+    }
+    return b;
+  };
   /** @param {{ key: string, text: string }} o */
   const choice = (o) => {
     const recommended = o.key === 'proposed';
@@ -75,23 +104,20 @@ function drawChoices(box, view, chat = false) {
         class: 'option' + (recommended ? ' recommended' : ' other') + (selected ? ' selected' : ''),
         'aria-pressed': selected ? 'true' : 'false',
         'data-key': o.key,
-        disabled: locked,
+        disabled: locked && faceOf(o.key) === null,
       },
       selected ? h('span', { class: 'selected-mark', 'aria-hidden': 'true' }, '✓') : null,
       h('span', { class: 'option-text' }, o.text),
       recommended ? h('span', { class: 'pill' }, 'Recommended') : null,
+      againWords(faceOf(o.key)),
     );
-    b.addEventListener('click', () => {
-      if (!tapOk() || isLocked()) return;
-      view.selected = o.key;
-      redrawView(view);
-    });
-    return b;
+    return wire(b, o.key);
   };
   const proposal = list.find((o) => o.key === 'proposed');
   const others = list.filter((o) => o.key !== 'proposed');
-  box.replaceChildren(
-    ...[
+  put(
+    box,
+    [
       proposal ? choice(proposal) : null,
       others.length > 0 ? h('h3', { class: 'options-title' }, proposal ? 'Other options' : 'Options') : null,
       ...others.map(choice),
@@ -109,19 +135,41 @@ function drawChoices(box, view, chat = false) {
         'aria-pressed': selected ? 'true' : 'false',
         'data-none': 'true',
         'data-key': o.key,
-        disabled: locked,
+        disabled: locked && faceOf(o.key) === null,
       },
       selected ? h('span', { class: 'selected-mark', 'aria-hidden': 'true' }, '✓') : null,
-      o.text,
+      // Beside the words the text is a box of its own, so that a long one stays on the tick's line.
+      faceOf(o.key) === null ? o.text : h('span', { class: 'option-text' }, o.text),
+      againWords(faceOf(o.key)),
     );
-    b.addEventListener('click', () => {
-      if (!tapOk() || isLocked()) return;
-      view.selected = o.key;
-      redrawView(view);
-    });
-    return b;
+    return wire(b, o.key);
   }
 }
+
+/**
+ * Puts the choices in the box. A button with the words that stands as it would be drawn is left where it is, so that
+ * its name is not read out again; one replaced while it has the focus hands it to the button in its place, where either
+ * has the words.
+ * @param {HTMLElement} box @param {HTMLElement[]} drawn
+ */
+function put(box, drawn) {
+  const nodes = drawn.map((n) => (n.querySelector('.again-words') && [...box.children].find((old) => old.isEqualNode(n))) || n);
+  const focused = document.activeElement;
+  const key = focused !== null && focused.parentNode === box ? focused.getAttribute('data-key') : null;
+  if (!nodes.some((n) => n.parentNode === box)) box.replaceChildren(...nodes);
+  else {
+    for (const old of [...box.children]) if (!nodes.includes(/** @type {HTMLElement} */ (old))) old.remove();
+    nodes.forEach((n, i) => {
+      if (box.children[i] !== n) box.insertBefore(n, box.children[i] ?? null);
+    });
+  }
+  const heir = /** @type {HTMLElement | undefined} */ (key === null ? undefined : nodes.find((n) => n.getAttribute('data-key') === key));
+  // Without the words the focus goes where it always went.
+  if ([focused, heir].some((b) => b?.querySelector('.again-words'))) heir?.focus({ preventScroll: true });
+}
+
+/** The presses on the card's answers that take a second tap. */
+const presses = pressesOf(tapOk);
 
 /** @param {string} text @param {boolean} recommended */
 function option(text, recommended) {

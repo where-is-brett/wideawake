@@ -14,12 +14,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refTree, git, gitTry } from './tree.mjs';
 import { refuseFilteredWrites } from './attrs.mjs';
-import { treeWith, treeWithWorktree, headSha, porcelain } from './land-git.mjs';
-import { HANDOVER, moveEdits, setVersionLines } from './move.mjs';
+import { treeWith, treeWithWorktree, porcelain } from './land-git.mjs';
+import { HANDOVER, moveEdits, piecesInFlight, setVersionLines } from './move.mjs';
 import { runTrial } from './trial.mjs';
 import { OWN_ROOT } from './own.mjs';
-import { mainRecords, readWordsTrailer } from './words.mjs';
-import { VERSION_RE, NODE_RECORD, versionDir, readVersion } from './version.mjs';
+import { readWordsTrailer } from './words.mjs';
+import { VERSION_RE, NODE_RECORD, compareVersions, versionDir, readVersion } from './version.mjs';
 import { entryOn } from './changelog.mjs';
 import { systemVersion } from './install-record.mjs';
 import { fetchLine, refetchLine } from './fetch-hint.mjs';
@@ -28,22 +28,13 @@ import { NOT_UTF8, isUtf8, blobBytes } from './rule-place.mjs';
 import {
   PROJECT_FILE, Refusal, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireNoAttribution, requireIndexIs, requireHeadIs, requirePinned, requireAfterCommit,
   requireRefs, requireHooks, requireConfigSame, requireNoLeftover,
-  runRules, statusEdits, runProjectCheck, materialize, replaceFile, stage, commit, composeMessage, withProtectedNote, noteFor, steps, backOnMain, removeWritten, reportLeft,
+  runRules, statusEdits, runProjectCheck, materialize, replaceFile, stage, commit, composeMessage, withProtectedNote, noteFor, steps, safe, backOnMain, mainBack, removeWritten, reportLeft,
 } from './landing.mjs';
 const parts = (v) => v.split('.').map(Number);
 
-export function compareVersions(a, b) {
-  const x = parts(a);
-  const y = parts(b);
-  for (let i = 0; i < 3; i++) {
-    if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-  }
-  return 0;
-}
-
 export const crossesMajor = (a, b) => parts(a)[0] !== parts(b)[0];
 
-export { setVersionLines };
+export { compareVersions, setVersionLines };
 
 export function parseUpgrade(rest) {
   const version = rest[0];
@@ -217,43 +208,39 @@ function leadPaths(c) {
   return requireEditsAllowed(c, entries);
 }
 
-export async function landUpgrade(c) {
-  const root = c.root;
-  const v = c.opts.version;
-  const cur = c.project.wideawake;
-  // 1-3. where main is, and where it may go; the version main pins already is a settle
-  const isSystem = c.project.core_from === 'system';
-  const settle = v === cur;
-  if (crossesMajor(cur, v)) {
-    if (compareVersions(v, cur) < 0) refuse(`going back from ${cur} to ${v} crosses a major version, which is refused`);
-    refuse(`moving from ${cur} to ${v} crosses a major version, and Wideawake ${cur} runs no migration`);
-  }
-  // 4. the principal's dated words
-  const key = c.project.principal.words_trailer;
-  if (!c.trailers.some((t) => t.key === key && readWordsTrailer(t.value) !== null)) {
-    refuse(`land upgrade needs the principal's dated words: a ${key} trailer in the landing message`);
-  }
-  const home = process.env.HOME;
-  const id = c.project.project;
-  let installed = null;
-  let dir = null;
+// The steps of land upgrade that plan-upgrade makes too, so that it refuses what the landing would and
+// reads what the landing reads. Each refuses as land upgrade does.
+
+export function requireSameMajor(cur, v) {
+  if (!crossesMajor(cur, v)) return;
+  if (compareVersions(v, cur) < 0) refuse(`going back from ${cur} to ${v} crosses a major version, which is refused`);
+  refuse(`moving from ${cur} to ${v} crosses a major version, and Wideawake ${cur} runs no migration`);
+}
+
+// The installed folder of version `v`: in the system form its install record as `installed`, else the
+// folder under `home` as `dir`; the other is null.
+export function findVersion({ v, id, isSystem, system, home }) {
   if (isSystem) {
-    // 5. the installed folder, in place
-    installed = systemVersion(v, { system: c.system });
+    // in place
+    const installed = systemVersion(v, { system });
     if (installed.problems.length > 0) refuse(`the installed Wideawake ${v} in the system form: ${installed.problems[0]}`);
     if (!installed.record.projects.has(id)) refuse(`the install record for ${v} does not name ${id}; the principal installs it for this project`);
-  } else {
-    // 5. the installed folder
-    if (typeof home !== 'string' || !path.isAbsolute(home)) refuse('HOME is not an absolute path');
-    dir = versionDir(home, v);
-    for (const p of [path.join(home, '.wideawake'), path.join(home, '.wideawake', 'versions'), dir]) {
-      if (isLink(p)) refuse(`${p} is a link`);
-    }
-    const st = lstatOrNull(dir);
-    if (st === null || !st.isDirectory()) refuse(`Wideawake ${v} is not installed on this machine; ${fetchLine(v)}`);
+    return { installed, dir: null };
   }
-  // 6. the change log entry, and the installed folder's hash against it
-  const from = path.resolve(process.cwd(), c.opts.from);
+  if (typeof home !== 'string' || !path.isAbsolute(home)) refuse('HOME is not an absolute path');
+  const dir = versionDir(home, v);
+  for (const p of [path.join(home, '.wideawake'), path.join(home, '.wideawake', 'versions'), dir]) {
+    if (isLink(p)) refuse(`${p} is a link`);
+  }
+  const st = lstatOrNull(dir);
+  if (st === null || !st.isDirectory()) refuse(`Wideawake ${v} is not installed on this machine; ${fetchLine(v)}`);
+  return { installed: null, dir };
+}
+
+// The change log entry of `v` on `from`'s main; in the system form `installed`, findVersion's, must
+// hash to it. The Node that runs the version may not lie in the project.
+export function loggedEntry({ root, v, from, home, installed }) {
+  const isSystem = installed !== null;
   const logged = entryOn(from, v);
   if (logged.entry === null) refuse(logged.problems[0]);
   const entry = logged.entry;
@@ -263,51 +250,90 @@ export async function landUpgrade(c) {
   }
   const node = isSystem ? installed.record.node : userNode(home);
   if (node !== null) requireNodeOutside(root, node);
-  const mainT = refTree(root, c.mainTree);
-  const set = setVersionLines(mainT.read(PROJECT_FILE), v, entry.hash);
+  return entry;
+}
+
+// What the version's block.mjs is given, from main's tree: the rule page, and the project file with
+// the version lines moved to `v` (null where they cannot be set, which moveEdits refuses).
+export function blockInput({ root, mainTree, v, hash }) {
+  const mainT = refTree(root, mainTree);
+  const set = setVersionLines(mainT.read(PROJECT_FILE), v, hash);
   const page = mainT.read(RULE_PAGE);
   if (page !== null && !isUtf8(blobBytes(root, mainT.oid(RULE_PAGE)))) refuse(NOT_UTF8);
-  let block;
-  let files;
-  if (isSystem) {
-    block = page !== null && set.value !== null ? blockFrom(installed.dir, home, page, set.value, installed.record.node) : null;
-    // the bytes that are hashed are the bytes that land
-    const read = readVersion(installed.dir);
-    if (read.hash === null) refuse(`the installed Wideawake ${v} in the system form does not hash: ${read.problems[0]}`);
-    if (read.hash !== entry.hash) refuse(`the installed Wideawake ${v} in the system form hashes to ${read.hash}, and its change log entry on ${from}'s main says ${entry.hash}`);
-    files = read.files;
-  } else ({ block, files } = copyAndBlock({ dir, v, from, want: entry.hash, home, page, yaml: set.value }));
-  if (settle) {
-    // the three hashes: main's, the entry's and the running copy's, which in the system form is the
-    // installed folder, judged above
-    if (c.project.core_hash !== entry.hash) refuse(`wideawake.yaml on main pins ${v} as ${c.project.core_hash}, and its change log entry on ${from}'s main says ${entry.hash}`);
-    if (!isSystem) {
-      const own = readVersion(OWN_ROOT);
-      if (own.hash === null) refuse(`the running Wideawake does not hash: ${own.problems[0]}`);
-      if (own.hash !== entry.hash) refuse(`the running Wideawake hashes to ${own.hash}, and the change log entry of ${v} on ${from}'s main says ${entry.hash}`);
-      files = own.files;
-    }
+  return { mainT, page, yaml: set.value };
+}
+
+// copyAndBlock for the system form, whose installed folder is read where it lies.
+export function installedAndBlock({ installed, v, from, want, home, page, yaml }) {
+  const block = page !== null && yaml !== null ? blockFrom(installed.dir, home, page, yaml, installed.record.node) : null;
+  // the bytes that are hashed are the bytes that land
+  const read = readVersion(installed.dir);
+  if (read.hash === null) refuse(`the installed Wideawake ${v} in the system form does not hash: ${read.problems[0]}`);
+  if (read.hash !== want) refuse(`the installed Wideawake ${v} in the system form hashes to ${read.hash}, and its change log entry on ${from}'s main says ${want}`);
+  return { block, files: read.files };
+}
+
+// A settle's three hashes: main's pin, the entry's and the running copy's, which in the system form is
+// the installed folder, judged in installedAndBlock. Returns the files the settle takes: the running
+// copy's, or `files`, the installed folder's.
+export function settleFiles({ pinned, entry, v, from, isSystem, files }) {
+  if (pinned !== entry.hash) refuse(`wideawake.yaml on main pins ${v} as ${pinned}, and its change log entry on ${from}'s main says ${entry.hash}`);
+  if (isSystem) return files;
+  const own = readVersion(OWN_ROOT);
+  if (own.hash === null) refuse(`the running Wideawake does not hash: ${own.problems[0]}`);
+  if (own.hash !== entry.hash) refuse(`the running Wideawake hashes to ${own.hash}, and the change log entry of ${v} on ${from}'s main says ${entry.hash}`);
+  return own.files;
+}
+
+// The mid-piece gate: another minor waits for the pieces in flight, unless its entry says otherwise.
+export function requireNoPieceInFlight({ cur, v, entry, mainT }) {
+  const sameMinor = parts(cur)[0] === parts(v)[0] && parts(cur)[1] === parts(v)[1];
+  if (sameMinor || entry.safeMidPiece) return;
+  const inFlight = piecesInFlight(mainT);
+  if (inFlight.length > 0) refuse(`a move to ${v} waits while pieces are between plan confirmed and landed: ${inFlight.join(', ')}`);
+}
+
+export async function landUpgrade(c) {
+  const root = c.root;
+  const v = c.opts.version;
+  const cur = c.project.wideawake;
+  // 1-3. where main is, and where it may go; the version main pins already is a settle
+  const isSystem = c.project.core_from === 'system';
+  const settle = v === cur;
+  requireSameMajor(cur, v);
+  // 4. the principal's dated words
+  const key = c.project.principal.words_trailer;
+  if (!c.trailers.some((t) => t.key === key && readWordsTrailer(t.value) !== null)) {
+    refuse(`land upgrade needs the principal's dated words: a ${key} trailer in the landing message`);
   }
+  const home = process.env.HOME;
+  const id = c.project.project;
+  // 5. the installed folder
+  const { installed, dir } = findVersion({ v, id, isSystem, system: c.system, home });
+  // 6. the change log entry, and the installed folder's hash against it
+  const from = path.resolve(process.cwd(), c.opts.from);
+  const entry = loggedEntry({ root, v, from, home, installed });
+  const { mainT, page, yaml } = blockInput({ root, mainTree: c.mainTree, v, hash: entry.hash });
+  const given = { v, from, want: entry.hash, home, page, yaml };
+  const copied = isSystem ? installedAndBlock({ installed, ...given }) : copyAndBlock({ dir, ...given });
+  const { block } = copied;
+  const files = settle ? settleFiles({ pinned: c.project.core_hash, entry, v, from, isSystem, files: copied.files }) : copied.files;
   // 7. what the version hands over, against main
   const move = moveEdits({ root, mainTree: c.mainTree, version: v, hash: entry.hash, files, block: () => block });
   if (move.problem !== null) refuse(move.problem);
   if (settle && move.edits.size === 0) refuse(`the project is on ${v} and holds everything it hands over`);
   // 8. the mid-piece gate
-  const sameMinor = parts(cur)[0] === parts(v)[0] && parts(cur)[1] === parts(v)[1];
-  if (!sameMinor && !entry.safeMidPiece) {
-    const inFlight = [];
-    for (const s of mainRecords(mainT, mainT).streams) {
-      for (const f of s.features) for (const r of f.rows) if (r.status === 'agreed' && r.plan) inFlight.push(r.piece);
-    }
-    if (inFlight.length > 0) refuse(`a move to ${v} waits while pieces are between plan confirmed and landed: ${[...new Set(inFlight)].sort().join(', ')}`);
-  }
+  requireNoPieceInFlight({ cur, v, entry, mainT });
   // 9. the lead's working-tree edits, and the tree
   const paths = leadPaths(c);
   refuseFilteredWrites(c, c.mainTree, paths);
   const tree1 = paths.length > 0 ? treeWithWorktree(root, c.mainTree, paths) : c.mainTree;
   const afterId = treeWith(root, tree1, move.edits);
   // 10. the rules
-  runRules(c, { form: 'upgrade', beforeId: c.mainTree, afterId, baseId: c.mainTree, branchId: afterId, versionLines: false });
+  runRules(c, {
+    form: 'upgrade', beforeId: c.mainTree, afterId, baseId: c.mainTree, branchId: afterId, versionLines: false,
+    move: { move: settle ? 'settle' : 'version', cur, to: v, hash: entry.hash, protectedPaths: move.protectedPaths },
+  });
   const upgradeLine = settle
     ? `Upgrade: settled on ${v} (${entry.hash}), from the change log on ${from}'s main${isSystem ? `, installed for ${id}` : ''}.`
     : `Upgrade: ${cur} (${c.project.core_hash}) to ${v} (${entry.hash}), from the change log on ${from}'s main${isSystem ? `, installed for ${id}` : ''}.`;
@@ -336,8 +362,8 @@ export async function landUpgrade(c) {
   const savedIndex = git(root, 'write-tree').trim();
   const saved = [...edits.keys()].map((p) => [p, savedAt(root, p)]);
   live.undo = steps(
-    () => backOnMain(root),
-    () => headSha(root) !== c.head && gitTry(root, 'reset', '-q', '--soft', c.head),
+    safe(() => backOnMain(root)),
+    safe(() => mainBack(c)),
     () => gitTry(root, 'read-tree', savedIndex),
     ...saved.map(([p, was]) => () => {
       if (was === undefined || !c.written.has(p)) return;

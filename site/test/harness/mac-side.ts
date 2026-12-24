@@ -136,6 +136,13 @@ export async function macAction(world: World, name: string, body: unknown, plug?
       const r = world.raw.prepare('UPDATE sessions SET ended_at = ? WHERE ended_at IS NULL').run(new Date().toISOString());
       return json(200, { ended: Number(r.changes) });
     }
+    case 'now-as-is':
+    case 'now-slow':
+    case 'now-silent':
+    case 'now-404':
+      if (!hasSecondTap(world)) return json(404, { error: 'unknown action' });
+      world.nowReply = name.slice('now-'.length) as World['nowReply'];
+      return json(200, { sendNow: world.nowReply });
     case 'trip-guard':
       world.raw.exec(`CREATE TABLE IF NOT EXISTS ${TRIP} (x)`);
       return json(200, { tripped: true });
@@ -147,7 +154,10 @@ export async function macAction(world: World, name: string, body: unknown, plug?
   }
 }
 
-const ACTIONS: { name: string; label: string; takes: boolean }[] = [
+const hasSecondTap = (world: World): boolean => world.env.SEND_NOW === 'on';
+
+/** `second`: only for a world that has the second tap. */
+const ACTIONS: { name: string; label: string; takes: boolean; second?: true }[] = [
   { name: 'reply', label: 'Reply to every waiting message', takes: false },
   { name: 'settle', label: 'Settle chat', takes: true },
   { name: 'change-item', label: 'Change item question', takes: true },
@@ -158,12 +168,16 @@ const ACTIONS: { name: string; label: string; takes: boolean }[] = [
   { name: 'end-sessions', label: 'End every answering session', takes: false },
   { name: 'trip-guard', label: 'Trip the schema guard', takes: false },
   { name: 'untrip-guard', label: 'Untrip the schema guard', takes: false },
+  { name: 'now-as-is', label: 'Send now: reply as it is', takes: false, second: true },
+  { name: 'now-slow', label: 'Send now: reply after 5 seconds', takes: false, second: true },
+  { name: 'now-silent', label: 'Send now: no reply', takes: false, second: true },
+  { name: 'now-404', label: 'Send now: the route refuses (404) while the state still offers', takes: false, second: true },
 ];
 
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
-function controlHtml(): string {
-  const buttons = ACTIONS.map(
+function controlHtml(world: World): string {
+  const buttons = ACTIONS.filter((a) => a.second !== true || hasSecondTap(world)).map(
     (a) => `    <p><button type="button" data-action="${esc(a.name)}" data-takes="${a.takes ? 'item' : ''}">${esc(a.label)}</button></p>`,
   ).join('\n');
   return `<!doctype html>
@@ -192,7 +206,7 @@ export async function macRoute(req: Request, world: World, plug?: MacPlug): Prom
   const path = url.pathname;
   if (path === '/__harness/control' || path === '/__harness/control.js') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return page('Method not allowed', PLAIN, 405);
-    if (path === '/__harness/control') return page(controlHtml(), HTML);
+    if (path === '/__harness/control') return page(controlHtml(world), HTML);
     return page(readFileSync(new URL('./control.js', import.meta.url), 'utf8'), JS);
   }
   if (!path.startsWith('/__harness/mac/')) return null;

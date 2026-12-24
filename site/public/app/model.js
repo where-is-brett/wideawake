@@ -232,6 +232,14 @@ function fieldsOk(item) {
   );
 }
 
+/**
+ * Whether a second tap may send an answer at once: answering is on and the state says so, nothing looser.
+ * @param {State} state @returns {boolean}
+ */
+export function sendNowOn(state) {
+  return answersOn(state) && /** @type {{ sendNow?: unknown }} */ (state).sendNow === true;
+}
+
 /** @param {Item} item @param {State} state @returns {'tap' | 'confirm' | 'session'} */
 export function cardKind(item, state) {
   if (!answersOn(state) || !fieldsOk(item) || !answerable(item.fields)) return 'session';

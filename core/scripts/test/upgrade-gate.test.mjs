@@ -22,6 +22,8 @@ import {
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
 import { PROJECT_CHECK, holdScripts, quickCommands as allQuick, shipped } from './handover-kit.mjs';
 import { logUpgrade } from './sha256-kit.mjs';
+import { DEV_TOOLS } from './dev-tools.mjs';
+import { askMove } from './move-kit.mjs';
 
 const LIMIT = { timeout: 600_000 };
 const PAGE = '# Rules\n\nPlain text of the project.\n';
@@ -64,7 +66,7 @@ function installed(edit) {
   const tmp = fs.realpathSync(mkTmp('tmp-'));
   const copy = versionCopy(home, '0.1.1', { edit });
   const msg = path.join(mkTmp('msg-'), 'message.txt');
-  return { home, tmp, copy, msg, env: { ...cleanEnvCarryingNothing(), HOME: home, TMPDIR: tmp } };
+  return { home, tmp, copy, msg, env: { ...cleanEnvCarryingNothing(), HOME: home, TMPDIR: tmp, ...DEV_TOOLS } };
 }
 const run = (s, args) => spawnSync(process.execPath, [inVersion(s.copy.dir, 'land.mjs'), ...args], { cwd: s.dir, encoding: 'utf8', env: s.env, timeout: 300_000 });
 function upgrade(s) {
@@ -88,8 +90,8 @@ function rig({ from = '0.1.0', check, protectedPaths = ALL_PATHS } = {}) {
   s.upstream = wideawakeRepo([{ version: '0.1.1', hash: s.copy.hash }]);
   s.dir = makeRepo({ turns: [namingTurn(protectedPaths, '')], extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': pageFor(yaml) } });
   holdScripts(s.dir, { check });
-  write(s.dir, { [BRIEF]: brief({ turns: [namingTurn(protectedPaths)], state: 'closed' }) });
-  fs.writeFileSync(s.msg, `Move to a version\n\n${wordsFor('order-form')}\n`);
+  const words = askMove(s.dir, { move: from === '0.1.1' ? 'settle' : 'version', cur: from, to: '0.1.1', hash: s.copy.hash, protectedPaths, name: 'order-form', day: '2026-11-22' });
+  fs.writeFileSync(s.msg, `Move to a version\n\n${words}\n`);
   return s;
 }
 
@@ -152,19 +154,19 @@ test("a move with another changed file in the check's folder runs main's copy of
   const tree = fsTree(s.dir);
   write(s.dir, { 'scripts/status.json': statusJsonText(tree), 'scripts/status.md': renderStatusMd(buildStatus(tree)) });
   holdScripts(s.dir, { check: c.line });
-  write(s.dir, { [answered]: brief({ turns: [namingTurn(paths)], state: 'closed' }) });
-  fs.writeFileSync(s.msg, `Move to a version\n\n${wordsFor('order-form')}\n`);
+  const words = askMove(s.dir, { cur: '0.1.0', to: '0.1.1', hash: s.copy.hash, protectedPaths: ALL_PATHS, name: 'order-form', day: '2026-11-22' });
+  fs.writeFileSync(s.msg, `Move to a version\n\n${words}\n`);
   lands(s, upgrade(s));
   assertScripts(s);
   assert.equal(c.runs(), 2, "main's copy, then the landing tree's");
 });
 
-test('a move whose turn leaves a changed script out is refused', LIMIT, () => {
+test('a move whose turn leaves a changed script out is refused as not asking this move', LIMIT, () => {
   const s = rig({ check: 'exit 0', protectedPaths: ALL_PATHS.filter((p) => p !== 'scripts/check') });
   const was = head(s.dir);
   const r = upgrade(s);
   assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
-  assert.match(r.stderr, /^land: refused: scripts\/check is protected/m);
+  assert.match(r.stderr, /^land: refused: the brief order-form does not ask this move; plan-upgrade prints it$/m);
   assert.equal(head(s.dir), was);
 });
 

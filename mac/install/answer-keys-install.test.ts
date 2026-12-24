@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterAll, beforeAll, beforeEach } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach } from 'vitest';
 import { base64urlEncode, fingerprint, parseAnswerKey, siteDay } from '../../format/contract.js';
 import { madeUpKey } from '../../format/test-p256.ts';
 import { readKeyFile } from '../answer-keys.ts';
@@ -1003,5 +1003,120 @@ describe('an input that ends at a question', () => {
       run.child.stdin.end();
       return run.done;
     });
+  });
+});
+
+// As when the window is closed, or the program that shows the output has ended. The list is then the old one or the new one, whole.
+describe('an output that closes', () => {
+  const WAS = 'made-up:settings=1:before=2';
+  const SET = '-icanon -isig -iexten -ixon -echo icrnl -inlcr -igncr min 1 time 0';
+  type Way = 'a pipe' | 'a terminal';
+
+  // Each run has a group of its own, and what is left of it is ended after the row, also when the row failed.
+  const groups = new Set<number>();
+  afterEach(() => {
+    for (const pid of groups) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Nothing of it is left.
+      }
+    }
+    groups.clear();
+  });
+
+  /** Changes one place in the copy of the installer under the prefix. */
+  function change(from: string, to: string): void {
+    const parts = readFileSync(installer, 'utf8').split(from);
+    expect(parts, from).toHaveLength(2);
+    writeFileSync(installer, parts.join(to));
+  }
+  /** The copy takes its input for a terminal, with a stand-in for stty that notes how it is called. What a terminal does is shown in answer-keys-terminal.test.ts. */
+  function standIn(): () => string[] {
+    const [tool, log] = [join(home, 'stty'), join(home, 'stty-calls')];
+    writeFileSync(tool, `#!/bin/sh\necho "$*" >> '${log}'\n[ "$1" != -g ] || echo '${WAS}'\n`, { mode: 0o755 });
+    change('STTY=/bin/stty\n', `STTY=${tool}\n`);
+    change('  [[ -t 0 ]] || return 0\n', '');
+    return () => (existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : []);
+  }
+
+  /** Answers what is asked before `word`; when that is out, closes the standard output, or every end, and then types `then`. */
+  async function closing(answers: [string, string][], word: string, all: boolean, then = '') {
+    const child = spawn(installer, argsOf({}), { env: { PATH: '/usr/bin:/bin', HOME: home }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    groups.add(child.pid!);
+    const todo = [...answers];
+    let [out, err, closed] = ['', '', 0];
+    const ended = new Promise<{ code: number | null; at: number }>((res) => child.on('exit', (code) => res({ code, at: Date.now() })));
+    child.stdin.on('error', () => undefined);
+    child.stderr.on('data', (d) => (err = (err + d).slice(0, 2000)));
+    child.stdout.on('data', (d) => {
+      out += d;
+      while (todo.length > 0 && out.includes(todo[0]![0])) child.stdin.write(todo.shift()![1]);
+      if (closed > 0 || todo.length > 0 || !out.includes(word)) return;
+      closed = Date.now();
+      child.stdout.destroy();
+      if (all) for (const end of [child.stdin, child.stderr]) end.destroy();
+      else if (then !== '') child.stdin.write(then);
+    });
+    const r = await Promise.race([ended, new Promise<null>((res) => setTimeout(() => res(null), 25_000))]);
+    expect(closed, out).toBeGreaterThan(0);
+    expect(r, `still running; ${err}`).not.toBeNull();
+    // It ends in a second or two; the ten are for a busy machine.
+    expect(r!.at - closed).toBeLessThan(10_000);
+    return { code: r!.code, err };
+  }
+
+  /** The list is whole, is this one, and nothing lies beside it. */
+  async function stands(list: Entry[]): Promise<void> {
+    await holds(list);
+    expect(readFileSync(file, 'utf8')).toBe(form(list));
+    expect(readdirSync(project)).toEqual(['answer-keys.json']);
+  }
+
+  const old = () => [entry(A, '2026-01-01')];
+  const replaced = (day: string) => [entry(A, '2026-01-01', day), entry(B, day)];
+  const answers = (n: number): [string, string][] => ([[Q_CODE, `${B.fingerprint}\n`], [Q_KEY, `${B.spki}\n`]] as [string, string][]).slice(0, n);
+
+  test.each([['a pipe'], ['a terminal']] as [Way][])('from %s, at the first question: 141 after the answer, nothing said, and the old list', async (way) => {
+    const calls = way === 'a terminal' ? standIn() : undefined;
+    put(old());
+    expect(await closing(answers(0), Q_CODE, false, `${B.fingerprint}\n`)).toEqual({ code: 141, err: '' });
+    await stands(old());
+    if (calls) expect(calls()).toEqual(['-g', SET, WAS]);
+  });
+
+  // From a pipe nothing is printed between the key and the last lines, so the closed output is met only there.
+  test('from a pipe, at the second question: 141 after the answer, nothing said, and the new list', async () => {
+    put(old());
+    const day = today();
+    expect(await closing(answers(1), Q_KEY, false, `${B.spki}\n`)).toEqual({ code: 141, err: '' });
+    await stands(replaced(day));
+  });
+
+  test('from a terminal, at the second question: 141 at the first character, nothing said, and the old list', async () => {
+    const calls = standIn();
+    put(old());
+    expect(await closing(answers(1), Q_KEY, false, `${B.spki}\n`)).toEqual({ code: 141, err: '' });
+    await stands(old());
+    expect(calls()).toEqual(['-g', SET, WAS]);
+  });
+
+  test.each([['a pipe'], ['a terminal']] as [Way][])('from %s, while the last lines are printed: 141, nothing said, and the new list', async (way) => {
+    const calls = way === 'a terminal' ? standIn() : undefined;
+    // The copy waits after its first line, so that the output is closed before the others.
+    change('print -r -- "today: $TODAY ($ZONE)"\n', 'print -r -- "today: $TODAY ($ZONE)"\n/bin/sleep 1\n');
+    put(old());
+    const day = today();
+    expect(await closing(answers(2), 'today: ', false)).toEqual({ code: 141, err: '' });
+    await stands(replaced(day));
+    if (calls) expect(calls()).toEqual(['-g', SET, WAS]);
+  });
+
+  test.each([['a pipe', 'first', 0], ['a pipe', 'second', 1], ['a terminal', 'first', 0], ['a terminal', 'second', 1]] as [Way, string, number][])('from %s, the input and both outputs close at the %s question: it ends by itself, and the old list stands', async (way, _which, n) => {
+    const calls = way === 'a terminal' ? standIn() : undefined;
+    put(old());
+    expect((await closing(answers(n), n === 0 ? Q_CODE : Q_KEY, true)).code).toBe(141);
+    await stands(old());
+    if (calls) expect(calls()).toEqual(['-g', SET, WAS]);
   });
 });

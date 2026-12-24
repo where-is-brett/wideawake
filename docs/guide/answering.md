@@ -338,13 +338,15 @@ It prints nothing when it worked. A name that it refuses gets only the usage.
 npx --no-install wideawake build
 ```
 
+Build the list like this after every later install of the courier too: a list that the older courier had refused is then looked at again.
+
 **It worked when**, a minute or two later, the courier's log has a line with `key=ok` and `display=sent`:
 
 ```bash
 grep display=sent /Users/owner/wideawake/shop/log/courier.log
 ```
 
-A run says `display=sent` once, when it sends. Later ones say `display=same`, which counts only after a `sent`. `display=status:` with any number but 000 is a refusal (000 means that the site was not reached, and the next run tries again): `display=status:403` or `waiting=error:403` when the Mac is not let in, 302 when the `/mac` application does not stand in front. Look at step 3, items 4 to 9. After 400, 404, 409, 413 or 422 that list is not sent again: mend what is wrong, then run `wideawake build` again. `key=missing` means the token is not in the keychain. No line at all: the `uid=` of your settings file must be what `id -u` prints for `owner`; `/bin/zsh -f /usr/local/libexec/wideawake/courier --check-settings /usr/local/libexec/wideawake/settings` must say `ok`; then log in to `owner` once.
+A run says `display=sent` once, when it sends. Later ones say `display=same`, which counts only after a `sent`. `display=status:` with any number but 000 is a refusal (000 means that the site was not reached, and the next run tries again): `display=status:403` or `waiting=error:403` when the Mac is not let in, 302 when the `/mac` application does not stand in front. Look at step 3, items 4 to 9. After 400, 404, 409, 413 or 422 that list is not sent again: mend what is wrong, then run `wideawake build` again. `display=refused:` with `:late` at its end means that the Mac was too busy to check the list in time. The courier tries it again at the next two runs, then after pauses of 2, 4, 8, 16 and 30 minutes, and every 30 minutes from there on; in a pause it says `display=late:` and how often it was late. Every new `wideawake build` ends the pause, also when the questions are the same, because the time of the build is in the list. `key=missing` means the token is not in the keychain. No line at all: the `uid=` of your settings file must be what `id -u` prints for `owner`; `/bin/zsh -f /usr/local/libexec/wideawake/courier --check-settings /usr/local/libexec/wideawake/settings` must say `ok`; then log in to `owner` once.
 
 From now on the courier sends the list, so the dashboard guide's `push` line is no longer needed.
 

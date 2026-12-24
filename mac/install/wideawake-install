@@ -4,8 +4,9 @@ emulate -LR zsh
 setopt no_unset pipe_fail extendedglob
 umask 077
 readonly ZSH=/bin/zsh ENV=/usr/bin/env SUDO=/usr/bin/sudo MKTEMP=/usr/bin/mktemp SHA=/sbin/sha256 CP=/bin/cp RM=/bin/rm MV=/bin/mv MKDIR=/bin/mkdir CHMOD=/bin/chmod CHOWN=/usr/sbin/chown LAUNCHCTL=/bin/launchctl SAFE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+readonly SYNC=/bin/sync
 readonly ARG0=$0 SELF=${0:A}
-zmodload zsh/stat
+zmodload zsh/stat zsh/system zsh/zselect
 
 # The installer. Typed once in the principal's admin login, from their own kept copy of this file:
 #   wideawake-install <checkout> <adapter> <hash>      the install
@@ -19,6 +20,10 @@ zmodload zsh/stat
 # from that folder, never from the checkout or project folder: it stages the files, prints the manifest and its
 # overall hash, and puts the files in place only when the hash they typed is a prefix of the overall one.
 # The link check on the sources is check-then-copy, so it is a courtesy: the hash is what binds the bytes.
+# Part two keeps all it stages and all it replaces in one working folder beside the programs, under a lock. While
+# the file "ready" lies in it, a change has begun and is not final: a run that finds it puts back what was there.
+# What was there is noted in the names of empty files, which a power cut cannot leave half written.
+# An older install under another name is stopped, and its job files moved into its own folder.
 # Test-only options, never typed by the principal: --as-is (part two without sudo, chown or launchctl), --prefix <dir>
 # (every destination under <dir>, with --as-is only) and --between <script> (run between the two parts).
 
@@ -35,13 +40,15 @@ readonly -a MODES=(555 555 444 444 644 644)
 readonly -a DESTS=($DEST/courier $DEST/wake $DEST/empty-mcp.json $DEST/settings $AGENTS/$LABEL.courier.plist $AGENTS/$LABEL.wake.plist)
 typeset -a SRCS
 
-TMP= STAGING= OLD= MANIFEST= OVERALL=
-integer AS_IS=0 HASH_ONLY=0
+TMP= W= MANIFEST= OVERALL=
+# REAL: launchd, sync and chown are run. LOCKED: the working folder is this run's.
+integer AS_IS=0 HASH_ONLY=0 REAL=1 LOCKED=0 WAIT_S=30
 PFX= BETWEEN= ROOT_DIR=
 
 TRAPEXIT() {
   [[ -n $TMP && -d $TMP ]] && $RM -rf $TMP
-  [[ -n $STAGING && -d $STAGING ]] && $RM -rf $STAGING
+  # with "ready" there, the folder holds what the next run puts back
+  (( LOCKED )) && [[ ! -e $W/ready ]] && $RM -rf $W
   return 0
 }
 TRAPINT() { exit 130 }
@@ -127,11 +134,211 @@ check_dir() {
   return 0
 }
 
+# ---- what was there before --------------------------------------------------------------------
+# These work on root_part's own lib, ag and d.
+
+flush() { (( ! REAL )) || $SYNC }
+
+# asked <uid> <label>: 0 launchd has the job, 1 it says it could not find it, 2 it gave another failure.
+asked() {
+  local out
+  out=$($LAUNCHCTL print gui/$1/$2 2>&1) && return 0
+  [[ $out == *'Could not find'* ]] && return 1
+  return 2
+}
+
+# gone <"uid label">...: asks every half second, WAIT_S seconds at most for them all, until launchd says of each
+# that it could not find it; an unclear answer does not count as gone.
+# If one stays, returns 1 and names it in the caller's "stayed".
+gone() {
+  integer left=$(( WAIT_S * 2 ))
+  local job
+  for job; do
+    while asked ${=job}; (( $? != 1 )); do
+      (( left > 0 )) || { stayed=$job; return 1 }
+      (( left -= 1 ))
+      zselect -t 50
+    done
+  done
+  return 0
+}
+
+# account_in <settings file>: sets REPLY to the account it names, 501 or more, or to nothing.
+account_in() {
+  local line
+  REPLY=
+  plain $1 || return 0
+  while IFS= read -r line; do
+    [[ $line == uid=<-> ]] && REPLY=${line#uid=}
+  done < $1
+  [[ -n $REPLY ]] && (( REPLY >= 501 )) || REPLY=
+}
+
+# load_again <uid> <label>: a job that was loaded, whose file lies there again.
+load_again() {
+  asked $1 $2 || [[ ! -e $ag/$2.plist ]] || $LAUNCHCTL bootstrap gui/$1 $ag/$2.plist || print -r -- "will load at that account's next login"
+}
+
+# stays <uid> <label>: a job that is put back but was not loaded. Somebody stopped it, so it is not started here.
+stays() { asked $1 $2 || print -r -- "$2 was not loaded before this install, and stays stopped until the next login" }
+
+# put_back: the change the other way round. Each step looks at what is there, so a run that is itself cut off
+# here is put back by the next one. A job that does not load is no failure: its file is back, for the next login.
+put_back() {
+  emulate -L zsh
+  setopt no_unset pipe_fail extendedglob
+  local f name uid lab job stayed
+  local -a ours
+  # no signal here either, at a run's start as during a change; emulate gives the traps back at the end
+  trap '' INT TERM HUP QUIT TSTP PIPE
+  # A login since the change may have loaded its new jobs. One that was not loaded before is stopped before any
+  # file moves, so that it is not left beside what comes back.
+  if (( REAL )); then
+    for uid in $W/own/uid/*(N:t); do
+      for f in ${NAMES[5,6]}; do
+        lab=${f%.plist}
+        [[ ! -e $W/own/loaded/$lab ]] && asked $uid $lab || continue
+        $LAUNCHCTL bootout gui/$uid/$lab || true
+        ours+=("$uid $lab")
+      done
+    done
+    gone $ours || return 1
+  fi
+  for f in ${NAMES[5,6]}; do
+    if [[ -e $W/old/$f || -L $W/old/$f ]]; then
+      $MV -fh $W/old/$f $ag/$f || return 1
+    elif [[ ! -e $W/was/$f ]]; then
+      $RM -f $ag/$f || return 1
+    fi
+  done
+  if [[ -e $W/old/prog || -L $W/old/prog ]]; then
+    [[ ! -e $d && ! -L $d ]] || $MV $d $W/gone.$$ || return 1
+    $MV $W/old/prog $d || return 1
+  elif [[ ! -e $W/was/prog && ( -e $d || -L $d ) ]]; then
+    $MV $d $W/gone.$$ || return 1
+  fi
+  for name in $W/older/*(N:t); do
+    for f in $W/older/$name/file/*(N:t); do
+      [[ -e $ag/$f || -L $ag/$f || ! -f $lib/$name/$f ]] || $MV -fh $lib/$name/$f $ag/$f || return 1
+    done
+  done
+  if (( REAL )); then
+    # an older job this run stopped may still be ending: it is waited for once more
+    gone $booted || true
+    for uid in $W/own/uid/*(N:t); do
+      for lab in $W/own/loaded/*(N:t); do load_again $uid $lab; done
+      for f in ${NAMES[5,6]}; do
+        [[ ! -e $W/was/$f || -e $W/own/loaded/${f%.plist} ]] || stays $uid ${f%.plist}
+      done
+    done
+    for name in $W/older/*(N:t); do
+      for uid in $W/older/$name/uid/*(N:t); do
+        for lab in $W/older/$name/loaded/*(N:t); do load_again $uid $lab; done
+        for f in $W/older/$name/file/*(N:t); do
+          [[ -e $W/older/$name/loaded/${f%.plist} ]] || stays $uid ${f%.plist}
+        done
+      done
+    done
+  fi
+  flush || return 1
+  $RM -f $W/ready || return 1
+  flush || return 1
+  return 0
+}
+
+# back <message>: puts back, and ends with the message of the step that failed.
+back() {
+  put_back || die 'could not put the old files back: run this installer again'
+  die $1
+}
+failed() { back "$1; what was there before is back in place" }
+
+# find_older: an older install of this system under another name is a plain job file local.<name>.courier.plist
+# (or .wake) that starts that job from a folder of the same name, root's and closed. Nothing is changed here.
+# Fills root_part's older_uid and older_files.
+find_older() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  local f name job REPLY
+  for f in $ag/local.*.(courier|wake).plist(N); do
+    name=${${f:t}#local.}
+    name=${name%.*.plist}
+    job=${${f%.plist}##*.}
+    [[ $name == [a-z0-9][a-z0-9-]# && local.$name != $LABEL ]] || continue
+    plain $f && check_dir $lib/$name || continue
+    [[ $(<$f) == *"<string>${DEST:h}/$name/$job<"* ]] || continue
+    account_in $lib/$name/settings
+    [[ -n $REPLY ]] || die "refused: $lib/$name/settings names no account"
+    [[ ! -e $lib/$name/${f:t} && ! -L $lib/$name/${f:t} ]] || die "refused: $lib/$name/${f:t} is there already"
+    older_uid[$name]=$REPLY
+    older_files[$name]+="${f:t} "
+  done
+  return 0
+}
+
+# note_older: for each older install, its account, its job files and which of its jobs are loaded.
+note_older() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  local name f o uid
+  integer answer
+  for name in ${(ko)older_uid}; do
+    o=$W/older/$name
+    uid=${older_uid[$name]}
+    $MKDIR -m 700 $o $o/uid $o/file $o/loaded && : > $o/uid/$uid || die "could not note the older install $name"
+    for f in ${=older_files[$name]}; do
+      : > $o/file/$f || die "could not note the older install $name"
+      (( REAL )) || continue
+      answer=0
+      asked $uid ${f%.plist} || answer=$?
+      (( answer != 2 )) || die "refused: launchd does not say whether ${f%.plist} is loaded; no file has changed"
+      (( answer )) || : > $o/loaded/${f%.plist} || die "could not note the older install $name"
+    done
+  done
+  return 0
+}
+
+# note_own: which of the two jobs of its own are loaded, in the account the staged settings name.
+note_own() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  local f REPLY
+  integer answer
+  (( REAL )) || return 0
+  account_in $W/prog/settings
+  [[ -n $REPLY ]] || return 0
+  : > $W/own/uid/$REPLY || die 'could not note what was there'
+  for f in ${NAMES[5,6]}; do
+    answer=0
+    asked $REPLY ${f%.plist} || answer=$?
+    (( answer != 2 )) || die "refused: launchd does not say whether ${f%.plist} is loaded; no file has changed"
+    (( answer )) || : > $W/own/loaded/${f%.plist} || die 'could not note what was there'
+  done
+  return 0
+}
+
+# stop_older: stops the older jobs that were noted as loaded. No file is moved until launchd has none of them.
+stop_older() {
+  emulate -L zsh
+  setopt no_unset extendedglob
+  local name uid lab stayed
+  for name in ${(ko)older_uid}; do
+    uid=${older_uid[$name]}
+    for lab in $W/older/$name/loaded/*(N:t); do
+      booted+=("$uid $lab")
+      $LAUNCHCTL bootout gui/$uid/$lab || true
+    done
+  done
+  gone $booted || back "refused: a job of the older install ${${${stayed#* }#local.}%.*} does not stop; no file has changed"
+  return 0
+}
+
 root_part() {
   emulate -L zsh
   setopt no_unset pipe_fail extendedglob
-  local tmp=$1 given=${(L)2} i src dst lib=$PFX${DEST:h} ag=$PFX$AGENTS d=$PFX$DEST uid line
-  local -a plists
+  local tmp=$1 given=${(L)2} i src dst lib=$PFX${DEST:h} ag=$PFX$AGENTS d=$PFX$DEST f name fd REPLY
+  local -a left booted
+  local -A older_uid older_files
   integer WANT_UID=0
   (( AS_IS )) && WANT_UID=$EUID
   (( AS_IS || EUID == 0 )) || die 'the second part must run as root'
@@ -144,70 +351,100 @@ root_part() {
   check_dir $ag || die "refused: $AGENTS is not root-owned and closed, or is a link"
   if [[ ! -e $lib && ! -L $lib ]]; then
     $MKDIR -m 755 $lib || die "could not make ${lib:t}"
-    (( AS_IS )) || $CHOWN root:wheel $lib || die "could not take ${lib:t}"
+    (( ! REAL )) || $CHOWN root:wheel $lib || die "could not take ${lib:t}"
   fi
   check_dir $lib || die "refused: ${DEST:h} is not root-owned and closed, or is a link"
   [[ $(zstat +device $lib) == $(zstat +device $ag) ]] || die "refused: ${DEST:h} and $AGENTS are on different disks"
 
-  STAGING=$lib/.wideawake.staging.$$
-  $MKDIR -m 700 $STAGING || { STAGING=; die 'could not make the staging folder' }
-  $MKDIR -m 700 $STAGING/prog $STAGING/agents || die 'could not make the staging folders'
+  W=$lib/.wideawake.work
+  [[ -e $W || -L $W ]] || $MKDIR -m 700 $W 2>/dev/null
+  check_dir $W || die "refused: ${DEST:h}/${W:t} is not root-owned and closed, or is a link"
+  # The kernel frees this lock when the run ends in any way. The file is never opened again while it is held.
+  : >> $W/lock || die 'could not make the lock file'
+  zsystem flock -t 0 -f fd $W/lock 2>/dev/null || die 'refused: another run of this installer is at work'
+  LOCKED=1
+  if [[ -e $W/ready ]]; then
+    put_back || die 'could not put the old files back: run this installer again'
+    print -r -- 'an earlier install was cut off; what was there before it is back in place'
+  fi
+  left=($W/*(DN))
+  left=(${left:#$W/lock})
+  (( ! $#left )) || $RM -rf $left || die 'could not empty the working folder'
+  $MKDIR -m 700 $W/prog $W/agents || die 'could not make the staging folders'
   for i in {1..6}; do
     src=$tmp/${KINDS[i]}/${NAMES[i]}
-    dst=$STAGING/${KINDS[i]}/${NAMES[i]}
+    dst=$W/${KINDS[i]}/${NAMES[i]}
     plain $src || die "refused: not a plain file: $src"
     $CP -P $src $dst || die "could not copy $src"
     plain $dst || die "refused: the staged copy of ${NAMES[i]} is not a plain file"
     $CHMOD 600 $dst || die 'could not set a mode'
   done
-  make_manifest $STAGING || die 'could not hash the staged files'
+  make_manifest $W || die 'could not hash the staged files'
   print -rn -- $MANIFEST
   print -r -- "overall $OVERALL"
 
   if [[ ${OVERALL[1,${#given}]} != $given ]]; then
-    $RM -rf $STAGING
-    STAGING=
     print -r -- 'MISMATCH: nothing was put in place'
     exit 1
   fi
 
-  $MKDIR -m 755 $STAGING/prog/empty || die 'could not make the empty folder'
-  for i in {1..6}; do $CHMOD ${MODES[i]} $STAGING/${KINDS[i]}/${NAMES[i]} || die 'could not set a mode'; done
-  $CHMOD 555 $STAGING/prog/empty || die 'could not set a mode'
-  $CHMOD 755 $STAGING/prog || die 'could not set a mode'
-  if (( ! AS_IS )); then
-    $CHOWN -R root:wheel $STAGING/prog $STAGING/agents || die 'could not take the staged files'
+  $MKDIR -m 755 $W/prog/empty || die 'could not make the empty folder'
+  for i in {1..6}; do $CHMOD ${MODES[i]} $W/${KINDS[i]}/${NAMES[i]} || die 'could not set a mode'; done
+  $CHMOD 555 $W/prog/empty || die 'could not set a mode'
+  $CHMOD 755 $W/prog || die 'could not set a mode'
+  if (( REAL )); then
+    $CHOWN -R root:wheel $W/prog $W/agents || die 'could not take the staged files'
   fi
   for i in {5..6}; do
     dst=$ag/${NAMES[i]}
     [[ ! -d $dst || -L $dst ]] || die "refused: $dst is a folder"
   done
+  find_older
 
-  OLD=$lib/.wideawake.old.$$
-  if [[ -e $d || -L $d ]]; then
-    $MV $d $OLD || die 'could not move the old folder aside'
-  fi
-  if ! $MV $STAGING/prog $d; then
-    [[ -z $OLD || ! -e $OLD ]] || $MV $OLD $d
-    die 'could not put the program folder in place'
-  fi
+  # From here no signal is taken, by this run or by what it starts: a change that has begun is finished or put back.
+  trap '' INT TERM HUP QUIT TSTP PIPE
+  $MKDIR -m 700 $W/old $W/was $W/older $W/own $W/own/uid $W/own/loaded || die 'could not make the folders for what was there'
+  [[ ! -e $d && ! -L $d ]] || : > $W/was/prog || die 'could not note what was there'
   for i in {5..6}; do
-    $MV -fh $STAGING/agents/${NAMES[i]} $ag/${NAMES[i]} || die "could not put ${NAMES[i]} in place"
+    f=${NAMES[i]}
+    [[ ! -e $ag/$f && ! -L $ag/$f ]] || : > $W/was/$f || die 'could not note what was there'
   done
-  [[ ! -e $OLD && ! -L $OLD ]] || $RM -rf $OLD
-  OLD=
-  print -r -- 'in place'
+  note_older
+  note_own
+  flush || die 'could not write to the disk'
+  : > $W/ready || die 'could not note what was there'
+  flush || failed 'could not write to the disk'
 
-  if (( AS_IS )); then
+  # The older job files leave first, so the job files of two installs never lie there together.
+  stop_older
+  for name in ${(ko)older_uid}; do
+    for f in ${=older_files[$name]}; do
+      $MV -fh $ag/$f $lib/$name/$f || failed "could not move $f into its own folder"
+    done
+  done
+  [[ ! -e $d && ! -L $d ]] || $MV $d $W/old/prog || failed 'could not move the old folder aside'
+  $MV $W/prog $d || failed 'could not put the program folder in place'
+  for i in {5..6}; do
+    f=${NAMES[i]}
+    [[ ! -e $ag/$f && ! -L $ag/$f ]] || $MV -fh $ag/$f $W/old/$f || failed "could not move the old $f aside"
+    $MV -fh $W/agents/$f $ag/$f || failed "could not put $f in place"
+  done
+  flush || failed 'could not write to the disk'
+  # this one step makes the change final
+  $RM $W/ready || failed 'could not make the change final'
+  flush
+  print -r -- 'in place'
+  for name in ${(ko)older_uid}; do
+    print -r -- "the older install $name is stopped; its files are kept in ${DEST:h}/$name"
+  done
+
+  if (( ! REAL )); then
     print -r -- 'launchd steps skipped'
     return 0
   fi
-  uid=
-  while IFS= read -r line; do
-    [[ $line == uid=<-> ]] && uid=${line#uid=}
-  done < $d/settings
-  [[ -n $uid ]] && (( uid >= 501 )) || { print -r -- "will load at that account's next login"; return 0 }
-  load_jobs $uid $ag
+  account_in $d/settings
+  [[ -n $REPLY ]] || { print -r -- "will load at that account's next login"; return 0 }
+  load_jobs $REPLY $ag
   return 0
 }
 
@@ -247,7 +484,7 @@ if [[ $ZSH_EVAL_CONTEXT == *:file* ]]; then return 0; fi
 while (( $# )); do
   case $1 in
     --hash-only) HASH_ONLY=1; shift ;;
-    --as-is) AS_IS=1; shift ;;
+    --as-is) AS_IS=1; REAL=0; shift ;;
     --prefix) (( $# >= 2 )) || usage; PFX=$2; shift 2 ;;
     --between) (( $# >= 2 )) || usage; BETWEEN=$2; shift 2 ;;
     --root) (( $# >= 2 )) || usage; ROOT_DIR=$2; shift 2 ;;

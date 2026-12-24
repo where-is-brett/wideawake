@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { checkLines, withFiltered } from './status.mjs';
 import { readProject } from './lib/project.mjs';
 import { checkRuleBlock } from './lib/pages.mjs';
-import { hardGit } from './lib/version.mjs';
+import { hardGit, readVersion, versionDir } from './lib/version.mjs';
+import { OWN_ROOT, readOwnVersion } from './lib/own.mjs';
+import { SYSTEM } from './lib/install-record.mjs';
+import { staleScripts } from './lib/move.mjs';
+import { CLONE, quoted } from './lib/fetch-hint.mjs';
 import { cleanEnv, gitTry, narrowProcessPath, narrowToTopLines } from './lib/tree.mjs';
 import { cleanTree, refuseOutsideAttributes } from './lib/attrs.mjs';
 import { refuseHooksPath } from './lib/hooks-path.mjs';
@@ -24,6 +28,10 @@ const PROJECT_FILE = 'wideawake.yaml';
 
 
 export async function run(argv, { cwd = process.cwd() } = {}) {
+  return checkProject(argv, { cwd, system: SYSTEM });
+}
+
+export async function checkProject(argv, { cwd = process.cwd(), system }) {
   if (argv.length > 0) {
     process.stderr.write('usage: check\n');
     return 2;
@@ -80,9 +88,10 @@ export async function run(argv, { cwd = process.cwd() } = {}) {
 
   const tree = await stage('reading the working tree', () => cleanTree(root, { filtered: 'collect' }));
 
+  let commit = null;
   const main = await stage(`reading ${PROJECT_FILE} on main`, () => {
     try {
-      const commit = mainOf((args) => hardGit(root, args));
+      commit = mainOf((args) => hardGit(root, args));
       const r = readProject(hardGit(root, ['cat-file', 'blob', `${commit}:${PROJECT_FILE}`]), `${PROJECT_FILE} on main`);
       for (const p of r.problems) add(p);
       return r.value;
@@ -124,6 +133,14 @@ export async function run(argv, { cwd = process.cwd() } = {}) {
     const r = protectedReport(root);
     notes.push(...r.notes, ...r.hookNotes);
     for (const p of r.problems) add(p);
+  });
+  // Said by the copy main pins alone, which its VERSION shows before anything is hashed.
+  await stage('the hand-over scripts', () => {
+    if (!main || readOwnVersion(OWN_ROOT).value !== main.wideawake) return;
+    const own = readVersion(OWN_ROOT);
+    if (own.hash !== main.core_hash) return;
+    const stale = staleScripts(root, commit, own.files).map((name) => `scripts/${name}`).sort();
+    if (stale.length > 0) notes.push(staleLine(stale, main.wideawake, installedDir(main, system)));
   });
 
   const check = main?.check;
@@ -175,6 +192,24 @@ export async function run(argv, { cwd = process.cwd() } = {}) {
   say('check: the records and the rule block pass');
   say(NO_CHECK_LINE);
   return 0;
+}
+
+// The folder the pinned version is installed in, or null where it cannot be named. The running code is
+// no guide to it: the hand-over runs a private copy that is gone once check ends.
+function installedDir(project, system) {
+  const version = project.wideawake;
+  if (project.core_from === 'system') {
+    // the folder alone is wanted: what it holds is judged by the hand-over, which runs it
+    return fs.existsSync(path.join(system.root, 'records', version)) ? path.join(system.root, version) : null;
+  }
+  return path.isAbsolute(process.env.HOME ?? '') ? versionDir(process.env.HOME, version) : null;
+}
+
+function staleLine(names, version, dir) {
+  const one = names.length === 1;
+  const what = `${names.join(', ')} on main ${one ? 'is not the file' : 'are not the files'} Wideawake ${version} hands over; to take ${one ? 'it' : 'them'}`;
+  if (dir === null) return `${what}, run its plan-upgrade`;
+  return `${what}, run: node ${quoted(path.join(dir, 'core', 'scripts', 'plan-upgrade.mjs'))} --from ${CLONE}`;
 }
 
 // The one writer to standard output: one line, with shown's escapes over the whole of it, so no value

@@ -8,10 +8,11 @@ import { readProject } from '../lib/project.mjs';
 import { placeRuleBlock } from '../lib/pages.mjs';
 import {
   mkTmp, sh, write, land, head, lockDir, succeeds, makeRepo, designRepo, pieceRepo, prdBranchRepo, branch, landYaml,
-  turn, brief, BRIEF, PRINCIPAL_ANSWER,
+  turn, BRIEF,
 } from './land-kit.mjs';
 import { tmpHome, versionCopy, wideawakeRepo } from './install-kit.mjs';
 import { PROJECT_CHECK, holdScripts, quickCommands } from './handover-kit.mjs';
+import { askMove } from './move-kit.mjs';
 
 // ---- the fixed check, and what a row has it do ----
 
@@ -28,7 +29,7 @@ export const CHECK_CHANGED = /^land: refused: the check scripts\/check changed t
 // ---- repositories ----
 
 export const OUTSIDE_MESSAGE = 'Add the proof of concept\n\nReviewed-by: Test Lead';
-export const UPGRADE_MESSAGE = 'Move to a new version\n\nPrincipal-words: order-form#T1: "ship it" (2026-11-22)\n';
+export const UPGRADE_MESSAGE = 'Move to a new version\n\nPrincipal-words: order-form#T1: "yes" (2026-11-22)\n';
 export const yamlOn = (version, hash) => landYaml({ check: PROJECT_CHECK })
   .replace(/^wideawake: .*$/m, `wideawake: ${version}   # pinned here`)
   .replace(/^core_hash: .*$/m, `core_hash: ${hash}  # of that version`);
@@ -60,7 +61,7 @@ export function build(form, o) {
       const page = placeRuleBlock('# Rules\n\nPlain text of the project.\n', readProject(yaml).value).value;
       const dir = makeRepo({ turns: [turn(1, { needs: 'Marlo', answer: '', protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })], check: CHECK, extra: { 'wideawake.yaml': yaml, 'CLAUDE.md': page, ...o.main } });
       holdScripts(dir, { check: CHECK });
-      write(dir, { [BRIEF]: brief({ turns: [turn(1, { needs: 'Marlo', answer: PRINCIPAL_ANSWER, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'] })], state: 'closed' }) });
+      askMove(dir, { cur: '0.1.0', to: '0.1.1', hash: copy.hash, protectedPaths: ['CLAUDE.md', 'wideawake.yaml'], name: 'order-form', day: '2026-11-22' });
       const file = path.join(mkTmp('msg-'), 'message.txt');
       fs.writeFileSync(file, UPGRADE_MESSAGE);
       return { dir, args: ['upgrade', '0.1.1', '--from', upstream, '-F', file], env: { HOME: home, TMPDIR: tmp }, skip: [BRIEF] };

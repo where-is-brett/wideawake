@@ -86,7 +86,7 @@ test('down to the version before and up again', LIMIT, () => {
   statusChecks(s);
 
   s.upstream = wideawakeRepo([{ version: '0.1.1', hash: next.hash }, { version: '0.1.0', hash: s.copy.hash }]);
-  answer(s, 'pay-online', ALL_PATHS);
+  answer(s, 'pay-online', ALL_PATHS, { cur: '0.1.0', to: '0.1.1', hash: next.hash });
   lands(s, run(s, { to: '0.1.1' }));
   assertScripts(s, next);
   statusChecks(s);

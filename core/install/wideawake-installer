@@ -1,7 +1,7 @@
 #!/bin/sh -p
 # The Wideawake installer. A person puts it in place once, root owns it, and it takes each version as
-# data: nothing of a version runs as root. It runs as root, through sudo. Every refusal is one line on
-# standard error and exit 3.
+# data: nothing of a version runs as root. It runs as root, through sudo. A refusal is one line on standard
+# error and exit 3. `check` gives one line for each difference, and a wrong command is told the usage.
 # It first runs itself once more under an environment that holds only PATH, LC_ALL and SUDO_UID, so no
 # variable the caller or sudo kept reaches it or a program it runs.
 # --wideawake-clean-env is internal: only that second run puts it first. Typed by hand as the first
@@ -372,12 +372,15 @@ check() {
   git=${got%"$nl"}/usr/bin/git; walk "$git" git
   { take_in g version && [ -n "$got" ]; } || no "Apple's git could not be run. Update Apple's developer tools, or open Xcode once, then try again"
   # The top of the repository, asked as the hand-over scripts ask for the project they serve, must be this
-  # very folder: one setting of the repository can name another. They refuse a name with a new line. The
-  # last line is the one commit main is on, for every read below.
+  # very folder: one setting of the repository can name another. They refuse a name with a new line. Then
+  # main by their rule, one plain branch, asked twice; its commit is read for all that follows.
   unfound="$folder is not a git repository with a main branch"
-  take_in g rev-parse --show-toplevel --verify -q 'refs/heads/main^{commit}' || no "$unfound"
-  got=${got%"$nl"}; tip=${got##*"$nl"}; top=${got%"$nl"*}
-  { case $tip in ''|*[!0-9a-f]*) false ;; esac && case $top in *"$nl"*) false ;; esac && as /bin/test "$top" -ef "$folder" >/dev/null; } || no "$unfound"
+  take_in g rev-parse --show-toplevel || no "$unfound"; top=${got%"$nl"}
+  { case $top in *"$nl"*) false ;; esac && as /bin/test "$top" -ef "$folder" >/dev/null; } || no "$unfound"
+  take_in g for-each-ref --ignore-case --format='%(objectname) %(objecttype) %(refname) %(symref)' refs/heads/main && [ -n "$got" ] || no "$unfound"
+  heads=$got; take_in g show-ref --verify refs/heads/main || got=
+  tip=${got%" refs/heads/main$nl"}
+  [ "$heads" = "$tip commit refs/heads/main $nl" ] || no "main of $folder is not one plain branch: another branch or tag has its name, or it points elsewhere"
   unsaid='wideawake.yaml on main is missing or cannot be read'
   { take_in g ls-tree --format='%(objectmode)' "$tip" -- wideawake.yaml && [ "$got" = "100644$nl" ]; } || no "$unsaid"
   { take_in g cat-file blob "$tip:wideawake.yaml" && case $got in *"$(printf '\002')"*) false ;; esac; } || no "$unsaid"

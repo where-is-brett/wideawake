@@ -6,26 +6,30 @@ import { mainOf } from './main-ref.mjs';
 function branchList(root) {
   let out;
   try {
-    out = git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads/piece/', 'refs/heads/stream/', 'refs/heads/feature/');
+    out = git(root, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads/piece/', 'refs/heads/stream/', 'refs/heads/feature/');
   } catch (e) {
     throw new Error(`cannot read the branch list: ${e.message}`);
   }
   return out
     .split('\n')
     .filter(Boolean)
-    .map((ref) => ref.slice('refs/heads/'.length))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    .map((line) => {
+      const [commit, ref] = line.split(' ');
+      return { name: ref.slice('refs/heads/'.length), commit };
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-// Paths the branch changes from its merge base with main to its tip.
-function workOf(root, name, main, mainTree) {
-  const tip = refTree(root, `refs/heads/${name}`);
-  const base = (gitTry(root, 'merge-base', main, `refs/heads/${name}`) ?? '').trim();
+// Paths the branch changes from its merge base with main to its tip, which is the commit git listed:
+// a name looked up again can give another branch's commit.
+function workOf(root, commit, main, mainTree) {
+  const tip = refTree(root, commit);
+  const base = (gitTry(root, 'merge-base', main, commit) ?? '').trim();
   return changedPaths(base ? refTree(root, base) : mainTree, tip);
 }
 
 export function liveReport(root) {
-  const names = branchList(root);
+  const branches = branchList(root);
   const main = mainOf((args) => git(root, ...args));
   const mainTree = refTree(root, main);
   const records = loadRecords(mainTree);
@@ -49,8 +53,8 @@ export function liveReport(root) {
   };
 
   const lines = [];
-  for (const name of names) {
-    const paths = workOf(root, name, main, mainTree);
+  for (const { name, commit } of branches) {
+    const paths = workOf(root, commit, main, mainTree);
     if (paths.length === 0) continue;
     if (name.startsWith('stream/')) {
       lines.push(`${name}: work not on main`);

@@ -73,6 +73,8 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
   let takeFocus = false;
   /** @type {Form | null} */
   let form = null;
+  /** The decision as it stands in the page, and what it was drawn from. @type {{ made: ReturnType<typeof decision>, state: State } | null} */
+  let stood = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let timer = null;
   /** The pointers down on the panel, and whether the going on waits for them. @type {Set<number>} */
@@ -197,7 +199,11 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
     const stands = inFlightKey(id) === null && (answeredHere(state, id) || (view?.live != null && !takenBack(id)));
     const have = bar.querySelector(':scope > .plain-next');
     if (!stands) return have?.remove();
-    if (have !== null) return;
+    if (have !== null) {
+      // The line of a failed "Not now" comes in behind it. "Next" itself stays, for a press on it.
+      while (have.nextSibling !== null) have.before(have.nextSibling);
+      return;
+    }
     bar.append(
       nextButton(() => {
         passed.add(id);
@@ -206,12 +212,19 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
     );
   };
 
-  /** The article, whole, and what stands under it. @param {string} id */
-  const decision = (id) => {
-    const { state, view: day, act } = /** @type {NonNullable<typeof last>} */ (last);
+  /** The count last under the decision, so that it can grow a line and move nothing. @param {Element} under @param {string} id */
+  const paintCount = (under, id) => {
+    const have = under.querySelector(':scope > .plain-count');
+    const count = counted(/** @type {NonNullable<typeof last>} */ (last).view.count, isWaiting(id));
+    if (have !== null && count !== null && have.isEqualNode(count)) return;
+    have?.remove();
+    if (count !== null) under.append(count);
+  };
+
+  /** The article, whole, and what stands under it. @param {string} id @param {{ key: string, from: string }} place @param {OpenView | null} view */
+  const decision = (id, place, view) => {
+    const { state, act } = /** @type {NonNullable<typeof last>} */ (last);
     const display = /** @type {NonNullable<State['display']>} */ (state.display);
-    const place = { key: 'panel:' + id, from: '#/' };
-    const { view, fresh } = open(state, id, place);
     const m = /** @type {NonNullable<ReturnType<typeof itemModel>>} */ (itemModel(view ? view.display : display, id));
     const card = h('article', { class: 'run-card', 'data-item': id });
     const under = h('div', { class: 'plain-under' });
@@ -247,11 +260,22 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
       if (onWay(id)) card.removeAttribute('data-item');
     }
     if (menu !== null) under.append(menu);
-    // Last, so that it can grow a line and move nothing.
-    const count = counted(day.count, isWaiting(id));
-    if (count !== null) under.append(count);
-    return { card, under, main, view, fresh, m, kind: view === null ? null : cardKind(view.item, state) };
+    paintCount(under, id);
+    return { card, under, main, view, m, kind: view === null ? null : cardKind(view.item, state) };
   };
+
+  /** Whether the form as measured still holds for the view. @param {OpenView | null} view @param {string} id */
+  const formHolds = (view, id) =>
+    form !== null &&
+    ((view !== null && (inFlightKey(id) !== null || onWay(id) || marked(view))) || (form.width === window.innerWidth && form.size === textSize()));
+
+  /**
+   * Whether a draw would make again what stands: the same view, from the same state and in the same form. It is then only
+   * painted, for a button taken out of the page loses the press that is on it.
+   * @param {string} id @param {OpenView | null} view
+   */
+  const stands = (id, view) =>
+    stood !== null && view !== null && stood.made.view === view && stood.state === last?.state && stood.made.card.isConnected && formHolds(view, id);
 
   /**
    * Short or long. Measured in the page, and again for another width, text size or text; from the tap until the answer is
@@ -260,10 +284,7 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
    */
   const measured = (made, id) => {
     const key = JSON.stringify([id, made.kind, made.m.question, made.m.proposal, made.m.others, made.m.waiting]);
-    const width = window.innerWidth;
-    const size = textSize();
-    const hangs = made.view !== null && (inFlightKey(id) !== null || onWay(id) || marked(made.view));
-    if (form !== null && form.key === key && (hangs || (form.width === width && form.size === size))) return form.long;
+    if (form !== null && form.key === key && formHolds(made.view, id)) return form.long;
     if (!node.isConnected) {
       form = null;
       // The router puts the home in the page as soon as it has it.
@@ -278,7 +299,7 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
       form = null;
       return true;
     }
-    form = { key, width, size, long: height > 0.6 * window.innerHeight };
+    form = { key, width: window.innerWidth, size: textSize(), long: height > 0.6 * window.innerHeight };
     return form.long;
   };
 
@@ -293,12 +314,20 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
     const inside = node.contains(focused);
     const held = !changed && inside ? FOCUS.find((c) => focused?.classList.contains(c)) : undefined;
     const wasLong = !changed && body.querySelector('.plain-long') !== null;
-    // An open menu would lose its button in this draw, and its items would then do nothing: it closes.
+    // An open menu would lose its button in this draw, or be taken out by the page's own: it closes, and the guard starts again.
     if (body.querySelector('.menu-more[aria-expanded="true"]') !== null) closeMenu();
+    const place = { key: 'panel:' + id, from: '#/' };
+    const { view: opened, fresh } = id === null || lost ? { view: null, fresh: false } : open(state, id, place);
+    const kept = id !== null && stands(id, opened) ? stood : null;
+    stood = null;
 
     /** @type {ReturnType<typeof decision> | null} */
     let made = null;
-    if (id === null) {
+    if (kept !== null && id !== null) {
+      made = kept.made;
+      opened?.redraw?.();
+      paintCount(made.under, id);
+    } else if (id === null) {
       openView(state, /** @type {any} */ (null), /** @type {any} */ (null));
       body.replaceChildren(needsSection(day));
     } else if (lost) {
@@ -310,14 +339,14 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
       body.replaceChildren(headed(h('p', { class: 'screen-line' }, GONE), next, count === null ? null : h('div', { class: 'plain-under' }, count)));
       if (changed && inside) queueMicrotask(() => next.focus({ preventScroll: true }));
     } else {
-      made = decision(id);
+      made = decision(id, place, opened);
       body.replaceChildren(headed(made.card, made.under));
     }
     stripPlace.classList.toggle('answer-bar', made === null);
     paintFoot();
     drawn = shown;
 
-    if (made !== null && id !== null) {
+    if (made !== null && id !== null && kept === null) {
       const { card, view, main } = made;
       const answerable = view !== null && (made.kind === 'tap' || made.kind === 'confirm');
       const long = answerable && measured(made, id);
@@ -344,7 +373,8 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
       }
     }
     // Something else under the finger. A face may have been shown before: after the plain words it comes back unchanged.
-    if (changed || made?.fresh) aboveMoved();
+    if (changed || fresh) aboveMoved();
+    if (made !== null) stood = { made, state };
     // The line's Undo counts its 600 ms from the answer: one gone back to comes to the foot with them long past.
     if (changed && id !== null && node.classList.contains('plain-underway')) guardAfterAdvance(location.hash);
     if (changed) node.scrollTop = 0;
