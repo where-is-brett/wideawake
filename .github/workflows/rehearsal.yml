@@ -1,0 +1,102 @@
+# Two trials before a version is tagged. Temporary: on the branch piece/release-rehearsal alone, never on main.
+# installer runs the rows of the installer's tests that need real sudo, on a Mac that GitHub lends and throws away.
+# package makes the dashboard's package on Linux from this commit, to compare with one made on another computer.
+# There is no secret here, the token can only read, and no step keeps it.
+name: rehearsal
+
+on:
+  push:
+    branches:
+      - piece/release-rehearsal
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installer:
+    if: ${{ !github.event.repository.fork }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      # The installer refuses a Node that the account running the tests can write, so a copy goes to a folder of root.
+      - name: Copy Node to a folder of root
+        run: sudo install -d -o root -g wheel -m 755 /Library/wideawake-node && sudo install -o root -g wheel -m 555 $(which node) /Library/wideawake-node/node && ls -lde / /Library /Library/wideawake-node /Library/wideawake-node/node
+      # Its number stays the same when the rows move the folder away and put it back.
+      - name: Look at the Mac before
+        run: |
+          if [ -e /usr/local/lib ]; then stat -f '%i %u %p' /usr/local/lib; ls -A /usr/local/lib; else echo none; fi > "$RUNNER_TEMP/lib-before"
+      - name: Run the rows
+        run: /Library/wideawake-node/node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/rows.tap" core/scripts/test/installer-real.test.mjs
+        env:
+          WIDEAWAKE_THROWAWAY_MAC: 1
+      # Notes on a run can be read without a sign-in, a log cannot.
+      - name: Say what ran
+        if: ${{ always() }}
+        run: |
+          grep -E '^not ok ' "$RUNNER_TEMP/rows.tap" | sed 's/^/::error::/' || true
+          echo "::notice::installer: $(grep -E '^# (tests|pass|fail|skipped) ' "$RUNNER_TEMP/rows.tap" | tr -d '#\n')"
+          grep -qx '# tests 11' "$RUNNER_TEMP/rows.tap"
+          grep -qx '# pass 11' "$RUNNER_TEMP/rows.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/rows.tap"
+      # From outside, not by the rows: each list is made first, so that a list that cannot be read is red.
+      - name: Look at what is left
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP"
+          dscl . -list /Users > accounts
+          dscl . -read /Groups/admin GroupMembership | tr ' ' '\n' > administrators
+          ls -A /Users > homes
+          sudo ls -A /etc/sudoers.d > sudoers
+          ls -A /usr/local > local
+          if [ -e /usr/local/lib ]; then stat -f '%i %u %p' /usr/local/lib; ls -A /usr/local/lib; else echo none; fi > lib-after
+          test -s lib-before
+          grep -qx root accounts
+          grep -qx root administrators
+          left=$(grep -E 'wwrow|wideawake-' accounts administrators homes sudoers local lib-after || true)
+          moved=$(diff lib-before lib-after || true)
+          if [ -n "$left$moved" ]; then printf '%s\n' "$left" "$moved" | grep . | sed 's/^/::error::left: /'; exit 1; fi
+          echo '::notice::installer: no account, home folder, administrator, sudoers file or installed folder is left, and /usr/local/lib is as it was'
+  package:
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install
+        run: npm ci --ignore-scripts
+      # The tag is made on this computer alone, since release-package reads one. Nothing here can push it.
+      - name: Make the package
+        run: |
+          set -o pipefail
+          tag=v$(cat VERSION)
+          git tag -f "$tag" "$GITHUB_SHA"
+          scripts/release-package "$tag" out > files.txt
+          tar -tvzf out/*.tgz | awk '{print $1, $NF}' | LC_ALL=C sort >> files.txt
+          cat files.txt
+          file=$(sha256sum out/*.tgz)
+          list=$(sha256sum files.txt)
+          echo "::notice::package: node $(node --version), npm $(npm --version), file ${file%% *}, list ${list%% *}"
