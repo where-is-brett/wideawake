@@ -31,13 +31,18 @@ function commit(repo: string, file: string, text: string): string {
 
 const BASELINE = ['core\trepositoryformatversion = 0', 'core\tbare = false'];
 
-function world() {
+// git's own upkeep is off only where asked: one row holds .git/config to the pinned one, line by line.
+function world(quiet = false) {
   const dir = realpathSync(makeTmp('restore'));
   const repo = join(dir, 'repo');
   const outbox = join(dir, 'outbox');
   const inbox = join(dir, 'inbox');
   for (const d of [repo, outbox, inbox]) mkdirSync(d);
   git(repo, 'init', '-q', '-b', 'main');
+  if (quiet) {
+    git(repo, 'config', 'gc.auto', '0');
+    git(repo, 'config', 'maintenance.auto', 'false');
+  }
   const c0 = commit(repo, 'a.txt', 'zero');
   const c1 = commit(repo, 'b.txt', 'one');
   const keys = testKeyPair();
@@ -579,7 +584,7 @@ const stateOf = (repo: string) => ({
 
 /** main at a commit the ledger does not know, and a signed head that would change two of its files and keep one. */
 function forgeWorld() {
-  const w = world();
+  const w = world(true);
   mkdirSync(join(w.repo, 'deep', 'er'), { recursive: true });
   writeFileSync(join(w.repo, 'keep.txt'), 'same');
   writeFileSync(join(w.repo, 'write.txt'), 'old');
@@ -629,7 +634,7 @@ describe('restore holds the head against its hashes', () => {
 
   /** A head built by `build` on top of `c1`, signed, with main back at `c1`. */
   function headWith(build: (repo: string) => string) {
-    const w = world();
+    const w = world(true);
     const head = build(w.repo);
     land(w, head);
     git(w.repo, 'reset', '-q', '--hard', w.c1);
@@ -1862,6 +1867,94 @@ describe('restore moves a second name of main aside', () => {
     atHead(w);
   });
 
+  // chmod helps only where reading was refused.
+  test('a Main that is too big: refused with the step to move it out, and after it a second run ends right', () => {
+    const w = world();
+    const hand = sideCommit(w);
+    git(w.repo, 'pack-refs', '--all');
+    writeFileSync(headsDir(w, 'Main'), `${hand}\n`);
+    truncateSync(headsDir(w, 'Main'), 17 * 1024 * 1024);
+    const why = whyOf(run(w));
+    const kept = `kept-${hand.slice(0, 12)}`;
+    expect(why).toContain(`refs/heads/Main cannot be read (it is too big); keep its commit with git branch ${kept} ${hand}, then move .git/refs/heads/Main out of the .git folder, and run restore again`);
+    expect(why).not.toContain('chmod');
+    expect(why).toMatch(/main is unchanged$/);
+    follow(w, why, `git branch ${kept} ${hand}`);
+    renameSync(headsDir(w, 'Main'), join(w.dir, 'moved-out'));
+    expect(run(w)).toEqual({ ok: true });
+    expect(branchAt(w, kept)).toBe(hand);
+    atHead(w);
+  });
+
+  test.each<[string, string]>([
+    ['starts with zeros only', ''],
+    ['names a commit that git has not', `${'e'.repeat(40)}\n`],
+  ])('a Main that is too big and %s: no branch is named', (_name, text) => {
+    const w = world();
+    git(w.repo, 'pack-refs', '--all');
+    writeFileSync(headsDir(w, 'Main'), text);
+    truncateSync(headsDir(w, 'Main'), 17 * 1024 * 1024);
+    const why = whyOf(run(w));
+    expect(why).toContain('refs/heads/Main cannot be read (it is too big); move .git/refs/heads/Main out of the .git folder, and run restore again');
+    expect(why).not.toContain('git branch');
+  });
+
+  // git reads the commit through such a link, so the step has to keep it there too.
+  test('a Main that is a link to a file that is too big: the commit behind it is kept by the step, and after it a second run ends right', () => {
+    const w = world();
+    const hand = sideCommit(w);
+    git(w.repo, 'pack-refs', '--all');
+    writeFileSync(join(w.dir, 'far'), `${hand}\n`);
+    truncateSync(join(w.dir, 'far'), 17 * 1024 * 1024);
+    symlinkSync(join(w.dir, 'far'), headsDir(w, 'Main'));
+    const kept = `kept-${hand.slice(0, 12)}`;
+    const why = whyOf(run(w));
+    expect(why).toContain(`keep its commit with git branch ${kept} ${hand}, then move .git/refs/heads/Main out of the .git folder`);
+    follow(w, why, `git branch ${kept} ${hand}`);
+    renameSync(headsDir(w, 'Main'), join(w.dir, 'moved-out'));
+    expect(run(w)).toEqual({ ok: true });
+    expect(branchAt(w, kept)).toBe(hand);
+  });
+
+  test.each<[string, (w: World, hand: string, kept: string) => void, string | null]>([
+    ['stands at that commit', (w, hand, kept) => git(w.repo, 'branch', kept, hand), null],
+    [
+      'stands elsewhere, as does the next',
+      (w, _hand, kept) => {
+        git(w.repo, 'branch', kept, w.c0);
+        git(w.repo, 'branch', `${kept}-2`, w.c0);
+      },
+      '-3',
+    ],
+    ['is a folder of branches', (w, _hand, kept) => git(w.repo, 'branch', `${kept}/topic`, w.c0), '-2'],
+  ])('a Main that is too big, where the name for its commit %s: the step keeps it all the same', (_name, plant, more) => {
+    const w = world();
+    const hand = sideCommit(w);
+    const kept = `kept-${hand.slice(0, 12)}`;
+    plant(w, hand, kept);
+    git(w.repo, 'pack-refs', '--all');
+    writeFileSync(headsDir(w, 'Main'), `${hand}\n`);
+    truncateSync(headsDir(w, 'Main'), 17 * 1024 * 1024);
+    const why = whyOf(run(w));
+    const name = `${kept}${more ?? ''}`;
+    if (more === null) expect(why).not.toContain('git branch');
+    else follow(w, why, `git branch ${name} ${hand}`);
+    expect(why).toContain('move .git/refs/heads/Main out of the .git folder, and run restore again');
+    renameSync(headsDir(w, 'Main'), join(w.dir, 'moved-out'));
+    expect(run(w)).toEqual({ ok: true });
+    expect(branchAt(w, name)).toBe(hand);
+  });
+
+  test('a Main that is a link to a folder is not told to be made readable', () => {
+    const w = world();
+    git(w.repo, 'pack-refs', '--all');
+    mkdirSync(join(w.dir, 'far'));
+    symlinkSync(join(w.dir, 'far'), headsDir(w, 'Main'));
+    const why = whyOf(run(w));
+    expect(why).toContain('refs/heads/Main is a folder; rename it');
+    expect(why).not.toContain('chmod');
+  });
+
   test.each<[string, string, (w: World, tag: string) => void]>([
     ['a file', 'mv .git/refs/heads/Main .git/moved-Main', (w, tag) => writeFileSync(headsDir(w, 'Main'), `${tag}\n`)],
     ['packed', 'take its line out of .git/packed-refs', (w, tag) => writePacked(w, [w.c1, 'refs/heads/main'], [tag, 'refs/heads/Main'])],
@@ -1888,7 +1981,7 @@ describe('restore moves a second name of main aside', () => {
     ['holds something else', zobject('commit', 'junk')],
     ['cannot be unpacked', Buffer.from('not packed at all')],
   ])('Main names a commit whose object %s: the words for a missing commit, and a second run after the step ends right', (_name, bytes) => {
-    const w = world();
+    const w = world(true);
     const hand = sideCommit(w);
     git(w.repo, 'pack-refs', '--all');
     writeFileSync(headsDir(w, 'Main'), `${hand}\n`);
@@ -2065,7 +2158,7 @@ describe('restore checks what stands in the checkout', () => {
 
   /** A signed head made by `newer` on top of a commit made by `older`; main and the checkout stand at the older one. */
   function between(older: (repo: string) => void, newer: (repo: string) => void) {
-    const w = world();
+    const w = world(true);
     older(w.repo);
     const before = commitAll(w.repo, 'before');
     newer(w.repo);
@@ -2386,6 +2479,18 @@ describe('restore checks what stands in the checkout', () => {
     expect(readdirSync(w.inbox)).toEqual([]);
   });
 
+  test.each<[string, string, string, string]>([
+    ['a file', ':write.txt', 'blob', 'write.txt'],
+    ['the top folder', '^{tree}', 'tree', 'the top folder'],
+  ])('%s whose header says it is over 128 MB: refused as too large, on the word of git, and nothing moves', (_name, spec, type, place) => {
+    const w = between(put({ 'write.txt': 'old\n' }), put({ 'write.txt': SIGNED }));
+    forge(w.repo, git(w.repo, 'rev-parse', `${w.head}${spec}`), zipped(`${type} ${128 * 1024 * 1024 + 1}\0b`));
+    const was = stateOf(w.repo);
+    expect(restore(w.p)).toEqual({ ok: false, why: `git says that ${place} is over 128 MB, too large to be checked here; nothing in the checkout was moved; if that file is not so large, its object in .git was changed; the .git folder was cleaned and ${UNCHANGED}` });
+    expect(stateOf(w.repo)).toEqual(was);
+    expect(readdirSync(w.inbox)).toEqual([]);
+  });
+
   test('two forged file objects, where a signed file holds the header line of the other: refused, and nothing moves', () => {
     const y = gitIn(world().repo, Buffer.from(SIGNED), 'hash-object', '--stdin');
     const line = `${y} blob ${N}\n`;
@@ -2633,13 +2738,29 @@ describe('restore checks what stands in the checkout', () => {
     const w = between(put({ 'enc.txt': 'old\n' }), put({ '.gitattributes': 'enc.txt working-tree-encoding=UTF-16LE\n', 'enc.txt': Buffer.from('new\n', 'utf16le') }));
     expect(git(w.repo, 'show', `${w.head}:enc.txt`)).toBe('new');
     indexIsNewer(w.repo);
-    expect(runAt(w)).toEqual(andTold(notSigned('enc.txt', w), movedOut('enc.txt')));
+    expect(runAt(w)).toEqual(refused('enc.txt was not checked: its attributes ask for another encoding, and restore does not work out what git makes of it; look at it yourself', w));
     expect(readdirSync(w.inbox)).toEqual([]);
   });
 
   test('a head whose own attributes have git write the hash of a file into it is refused, by the name of the file', () => {
     const w = between(put({ 'id.txt': 'old\n' }), put({ '.gitattributes': 'id.txt ident\n', 'id.txt': '$Id$\n' }));
-    expect(runAt(w)).toEqual(andTold(notSigned('id.txt', w), movedOut('id.txt')));
+    expect(runAt(w)).toEqual(refused('id.txt was not checked: its attributes ask for ident, and restore does not work out what git makes of it; look at it yourself', w));
+  });
+
+  // git is made to believe the index, so that the run comes as far as the look at the files.
+  test.each<[string, string, Buffer, Buffer, string]>([
+    ['ident', 'ident', Buffer.from('$Id$\n'), Buffer.from('$Id$\nmine\n'), 'ident'],
+    ['working-tree-encoding', 'working-tree-encoding=UTF-16LE', Buffer.from('new\n'), Buffer.from('mine\n', 'utf16le'), 'another encoding'],
+  ])('a file under %s that somebody has changed: refused with the line that says to look, and it is not moved', (_name, rule, content, mine, asks) => {
+    const w = between(put({ 'x.txt': 'old\n' }), put({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': rule === 'ident' ? content : Buffer.from(content.toString(), 'utf16le') }));
+    git(w.repo, 'reset', '-q', '--hard', w.head);
+    writeFileSync(join(w.repo, 'x.txt'), mine);
+    vouch(w.repo, 'x.txt');
+    indexIsNewer(w.repo);
+    expect(runAt(w)).toEqual(refused(`x.txt was not checked: its attributes ask for ${asks}, and restore does not work out what git makes of it; look at it yourself`, UNCHANGED));
+    expect(readFileSync(join(w.repo, 'x.txt'))).toEqual(mine);
+    expect(existsSync(asideAt(w))).toBe(false);
+    expect(readdirSync(w.inbox)).toEqual([]);
   });
 
   // ---- a file the head has not, which git was to remove ----

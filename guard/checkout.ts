@@ -21,13 +21,23 @@ const LINK = 0o120000;
 /** The owner's bit is the one git goes by. */
 const RUNS = 0o100;
 const PIECE = 1024 * 1024;
-const ASKED = ['filter', 'text', 'eol', 'crlf'];
+const ASKED = ['filter', 'text', 'eol', 'crlf', 'ident', 'working-tree-encoding'];
 /** More than an attribute's name and value: git reads no longer line in an attributes file. */
 const VALUE = 2100;
+/** What git takes for no other encoding, and then converts nothing: an empty value, and UTF-8 however it is written. */
+const NO_ENCODING = /^(utf-?8)?$/i;
+/** What git fills under `ident`: `$Id$`, or `$Id:` with a `$` further on in its line. */
+const AN_ID = /\$Id(\$|:[^\n$]*\$)/;
 const [NUL, LF, CR, SLASH] = [0x00, 0x0a, 0x0d, 0x2f];
 
-/** Whether a filter is named, and how git ends the lines it writes: `auto` leaves some files as they are. */
-type Attributes = { filter: boolean; crlf: 'text' | 'auto' | null };
+/**
+ * Whether a filter is named, whether git is to write a hash into the file (`ident`) or another encoding, and how it ends
+ * the lines: `auto` leaves some files as they are.
+ */
+type Attributes = { filter: boolean; ident: boolean; encoding: boolean; crlf: 'text' | 'auto' | null };
+
+/** Of a file under no attribute. */
+const PLAIN: Attributes = { filter: false, ident: false, encoding: false, crlf: null };
 
 const isLink = (f: HeadFile): boolean => (f.mode & KIND) === LINK;
 const under = (repo: string, path: Buffer): Buffer => Buffer.concat([Buffer.from(`${repo}/`), path]);
@@ -96,9 +106,9 @@ function attributesOf(git: AskGit, files: HeadFile[], objects: Map<string, Check
     return text.toString('latin1');
   };
   for (const f of plain) {
-    const [filter, text, eol, crlf] = ASKED.map((name) => value(f.path, name)) as [string, string, string, string];
+    const [filter, text, eol, crlf, ident, encoding] = ASKED.map((name) => value(f.path, name)) as [string, string, string, string, string, string];
     // These three name no filter. One that is called so passes unseen, and its file has to match byte for byte.
-    found.set(f, { filter: !['unspecified', 'unset', 'set'].includes(filter), crlf: crlfOf(text, eol, crlf) });
+    found.set(f, { filter: !['unspecified', 'unset', 'set'].includes(filter), ident: ident === 'set', encoding: !['unspecified', 'unset'].includes(encoding) && !NO_ENCODING.test(encoding), crlf: crlfOf(text, eol, crlf) });
   }
   return found;
 }
@@ -133,13 +143,19 @@ export function asCheckedOut(content: Buffer, auto: boolean): Buffer {
   return out;
 }
 
-type Unchecked = 'its attributes name a filter, and restore runs none' | 'it is over 128 MB';
+type Unchecked =
+  | 'its attributes name a filter, and restore runs none'
+  | 'its attributes ask for ident, and restore does not work out what git makes of it; look at it yourself'
+  | 'its attributes ask for another encoding, and restore does not work out what git makes of it; look at it yourself'
+  | 'it is over 128 MB';
 
 /**
- * What stands where the head lists `file`: the hash of its bytes, or why they were not read. Null when it is missing,
+ * What stands where the head lists `file`: the hash of its bytes, or why they do not settle it. Null when it is missing,
  * of another kind, cannot be read, or has the wrong executable bit. No link is followed, and nothing is waited for.
+ * Under another encoding git writes other bytes than the signed ones: the signed bytes are right all the same, and any
+ * others are not called wrong. What `ident` makes of a file depends on its signed content, so that is judged later.
  */
-function standing(path: Buffer, file: HeadFile, filter: boolean): { hash: string } | { unchecked: Unchecked } | null {
+function standing(path: Buffer, file: HeadFile, { filter, encoding }: Attributes): { hash: string } | { unchecked: Unchecked } | null {
   try {
     if (isLink(file)) return { hash: blobId(readlinkSync(path, 'buffer')) };
     if ((file.mode & KIND) !== FILE) return null;
@@ -156,7 +172,10 @@ function standing(path: Buffer, file: HeadFile, filter: boolean): { hash: string
         n = readSync(fd, piece, 0, piece.length, null);
         hash.update(piece.subarray(0, n));
       }
-      return total === st.size ? { hash: hash.digest('hex') } : null;
+      if (total !== st.size) return null;
+      const found = hash.digest('hex');
+      if (found !== file.id && encoding) return { unchecked: 'its attributes ask for another encoding, and restore does not work out what git makes of it; look at it yourself' };
+      return { hash: found };
     } finally {
       closeSync(fd);
     }
@@ -187,11 +206,14 @@ function onRealFolders(repo: string): (path: Buffer) => boolean {
   return real;
 }
 
-/** A file whose bytes are not the signed ones, where the signed attributes ask for CRLF. */
-type Differing = { file: HeadFile; hash: string; auto: boolean };
+/** A file whose bytes are not the signed ones, where the signed attributes ask for `ident` or for CRLF. */
+type Differing = { file: HeadFile; hash: string; ident: boolean; crlf: Attributes['crlf'] };
 
-/** Those whose bytes are what git makes of the signed content. */
-function rightWithCrlf(git: AskGit, differing: Differing[]): Set<HeadFile> {
+/**
+ * What the signed content says of each: `right` are those whose bytes are what git makes of it with CRLF, `noId` those
+ * under `ident` whose content has nothing for git to fill. One whose content cannot be read is in neither.
+ */
+function bySigned(git: AskGit, differing: Differing[]): { right: Set<HeadFile>; noId: Set<HeadFile> } {
   const byId = new Map<string, Differing[]>();
   for (const d of differing) {
     const same = byId.get(d.file.id);
@@ -199,10 +221,16 @@ function rightWithCrlf(git: AskGit, differing: Differing[]): Set<HeadFile> {
     else same.push(d);
   }
   const right = new Set<HeadFile>();
+  const noId = new Set<HeadFile>();
   readFiles(git, [...byId.keys()], (id, content) => {
-    for (const d of byId.get(id)!) if (blobId(asCheckedOut(content, d.auto)) === d.hash) right.add(d.file);
+    const filled = byId.get(id)!.some((d) => d.ident) && AN_ID.test(content.toString('latin1'));
+    for (const d of byId.get(id)!) {
+      if (d.ident && filled) continue;
+      if (d.ident) noId.add(d.file);
+      if (d.crlf !== null && blobId(asCheckedOut(content, d.crlf === 'auto')) === d.hash) right.add(d.file);
+    }
   });
-  return right;
+  return { right, noId };
 }
 
 /**
@@ -249,19 +277,27 @@ function look(git: AskGit, repo: string, files: HeadFile[], gone: Buffer[], obje
   const attributes = attributesOf(git, files, objects);
   const real = onRealFolders(repo);
   const differing: Differing[] = [];
-  const unchecked: Look['unchecked'] = [];
-  const suspect: HeadFile[] = [];
+  /** Those that are not simply right: missing or otherwise wrong, not to be checked, or to be judged by the signed content. */
+  const open: { file: HeadFile; there: ReturnType<typeof standing>; ident: boolean }[] = [];
   for (const file of files) {
-    const { filter, crlf } = attributes.get(file) ?? { filter: false, crlf: null };
-    const there = real(file.path) ? standing(under(repo, file.path), file, filter) : null;
-    if (there !== null && 'unchecked' in there) unchecked.push({ file, why: there.unchecked });
-    else if (there?.hash !== file.id) {
-      suspect.push(file);
-      if (there !== null && crlf !== null) differing.push({ file, hash: there.hash, auto: crlf === 'auto' });
+    const asked = attributes.get(file) ?? PLAIN;
+    const { ident, crlf } = asked;
+    const there = real(file.path) ? standing(under(repo, file.path), file, asked) : null;
+    if (there !== null && 'hash' in there) {
+      if (there.hash === file.id) continue;
+      if (ident || crlf !== null) differing.push({ file, hash: there.hash, ident, crlf });
     }
+    open.push({ file, there, ident });
   }
-  const right = differing.length === 0 ? new Set<HeadFile>() : rightWithCrlf(git, differing);
-  return { wrong: suspect.filter((f) => !right.has(f)).map((f) => f.path), left: stillThere(repo, files, gone, real), unchecked };
+  const { right, noId } = differing.length === 0 ? { right: new Set<HeadFile>(), noId: new Set<HeadFile>() } : bySigned(git, differing);
+  const wrong: Buffer[] = [];
+  const unchecked: Look['unchecked'] = [];
+  for (const { file, there, ident } of open) {
+    if (there !== null && 'unchecked' in there) unchecked.push({ file, why: there.unchecked });
+    else if (there !== null && ident && !noId.has(file)) unchecked.push({ file, why: 'its attributes ask for ident, and restore does not work out what git makes of it; look at it yourself' });
+    else if (!right.has(file)) wrong.push(file.path);
+  }
+  return { wrong, left: stillThere(repo, files, gone, real), unchecked };
 }
 
 /** A look in words, or null when there is nothing to say. */

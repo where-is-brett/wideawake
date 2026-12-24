@@ -137,9 +137,10 @@ function toldSingly(git: Git, ids: string[]): Told[] {
 /**
  * Reads the objects, in the order the walk names them, and puts those that match their hash into `sound`. The first
  * that does not settles the answer, so nothing behind it is asked for: every one before it has been read, so the walk
- * names the same place, and a repository made to answer slowly is not asked over and over.
+ * names the same place, and a repository made to answer slowly is not asked over and over. `big` gets the one that was
+ * not read because git says it claims too much.
  */
-function read(git: Git, ids: string[], sound: Map<string, Checked>, take?: TakeFile): void {
+function read(git: Git, ids: string[], sound: Map<string, Checked>, take?: TakeFile, big?: Set<string>): void {
   if (ids.length === 0) return;
   // When the lot cannot be read, each is asked alone, so that the one at fault is found.
   const all = told(git, ids) ?? toldSingly(git, ids);
@@ -147,7 +148,11 @@ function read(git: Git, ids: string[], sound: Map<string, Checked>, take?: TakeF
   for (const [i, object] of all.entries()) {
     const bytes = Number(object.size);
     // One that is missing is not in the list; one that claims too much is not read.
-    if (object.id !== ids[i] || bytes > MAX_OBJECT) break;
+    if (object.id !== ids[i]) break;
+    if (bytes > MAX_OBJECT) {
+      big?.add(object.id);
+      break;
+    }
     const last = parts.at(-1);
     if (last !== undefined && last.bytes + bytes <= PART) {
       last.objects.push(object);
@@ -193,6 +198,9 @@ function entries(tree: Buffer, under: Buffer): Place[] | null {
   return found;
 }
 
+/** `tooBig`: git says the object there claims over `MAX_OBJECT`. That is its own header, which may be forged. */
+export type BadHead = { bad: string; tooBig?: true };
+
 /**
  * What a checkout of the commit `head` must hold, or the first thing in it that does not match its own hash: `the
  * commit`, `the top folder`, or the path as git lists it. The walk goes by the bytes that were just checked, never by
@@ -200,8 +208,9 @@ function entries(tree: Buffer, under: Buffer): Place[] | null {
  * walked at both, since its files must stand at both. `sound` gets every object that was checked: with the content of
  * the commit, its folders and its attributes files, which is all that git needs to tell the head's attributes.
  */
-export function headFiles(git: Git, head: string, sound = new Map<string, Checked>()): { bad: string } | { files: HeadFile[] } {
+export function headFiles(git: Git, head: string, sound = new Map<string, Checked>()): BadHead | { files: HeadFile[] } {
   const asked = new Set<string>();
+  const big = new Set<string>();
   const files: HeadFile[] = [];
   let level: Place[] = [{ id: head, type: 'commit', path: NONE, mode: 0 }];
   while (level.length > 0) {
@@ -211,12 +220,12 @@ export function headFiles(git: Git, head: string, sound = new Map<string, Checke
     for (const id of ids) asked.add(id);
     read(git, ids, sound, (id, content) => {
       if (speaking.has(id)) sound.set(id, { type: 'blob', content: Buffer.from(content) });
-    });
+    }, big);
     const next: Place[] = [];
     for (const place of level) {
       const object = sound.get(place.id);
       // An object of another type than the place asks for is bad too.
-      if (object?.type !== place.type) return { bad: nameOf(place) };
+      if (object?.type !== place.type) return big.has(place.id) ? { bad: nameOf(place), tooBig: true } : { bad: nameOf(place) };
       if (place.type === 'blob') {
         if (speaking.has(place.id) && object.content === undefined) return { bad: nameOf(place) };
         files.push({ path: place.path, id: place.id, mode: place.mode });

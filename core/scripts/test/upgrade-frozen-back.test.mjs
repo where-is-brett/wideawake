@@ -3,14 +3,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { write } from './land-kit.mjs';
 import { kitGit } from './install-kit.mjs';
 import { frozenProject, ran, runScript, today } from './frozen-kit.mjs';
-import { LIMIT, planBrief, answered, nextVersion, upgrade, assertMoved } from './upgrade-frozen-kit.mjs';
+import { LIMIT, HANDOVER, released, planBrief, answered, nextVersion, upgrade, assertMoved } from './upgrade-frozen-kit.mjs';
 
 test('from 0.1.0 to a version with the same scripts, one landing is enough', LIMIT, () => {
   const p = frozenProject();
-  const { entries } = nextVersion(p, p.home);
+  // this working tree's scripts differ from 0.1.0's, so the next version is given 0.1.0's
+  const sameScripts = (dir) => {
+    for (const name of HANDOVER) fs.copyFileSync(released(p, 'scripts', 'handover', name), path.join(dir, 'core', 'scripts', 'handover', name));
+  };
+  const { entries } = nextVersion(p, p.home, sameScripts);
   const message = answered(p);
   const from = p.clone(entries);
   upgrade(p, from, message);

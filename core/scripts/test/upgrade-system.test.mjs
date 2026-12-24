@@ -1,5 +1,5 @@
 // land upgrade in the system form: the installed folder is checked in place (a root-owned version
-// the installer's test mode made, then made read-only to this test, as the real one is to the
+// the installer's test copy made, then made read-only to this test, as the real one is to the
 // sessions' user), its record must name the project, its hash must be its change log entry's, and
 // the rule page's new block is made by the installed copy's own block.mjs run by the record's Node.
 // Every move needs the principal's dated words. Each case runs end to end in a throwaway repository
@@ -17,7 +17,7 @@ import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
 import { sh, write, head, show, porcelain, lockDir, makeRepo, landYaml, DOC, BRIEF, AGREED, turn, brief, PRINCIPAL_ANSWER } from './land-kit.mjs';
 import { wideawakeRepo } from './install-kit.mjs';
-import { repoSource, runInstaller, installArgs, answers } from './installer-kit.mjs';
+import { repoSource, installVersion } from './root-installer-kit.mjs';
 import { PROJECT_CHECK, holdScripts, scriptFor } from './handover-kit.mjs';
 import { HANDOVER } from '../lib/move.mjs';
 
@@ -73,8 +73,8 @@ const yamlOn = (version, hash = OLD_HASH) => `${landYaml({ check: PROJECT_CHECK 
 const pageFor = (yaml) => placeRuleBlock(PAGE, readProject(yaml).value).value;
 const messageOf = (trailer = WORDS) => `Move to a new version\n\n${trailer === null ? '' : `${trailer}\n`}`;
 
-// A project in the system form on `from`, the principal's turn T1 answered, the installer's test
-// mode's root holding `to` (its record naming `projects`), and a wideawake repository whose change
+// A project in the system form on `from`, the principal's turn T1 answered, the root of the installer's
+// test copy holding `to` (its record naming `projects`), and a wideawake repository whose change
 // log has an entry for `to`.
 function scenario({ from = '0.1.0', to = '0.1.1', projects, entries, install } = {}) {
   const base = plain('root');
@@ -82,8 +82,8 @@ function scenario({ from = '0.1.0', to = '0.1.1', projects, entries, install } =
   fs.mkdirSync(sys);
   const script = (n) => scriptFor(n, { sys, uid: ME, up: [base], trust: base });
   const src = sourceFor(to, script);
-  const r = runInstaller(installArgs(sys, src, install), { input: answers(projects ?? { [ID]: ['none', 'none'] }) });
-  assert.equal(r.status, 0, `the installer's test mode: ${r.stderr}`);
+  const r = installVersion(sys, src, { projects: projects ?? [ID], ...install });
+  assert.equal(r.status, 0, `the installer's test copy: ${r.stderr}`);
   const upstream = wideawakeRepo(entries ?? [{ version: to, hash: src.hash }]);
   const yaml = yamlOn(from);
   const protectedPaths = ['CLAUDE.md', 'wideawake.yaml'];
@@ -200,7 +200,7 @@ test('a move down with the words lands', () => {
 });
 
 test('the record not naming the project is refused', () => {
-  const s = scenario({ projects: { beta: ['none', 'none'] } });
+  const s = scenario({ projects: ['beta'] });
   refusesWith(s, new RegExp(`^land: refused: the install record for 0\\.1\\.1 does not name ${ID}; the principal installs it for this project$`));
 });
 

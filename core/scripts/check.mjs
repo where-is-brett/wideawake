@@ -16,6 +16,7 @@ import { refuseHooksPath } from './lib/hooks-path.mjs';
 import { protectedReport, shown, shownLine } from './lib/check-protected.mjs';
 import { Refusal } from './lib/refusal.mjs';
 import { RULE_PAGE } from './lib/rule-block.mjs';
+import { mainOf } from './lib/main-ref.mjs';
 import { NO_CHECK_LINE } from './lib/landing.mjs';
 import { killGroup, linkReason, lstatOrNull, runFile, shebangProblem } from './lib/project-check.mjs';
 
@@ -81,7 +82,8 @@ export async function run(argv, { cwd = process.cwd() } = {}) {
 
   const main = await stage(`reading ${PROJECT_FILE} on main`, () => {
     try {
-      const r = readProject(hardGit(root, ['cat-file', 'blob', `refs/heads/main:${PROJECT_FILE}`]), `${PROJECT_FILE} on main`);
+      const commit = mainOf((args) => hardGit(root, args));
+      const r = readProject(hardGit(root, ['cat-file', 'blob', `${commit}:${PROJECT_FILE}`]), `${PROJECT_FILE} on main`);
       for (const p of r.problems) add(p);
       return r.value;
     } catch (e) {

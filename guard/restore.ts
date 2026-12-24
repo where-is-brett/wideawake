@@ -275,7 +275,9 @@ export function restore(p: Pins, opts: { now?: () => number } = {}): RestoreResu
     // Before anything of git's moves: what would be written must be what was signed.
     const objects = new Map<string, Checked>();
     const found = headFiles((args, input, outBytes) => bytesGit(repoPath, args, input, outBytes), head, objects);
-    if ('bad' in found) return fail(`the head does not match its hash at ${found.bad}`);
+    if ('bad' in found) {
+      return fail(found.tooBig ? `git says that ${found.bad} is over 128 MB, too large to be checked here; nothing in the checkout was moved; if that file is not so large, its object in .git was changed` : `the head does not match its hash at ${found.bad}`);
+    }
     // Second names of main go first: while one is there, what git calls main may be it.
     moveSecondNames({ repo: repoPath, git, head, time, moves });
     try {

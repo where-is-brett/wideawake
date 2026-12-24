@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { folderWasNamed, projectFolder } from './registry.ts';
 import { Refused, visibleLine } from './shown.ts';
@@ -154,6 +154,15 @@ export function writeAtomic(path: string, text: string, mode = 0o600): void {
     rmSync(tmp, { force: true });
     throw e;
   }
+}
+
+// What an open file holds; null where that is more than `max` bytes. Never more than one byte above it is read, however
+// much another program adds meanwhile.
+export function readUpTo(fd: number, max: number): Buffer | null {
+  const bytes = Buffer.allocUnsafe(max + 1);
+  let size = 0;
+  for (let got = 1; got > 0 && size <= max; size += got) got = readSync(fd, bytes, size, max + 1 - size, null);
+  return size > max ? null : bytes.subarray(0, size);
 }
 
 // Makes the renames and creations in a folder durable: the folder itself is opened and fsynced.

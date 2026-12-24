@@ -42,12 +42,18 @@ function world(): World {
   const [s, g, gh, inbox, outbox, work, pinsDir] = ['sessions', 'guard.git', 'github.git', 'inbox', 'outbox', 'work', 'pins'].map((n) => join(root, n)) as [string, string, string, string, string, string, string];
   for (const d of [s, inbox, outbox, work, pinsDir]) mkdirSync(d);
   git(s, 'init', '-q', '-b', 'main');
+  git(s, 'config', 'gc.auto', '0');
+  git(s, 'config', 'maintenance.auto', 'false');
   writeFileSync(join(s, 'a.txt'), 'zero');
   git(s, 'add', 'a.txt');
   git(s, 'commit', '-q', '-m', 'zero');
   const c0 = git(s, 'rev-parse', 'HEAD');
   git(root, 'init', '-q', '--bare', g);
+  git(g, 'config', 'gc.auto', '0');
+  git(g, 'config', 'maintenance.auto', 'false');
   git(root, 'init', '-q', '--bare', gh);
+  git(gh, 'config', 'gc.auto', '0');
+  git(gh, 'config', 'maintenance.auto', 'false');
   git(g, 'fetch', '-q', s, 'main:refs/heads/main');
   const k1 = testKeyPair();
   const ledger = join(root, 'ledger.jsonl');
@@ -264,7 +270,7 @@ describe('guard restore', () => {
     expect(readdirSync(w.inbox)).toEqual([`restore-${onThatDay()}.notice`]);
   });
 
-  test('a file that git cannot write as it was signed: one line with its name and where the old one is, exit 1, and no notice for the guard', async () => {
+  test('a file that git writes otherwise than it was signed: one line with its name, exit 1, nothing moved, and no notice for the guard', async () => {
     const w = world();
     // git writes the hash of such a file into it, each time it writes it.
     writeFileSync(join(w.s, '.gitattributes'), 'a.txt ident\n');
@@ -279,8 +285,10 @@ describe('guard restore', () => {
     expect(await main(['restore', '--pins', w.pinsDir], { ...lax, now: onThatDay, out: (l) => out.push(l), log: (l) => out.push(l) })).toBe(1);
     expect(out).toHaveLength(1);
     expect(out[0]!.split('\n')).toHaveLength(1);
-    expect(out[0]).toMatch(/^refused: main is at the head, but a\.txt in the checkout is not what was signed; /);
-    expect(out[0]).toContain(`; a.txt was not what was signed; it was moved into .git/guard-restored-${onThatDay()}/checkout`);
+    expect(out[0]).toMatch(/^refused: main is at the head, but a\.txt was not checked: its attributes ask for ident, /);
+    expect(existsSync(join(w.s, '.git', `guard-restored-${onThatDay()}`, 'checkout'))).toBe(false);
+    // As git wrote it.
+    expect(readFileSync(join(w.s, 'a.txt'), 'utf8')).toBe(`$Id: ${git(w.s, 'rev-parse', `${c1}:a.txt`)} $\n`);
     expect(readdirSync(w.inbox)).toEqual([]);
   });
 
@@ -403,6 +411,8 @@ describe('guard recover', () => {
     const { w, candidate } = lost();
     rmSync(w.g, { recursive: true });
     git(w.root, 'init', '-q', '--bare', w.g);
+    git(w.g, 'config', 'gc.auto', '0');
+    git(w.g, 'config', 'maintenance.auto', 'false');
     const out: string[] = [];
     expect(await main(args(w, candidate, 1), deps('yes', out))).toBe(1);
     expect(out.join('\n')).toMatch(/head/);

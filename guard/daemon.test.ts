@@ -57,12 +57,18 @@ function world(): World {
   const [s, g, gh, inbox, outbox, work, pinsDir] = ['sessions', 'guard.git', 'github.git', 'inbox', 'outbox', 'work', 'pins'].map((n) => join(root, n)) as [string, string, string, string, string, string, string];
   for (const d of [s, inbox, outbox, work, pinsDir]) mkdirSync(d);
   git(s, 'init', '-q', '-b', 'main');
+  git(s, 'config', 'gc.auto', '0');
+  git(s, 'config', 'maintenance.auto', 'false');
   writeFileSync(join(s, 'a.txt'), 'zero');
   git(s, 'add', 'a.txt');
   git(s, 'commit', '-q', '-m', 'zero');
   const c0 = git(s, 'rev-parse', 'HEAD');
   git(root, 'init', '-q', '--bare', g);
+  git(g, 'config', 'gc.auto', '0');
+  git(g, 'config', 'maintenance.auto', 'false');
   git(root, 'init', '-q', '--bare', gh);
+  git(gh, 'config', 'gc.auto', '0');
+  git(gh, 'config', 'maintenance.auto', 'false');
   git(g, 'fetch', '-q', s, 'main:refs/heads/main');
   const keys = testKeyPair();
   const ledger = join(root, 'ledger.jsonl');
@@ -1123,6 +1129,32 @@ describe('main of the guard repository before a push', () => {
     expect(latest(w)[STATE]).toBe('ok');
   });
 
+  test('main symbolic to a branch that is not there: put back, and the log says what it was', async () => {
+    const w = world();
+    git(w.g, 'symbolic-ref', 'refs/heads/main', 'refs/heads/nowhere');
+    const p = watched(w);
+    await pass(start(w, { push: p.push }), w);
+    expect(mainRef(w)).toBe(plain(w.c0));
+    expect(commitOf(w, 'refs/heads/nowhere')).toBe('');
+    expect(w.logs).toEqual([`${MENDED}; it was a symbolic ref to refs/heads/nowhere, which leads to no commit`]);
+    expect(latest(w)[STATE]).toBe('ok');
+  });
+
+  // Both are there, so it cannot be said that they are not.
+  test.each<[string, string, (w: World) => void]>([
+    ['a branch that holds junk', 'refs/heads/other', (w) => writeFileSync(join(w.g, 'refs', 'heads', 'other'), 'junk\n')],
+    ['itself', 'refs/heads/main', () => {}],
+  ])('main symbolic to %s: put back, and the log says that it leads to no commit', async (_name, to, plant) => {
+    const w = world();
+    plant(w);
+    git(w.g, 'symbolic-ref', 'refs/heads/main', to);
+    const p = watched(w);
+    await pass(start(w, { push: p.push }), w);
+    expect(mainRef(w)).toBe(plain(w.c0));
+    expect(w.logs).toEqual([`${MENDED}; it was a symbolic ref to ${to}, which leads to no commit`]);
+    expect(latest(w)[STATE]).toBe('ok');
+  });
+
   test('main moved while the daemon runs is back at the head before the push, and the log says so once', async () => {
     const w = world();
     const p = watched(w);
@@ -1565,6 +1597,30 @@ describe('main of the guard repository before a push', () => {
     expect(w.logs).toEqual([silent('ETIMEDOUT')]);
     await passAt(700_000);
     expect(w.logs.slice(1)).toEqual([`main of the guard repository could not be read since ${new Date(100_000).toISOString()}; nothing was pushed in that time`]);
+  });
+
+  test('a clock that goes back after the second line: the second line is said once more, with the new time', async () => {
+    const w = world();
+    let quiet = false;
+    const g = seam(() => {
+      if (quiet) throw timeout();
+      return undefined;
+    });
+    const d = start(w, { push: watched(w).push, git: g.run });
+    await pass(d, w);
+    quiet = true;
+    git(w.g, 'update-ref', 'refs/heads/main', beside(w));
+    const passAt = (at: number) => pass(d, w, at - w.clock.t);
+    const second = (since: number) => `main of the guard repository could not be read since ${new Date(since).toISOString()}; nothing was pushed in that time`;
+    await passAt(1_000_000);
+    await passAt(1_600_000);
+    expect(w.logs.slice(1)).toEqual([second(1_000_000)]);
+    await passAt(100_000);
+    await passAt(699_999);
+    expect(w.logs.slice(1)).toEqual([second(1_000_000)]);
+    await passAt(700_000);
+    await passAt(1_400_000);
+    expect(w.logs.slice(1)).toEqual([second(1_000_000), second(100_000)]);
   });
 
   test('events that keep coming do not keep the tick away', async () => {

@@ -14,8 +14,8 @@ const typesOf = (sources: Sources): string[] => Object.values(sources).flatMap((
 
 const ADAPTER: Sources = {
   '../format/display.ts': from(
-    'validateDisplay realDay MAX_HEAVY MAX_PLAN_COUNT MAX_PLAN_LIST MAX_PLAN_TEXT ID_RE DAY_RE',
-    'Display Group Item Field FieldName Decided Reworked Vocab Usage UsageRow HeavyEntry NewsLine Plan PlanNext PlanNow Track Checked',
+    'validateDisplay realDay MAX_HEAVY MAX_PLACE MAX_PLAN_COUNT MAX_PLAN_LIST MAX_PLAN_PAST MAX_PLAN_PIECES MAX_PLAN_TEXT ID_RE DAY_RE',
+    'Display Group Item Field FieldName Decided Reworked Vocab Usage UsageRow HeavyEntry NewsLine PieceState Plan PlanNext PlanNow PlanPast PlanPiece Track Checked',
   ),
   '../format/screen.ts': from('screenText', 'Finding'),
   '../format/session-records.ts': from('countsOf eachLine isMissing jsonlFiles listDir modelLabel Unreadable', 'Counts'),
@@ -102,7 +102,7 @@ const sorted = (sources: Sources): Sources =>
 
 // The folders of what runs: the site, the Mac side, the guard and the machine. A test, and what is in a test folder, is not.
 const RUNNING = ['site/src', 'site/public', 'mac', 'guard', 'machine'];
-const HELPER_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](?:[^'"\n]*\/(?:test-(?:p256|assertion)|package\/testing)(?:\.[a-z]+)?|wideawake\/testing)['"]/;
+const HELPER_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](?:[^'"\n]*\/(?:test-(?:p256|assertion)|package\/(?:testing|made-up-answers))(?:\.[a-z]+)?|wideawake\/testing)['"]/;
 const running = (): string[] =>
   RUNNING.flatMap((dir) =>
     readdirSync(at(`../${dir}/`), { recursive: true, withFileTypes: true })

@@ -28,6 +28,8 @@ beforeEach(() => {
   repo = join(realpathSync(makeTmp('main')), 'repo');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'gc.auto', '0');
+  git(repo, 'config', 'maintenance.auto', 'false');
   writeFileSync(join(repo, 'f'), '1');
   git(repo, 'add', 'f');
   git(repo, 'commit', '-q', '-m', 'one');
@@ -209,6 +211,8 @@ describe('readMain', () => {
     const other = join(realpathSync(makeTmp('other')), 'repo');
     mkdirSync(other);
     git(other, 'init', '-q', '-b', 'main');
+    git(other, 'config', 'gc.auto', '0');
+    git(other, 'config', 'maintenance.auto', 'false');
     writeFileSync(join(other, 'g'), 'x');
     git(other, 'add', 'g');
     git(other, 'commit', '-q', '-m', 'other');
@@ -259,6 +263,8 @@ describe('readMain', () => {
       const parent = join(realpathSync(makeTmp('parent')), 'parent');
       mkdirSync(parent);
       git(parent, 'init', '-q', '-b', 'main');
+      git(parent, 'config', 'gc.auto', '0');
+      git(parent, 'config', 'maintenance.auto', 'false');
       writeFileSync(join(parent, 'p'), 'p');
       git(parent, 'add', 'p');
       git(parent, 'commit', '-q', '-m', 'parent');
@@ -266,6 +272,8 @@ describe('readMain', () => {
       child = join(parent, 'child');
       mkdirSync(child);
       git(child, 'init', '-q', '-b', 'main');
+      git(child, 'config', 'gc.auto', '0');
+      git(child, 'config', 'maintenance.auto', 'false');
       writeFileSync(join(child, 'c'), 'c');
       git(child, 'add', 'c');
       git(child, 'commit', '-q', '-m', 'child');

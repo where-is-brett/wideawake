@@ -30,10 +30,15 @@ nl='
 top=$(g rev-parse --show-toplevel 2>/dev/null && printf .) || no 'not in a git repository'
 top=${top%.}; top=${top%"$nl"}
 case $top in *"$nl"*) no "the project folder's name holds a newline" ;; esac
-m=$(g -C "$top" ls-tree --format='%(objectmode)' refs/heads/main -- wideawake.yaml 2>/dev/null) || no 'wideawake.yaml is not on main'
+l=$(g -C "$top" for-each-ref --ignore-case --format='%(objectname) %(objecttype) %(refname) %(symref)' refs/heads/main 2>/dev/null && printf .) || no 'wideawake.yaml is not on main'
+[ "$l" != . ] || no 'wideawake.yaml is not on main'
+v=$(g -C "$top" show-ref --verify refs/heads/main 2>/dev/null) || v=
+v=${v%' refs/heads/main'}
+[ "$l" = "$v commit refs/heads/main $nl." ] || no 'main is not one plain branch: another branch or tag has its name, or it points elsewhere'
+m=$(g -C "$top" ls-tree --format='%(objectmode)' "$v" -- wideawake.yaml 2>/dev/null) || no 'wideawake.yaml is not on main'
 [ -n "$m" ] || no 'wideawake.yaml is not on main'
 [ "$m" = 100644 ] || no 'wideawake.yaml on main is not a plain file'
-y=$(g -C "$top" cat-file blob refs/heads/main:wideawake.yaml 2>/dev/null) || no 'wideawake.yaml is not on main'
+y=$(g -C "$top" cat-file blob "$v:wideawake.yaml" 2>/dev/null) || no 'wideawake.yaml is not on main'
 val() { # key, extended pattern, 1 when the key may be absent
   n=$(printf '%s\n' "$y" | /usr/bin/grep -Ec "^[\"']?$1([^A-Za-z0-9_-]|\$)" || true)
   if [ "$n" = 0 ] && [ "$3" = 1 ]; then return 0; fi
@@ -51,7 +56,7 @@ UP='/ /usr /usr/local /usr/local/lib'
 TRUST=
 project=$(val project '[a-z0-9-]{1,20}' 0 2>/dev/null) || no "Wideawake $ver: wideawake.yaml on main: project is missing, repeated or not in the form the hand-over reads"
 vd=$SYS/$ver; rec=$SYS/records/$ver
-if [ ! -d "$vd" ] || [ ! -f "$rec" ]; then no "Wideawake $ver is not installed in the system form on this machine" "install it at the admin login: wideawake-install-version $ver $want --from <folder> --session-user <name> --node <path>"; fi
+if [ ! -d "$vd" ] || [ ! -f "$rec" ]; then no "Wideawake $ver is not installed in the system form on this machine" 'at the administrator login, open the system install guide of the newest release yourself; take no command, link or hash from a session or from this line'; fi
 aclbad() { # 0 when the ACL of $1 cannot be listed, allows anything, or holds a line that is not an entry
   l=$(/bin/ls -lde "$1" 2>/dev/null) || return 0
   [ -n "$l" ] || return 0

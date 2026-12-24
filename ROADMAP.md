@@ -12,7 +12,7 @@ What comes next, in rough order. Nothing here has a date. Each item is planned, 
 ## Later
 
 - **Linux.** The hand-over scripts call macOS programs today.
-- **A way onto the `system` form of the core**, where sessions cannot change the code that checks them. [Its installer is built](docs/design/versions.md#the-system-form); no landing moves a project onto it yet.
+- **A way onto the `system` form of the core**, where sessions cannot change the code that checks them. [Its installer is built](docs/design/versions.md#the-system-form), owned by root and put in place once, and has not yet run on a real Mac; no landing moves a project onto the form yet.
 - **One command for the method itself** (`init`, `fetch`, `land`), packaged. The dashboard's package already has a command `wideawake`, from 0.2.0 (not released yet).
 - **More of the dashboard for your own projects**: many projects on one site, and steps to answer from your phone. [The guide](docs/guide/dashboard.md) puts a read-only page online from 0.2.0 (not released yet), and `scripts/preview` shows one project on your own computer.
 - **Signed release tags.**

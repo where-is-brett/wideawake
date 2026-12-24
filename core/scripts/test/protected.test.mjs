@@ -51,7 +51,7 @@ test("the list is the project given, never the after tree's", () => {
     project: main,
     ruleBlock: RULE_BLOCK,
   });
-  assert.deepEqual(got, ['rules/a.txt', 'wideawake.yaml']);
+  assert.deepEqual(got, ['rules/a.txt', 'wideawake.yaml'].sort());
 });
 
 test('the rule page counts only when its block changes', () => {

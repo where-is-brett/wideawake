@@ -166,6 +166,12 @@ describe('what the page names', () => {
     expect(named.filter((f) => !existsSync(join(pkg, f)))).toEqual([]);
   });
 
+  it('the file that the job starts is among the promised places', () => {
+    expect(page).toContain('<string>/Users/owner/dashboard/node_modules/wideawake/package/bin.js</string>');
+    const promised = /^## What is promised\n([\s\S]*?)^## /m.exec(page)![1]!;
+    expect(promised).toContain('`package/bin.js`');
+  });
+
   it('every link leads to a file', () => {
     const targets = [...page.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]!).filter((t) => !/^[a-z]+:/.test(t) && !t.startsWith('#'));
     expect(targets.length).toBeGreaterThan(0);

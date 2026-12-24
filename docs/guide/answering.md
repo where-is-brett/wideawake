@@ -125,6 +125,23 @@ Paste the Client ID, then the Client Secret. Then copy some other word, so the s
 
 If the account `owner` cannot read your administrator's copy, run `node_modules/wideawake/mac/keychain-prompt`, but first compare the two with `/usr/bin/shasum -a 256`. If they differ, stop.
 
+Which command depends on the courier's settings file (step 4). With a `host=` line, the courier reads the two items that the command above stores, also where the project stands in a machine list for another reason. With a `list=` line, it reads two items of each project's own: run this in place of the command above, with the project's id and the path that the `list=` line names:
+
+```bash
+/bin/zsh -f <your admin home>/wideawake-release-0.2.0/mac/keychain-prompt --project shop --list /usr/local/etc/wideawake/machine
+```
+
+**The list decides where the key is sent.** The programs send it to the site the list names. So a list that sessions can write lets a session send the key to another site; a list owned by root, in a folder sessions cannot write, and neither can they write any folder above it, does not. Any program of `owner`'s can read the keychain item itself anyway, as [the threat model](../design/threat-model.md#what-the-gate-does-not-stop) says. Before it asks, the command names the project's page. If that is not your page, type nothing.
+
+With a project's id the command can also say this:
+
+| It says | Do this |
+|---|---|
+| `not stored: the machine list is refused` | Check the path, and that the list is a plain file, of root or of `owner`, that no other account can write. Run it again |
+| `not stored: the project is not in the list once, with one repo line and one site line` | Check the id, and mend the list. Run it again |
+| `not stored: the keychain shows no key for the project <id> now. Run this command again.` | Run it again |
+| `not stored: part of a key for <id> may still be in the keychain. Run this command again.` | Run it again |
+
 4. In Zero Trust, **Access controls**, **Applications**, make a second **Self-hosted and private** application, name it `shop-mac-routes`, and give it the public hostname `dash.shop.example` with the path `mac`. Cloudflare applies the more specific application to the addresses under that path.
 5. Give it one policy. Action: **Service Auth**. Under **Include**, the selector **Service Token**, the value `shop-mac`. Add no other policy.
 6. Open it with **Edit**, and under **Additional settings** copy the **Application Audience (AUD) Tag**. It is not a secret.
@@ -175,7 +192,13 @@ The line for the address that ends in /mac/waiting passes in two ways. One that 
 
 Two jobs run by themselves: the courier carries lists and answers, and the wake tells your lead that something waits.
 
-**Your own copy of the release.** In the administrator login, do item 1 of step 1 of [the system install guide](system-install.md#step-1-fetch-and-read-the-installer), with `0.2.0` as the version. You now have `~/wideawake-release-0.2.0`, which sessions cannot write.
+**Your own copy of the release.** In the administrator login, paste this. It names the release's tag in full, because a branch with the same name would otherwise win:
+
+```bash
+cd ~ && /usr/bin/git init -q wideawake-release-0.2.0 && cd wideawake-release-0.2.0 && /usr/bin/git fetch -q https://github.com/where-is-brett/wideawake.git refs/tags/v0.2.0:refs/tags/v0.2.0 && /usr/bin/git checkout -q refs/tags/v0.2.0
+```
+
+You now have `~/wideawake-release-0.2.0`, which sessions cannot write.
 
 **Your three files.** In your sessions' account, write them into your project's folder. Put your own numbers and names in: `id -u` in that account prints the `uid`.
 
@@ -361,7 +384,7 @@ npx --no-install wrangler logout
 
 The phone shows `Registered. Your key's fingerprint:` and 20 characters. **This is the code that the installer of step 6 asks for. Keep the screen open.** If you close it, register again.
 
-Under it the phone says "Compare it with the fingerprint printed on the Mac." **Do not stop at comparing.** A session may have written what the Mac shows, so two screens that agree tell you nothing. Instead, you type this code from the phone into the installer, which works out the key's code itself.
+Under it the phone says "If the installer on the Mac asks for the code your phone shows, type this one in by hand." **Do not compare it with something on the Mac instead.** A session may have written what the Mac shows, so two screens that agree tell you nothing. The installer works out the key's code itself and holds yours against it.
 
 The code comes from the page that was deployed. If that page was ever not yours, replace the key too ([step 12](#12-replace-a-key-or-a-lost-phone-account-admin)).
 
@@ -510,9 +533,12 @@ This is the whole adapter. It replaces the one of the dashboard guide:
 import { join } from 'node:path';
 import { recordsAdapter } from 'wideawake/records';
 
-export const { timeZone, build, answers } = recordsAdapter({ id: 'shop', timeZone: 'Europe/Paris' });
-// The repository that holds the records. Without this line `wideawake answers` does not know where to read.
-export const defaultRepo = join(import.meta.dirname, '..', '..');
+export const { timeZone, build, answers, defaultRepo } = recordsAdapter({
+  id: 'shop',
+  timeZone: 'Europe/Paris',
+  // The repository that holds the records. Without this line `wideawake answers` does not know where to read.
+  defaultRepo: join(import.meta.dirname, '..', '..'),
+});
 ```
 
 If your records are in another repository, `defaultRepo` names it, such as `'/Users/owner/shop'`. The `id` is the project's `project:` in `wideawake.yaml`.
@@ -728,7 +754,7 @@ For a refusal the phone says **Not delivered**, and why.
 | `not-recorded <id> retired-key` | No key on this Mac is in force for that day, or the site still holds the old one because step 7 was not done again. See step 12 |
 | `not-recorded <id> not-on-main` | The page was built from a commit that is not on `main`. Build again, and answer again |
 | `not-recorded <id> before-display` | The answer's day is before the page's. Check the Mac's clock and the zone |
-| `not-recorded <id> behind` | The list was old. Build again, and answer again |
+| `not-recorded <id> behind` | The answer was given too long after the list it was made from. Build again, and answer again. The phone says so once `main` has a later commit, and not while another answer to the same question passes. With no later commit on `main`, check the Mac's clock and the zone |
 | `not-recorded <id> too-old` | More than seven days passed, or the answer's day is after the Mac's: check the clock and the zone. Answer again |
 | `not-recorded <id> outside-session` | The answer's day is outside the session it was signed in. Answer again |
 | `not-recorded <id> text` | The words are not one of the question's answers |
@@ -775,12 +801,17 @@ Except where the table says that it is not, the commit is on `main` by then, and
 
 On Wideawake's records a tap is offered only for a question that is all of these:
 
-- in an open brief of kind `piece`, whose records have no problem (`scripts/status --check` shows each one);
+- in an open brief of kind `piece`, whose own file has no fault in its form (`scripts/status --check` shows each one);
 - without a `Protected:` or a `Settles:` line;
-- in a brief with no text outside its questions that the card does not show;
+- in a brief whose title is its name and nothing more, such as `# opening-hours` or `# Opening hours`, and whose `stream` and `feature` are names with no other words;
+- in a brief with no other text outside its questions that the card does not show;
 - with an `Asked:` that is a real day.
 
 All others show on the page and are answered in a session. The reason: in the records, the words of one answer can carry other changes in the same landing, such as an agreed scope or a protected file, and the card does not show that yet.
+
+**These rules go by a brief's kind and lines, not by its meaning.** "Go live?" as a question in a brief of kind `piece` gets a tap.
+
+**They read only the brief itself, and not its other questions.** A sentence in another question, also one that your lead answered, or on a stream's page can say what your yes shall mean, and the card does not show it. Nor do they see a fault that only `scripts/status --check` finds, such as a feature that is not on the stream's page.
 
 A question dated a day that has not begun where you are can be tapped, but the tap is refused. Set `time_zone` in the project file.
 
@@ -794,6 +825,8 @@ This is the list for one Mac where your sessions run as `owner`. It is not a lis
 - Change the question on `main` by a direct commit after the command said `pass`. Seen.
 - Reword the question, or write other words than you signed, in the landing that answers it. Seen.
 - Put another change under the words of a real answer: a new rule, a removed line. Seen.
+- Say in another question or on another page what a yes shall mean. Not seen, and not on the card.
+- Land a truly signed answer late, by giving the commit an earlier date than the day it was made. Not seen.
 - Leave out `answers landed`, or say nothing of what it said. Seen once, for an answer that a run had picked up.
 - Use an answer to a small question as your go-ahead for a piece's design. Not seen.
 - Change the command itself, in `node_modules` or in your adapter. Not seen. The signed lines stay on `main`, so a clean copy with the same key list shows later which answers are real.
@@ -801,6 +834,8 @@ This is the list for one Mac where your sessions run as `owner`. It is not a lis
 - Write that you said yes, with no signature at all. Records are words, and words can be written.
 - Change the page's code before you deploy it, so that it shows one thing and signs another. [The look before a deploy](#2-make-the-answer-tables-account) reads the files that decide what is sent, and `npm ci` puts the package back. It does not see a change made between the look and the deploy, nor what stands outside the folder: a changed shell start file or `~/.npmrc` of `owner`'s, or the `node`, `npm` or `npx` that the shell finds, any of which can change what is run and what the look prints. And the first look takes the lock file's names and versions as they stand. If the page was ever not yours, replace the key too.
 - Hold back or delete an answer, or tell the phone a false result. This makes nothing count.
+
+The installer does not check that `owner` is a standard account. If `owner` is an administrator, it installs all the same, and what this page says about the list does not hold.
 
 One more thing goes the other way. **Any line on `main` that reads as the signed mark of a question ends every other answer to it**, also when that landing was refused or its signature is false. Nothing false is let in by it. A true answer is held up, and the person answers a new question.
 

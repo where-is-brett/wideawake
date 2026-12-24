@@ -121,9 +121,9 @@ describe('names that are not names', () => {
     file('f/a.jsonl', [
       asst({ id: 'm1', at: '2026-12-08T01:00:00Z', cwd: `${REPO}/.claude/worktrees/wt`, branch: 'piece/sk-live-9fq2xlp7rt4vw8zb3nc6' }),
       asst({ id: 'm2', at: '2026-12-08T01:00:00Z', cwd: `${REPO}/.claude/worktrees/ab12cd34ef56gh78ij90` }),
-      asst({ id: 'm3', at: '2026-12-08T01:00:00Z', cwd: `${REPO}/.claude/worktrees/by-mark-9b3519` }),
+      asst({ id: 'm3', at: '2026-12-08T01:00:00Z', cwd: `${REPO}/.claude/worktrees/some-name-0a1b2c` }),
     ]);
-    expect(run().pieces.map((p) => p.name).sort()).toEqual(['by-mark-9b3519', 'unnamed']);
+    expect(run().pieces.map((p) => p.name).sort()).toEqual(['some-name-0a1b2c', 'unnamed']);
   });
 
   it('a branch named "lead" in a worktree is not the lead\'s row', () => {

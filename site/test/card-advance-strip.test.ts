@@ -152,25 +152,16 @@ describe.each(MODES)('the strip, $mode', (m) => {
     expect(texts()).toEqual(['Sending "No, email only." in 60 sUndo']);
   });
 
-  it("answering off then on again: the strip's Undo is guarded afresh", async () => {
+  it("answering off then on again: the strip stays, and its Undo is not guarded anew", async () => {
     const r = await start();
     expect(await holdApi(1)).toEqual({ ok: true });
     await advance(5_000);
     expect(texts()).toEqual(['Sending "No, email only." for "Should the form ask for a phone number?" in 55 sUndo']);
     await refreshTo(r, answeringState({ answering: null }));
     await advance(2_000);
-    expect(strips()).toEqual([]);
+    expect(texts()).toHaveLength(1);
     await refreshTo(r, onState(m));
     expect(texts()).toHaveLength(1);
-    press(stripUndo());
-    await advance(0);
-    // Confirm sent it at once: held at the site, drawn as held.
-    expect(states()).toEqual([[ITEM, 'atSite']]);
-    await advance(598);
-    press(stripUndo());
-    await advance(0);
-    expect(states()).toEqual([[ITEM, 'atSite']]);
-    await advance(2);
     press(stripUndo());
     await advance(0);
     expect(states()).toEqual([[ITEM, 'undone']]);

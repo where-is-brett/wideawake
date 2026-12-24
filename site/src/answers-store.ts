@@ -1381,40 +1381,43 @@ export function d1AnswerStore(db: D1Like, verify: Reverify): AnswerStore {
     /**
      * Withdraws a try that was cancelled: one batch stamps the id used and withdrawn, only where it was unused, so it
      * cannot win against `keep`'s own stamp. A stored answer still inside the project's wait (D1's clock) with no receipt is
-     * deleted and the id stamped withdrawn (held-at-site). `held` when the answer stays stored, `withdrawn` when the id can no longer
-     * store one (withdrawn now, before, burned, or never issued).
+     * deleted and the id stamped withdrawn (held-at-site), also when it was stored only just ahead of the first stamp.
+     * `held` when the answer stays stored, `withdrawn` when the id can no longer store one (withdrawn now, before, burned,
+     * or never issued).
      */
     withdraw: (project, id, now) =>
       guarded<'held' | 'withdrawn' | Write>('guard', async (releases) => {
         if (!isStr(project, ID_RE) || !isStr(id, ANSWER_ID_RE) || !isStr(now, ISO_RE)) return 'guard';
         const stored = async () => (await first(q('SELECT 1 AS x FROM answers WHERE project = ? AND id = ?', project, id))) !== null;
-        if ((await issuedRead(project, id)) === null) return 'withdrawn';
-        if (await stored()) {
-          // A kept answer is deleted only while it is still held at the site: inside the project's wait, on D1's clock as
-          // the batch runs, with no receipt and not let go. The id is then stamped withdrawn, so a repost is refused.
-          const pulled = await guardedBatch(
+        // Issued ids are forgotten after some days, a stored answer is not.
+        if ((await issuedRead(project, id)) === null) return (await stored()) ? 'held' : 'withdrawn';
+        if (!(await stored())) {
+          const done = await guardedBatch(
             db,
-            [
-              q(`DELETE FROM answers WHERE id = ? AND project = ? AND at > ${holdEdge('answers.project')} AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = answers.id)${notLetGo(releases, 'answers.id')}`, id, project),
-              q(`UPDATE issued SET withdrawn_at = ? WHERE answer = ? AND project = ? AND used_at IS NOT NULL AND withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM answers WHERE id = ? AND project = ?)${notLetGo(releases, 'issued.answer')}`, now, id, project, id, project),
-            ],
-            q('SELECT 1 AS ok FROM issued WHERE answer IS ? AND project IS ? AND withdrawn_at IS NOT NULL', id, project),
+            [q('UPDATE issued SET used_at = ?, withdrawn_at = ? WHERE answer = ? AND project = ? AND used_at IS NULL', now, now, id, project)],
+            q('SELECT 1 AS ok FROM issued WHERE answer IS ? AND project IS ? AND used_at IS NOT NULL', id, project),
           );
-          if (pulled === 'guard') return 'guard';
-          if (await stored()) return 'held';
-          const gone = await issuedRead(project, id);
-          if (gone !== null && (gone.withdrawnAt ?? null) !== null) return 'withdrawn';
-          return 'read-back';
+          if (done === 'guard') return 'guard';
+          // From here on nothing can store it. An answer stored just ahead of the stamp is taken back as any stored one is.
+          if (!(await stored())) {
+            const after = await issuedRead(project, id);
+            return after !== null && after.usedAt !== null ? 'withdrawn' : 'read-back';
+          }
         }
-        const done = await guardedBatch(
+        // A kept answer is deleted only while it is still held at the site: inside the project's wait, on D1's clock as
+        // the batch runs, with no receipt and not let go. The id is then stamped withdrawn, so a repost is refused.
+        const pulled = await guardedBatch(
           db,
-          [q('UPDATE issued SET used_at = ?, withdrawn_at = ? WHERE answer = ? AND project = ? AND used_at IS NULL', now, now, id, project)],
-          q('SELECT 1 AS ok FROM issued WHERE answer IS ? AND project IS ? AND used_at IS NOT NULL', id, project),
+          [
+            q(`DELETE FROM answers WHERE id = ? AND project = ? AND at > ${holdEdge('answers.project')} AND NOT EXISTS (SELECT 1 FROM answer_receipts r WHERE r.answer = answers.id)${notLetGo(releases, 'answers.id')}`, id, project),
+            q(`UPDATE issued SET withdrawn_at = ? WHERE answer = ? AND project = ? AND used_at IS NOT NULL AND withdrawn_at IS NULL AND NOT EXISTS (SELECT 1 FROM answers WHERE id = ? AND project = ?)${notLetGo(releases, 'issued.answer')}`, now, id, project, id, project),
+          ],
+          q('SELECT 1 AS ok FROM issued WHERE answer IS ? AND project IS ? AND withdrawn_at IS NOT NULL', id, project),
         );
-        if (done === 'guard') return 'guard';
+        if (pulled === 'guard') return 'guard';
         if (await stored()) return 'held';
-        const after = await issuedRead(project, id);
-        if (after !== null && after.usedAt !== null) return 'withdrawn';
+        const gone = await issuedRead(project, id);
+        if (gone !== null && (gone.withdrawnAt ?? null) !== null) return 'withdrawn';
         return 'read-back';
       }),
 

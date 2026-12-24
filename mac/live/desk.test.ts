@@ -2,9 +2,10 @@
 // made up. After every test `finish` holds what always must be so: a phone shows what is stored, no reply was posted
 // before its hash was on the disk, whatever waits has a reason `state` shows, no text is in the log, and after `close`
 // no copy and no slot are left.
-import { CARD_ONLY_LINE, CUT_LINE } from './desk.ts';
+import { CARD_ONLY_LINE, CLOSE_WAIT_MS, CUT_LINE } from './desk.ts';
 import { offerOf } from './offer.ts';
 import { offerHash, replyHash } from './record.ts';
+import { slotsOf } from './slots.ts';
 import { firstMessage, nextMessage } from './told.ts';
 import type { CardLine } from './told.ts';
 import { CHAT, DAY, ERROR_WORDS, HOUR, MINUTE, SECOND, START, TODAY, deskWorld } from './desk-world.ts';
@@ -280,6 +281,7 @@ describe('beginning a reply', () => {
   test('a copy that cannot be started counts as one that died: nothing marked, and a later fetch tries again', async () => {
     const h = await world();
     h.startThrows = true;
+    h.allowCold = 'the line was written and the program could not be started';
     h.allowWaiting = 'the copy could not be started';
     const id = await h.say('Is the kettle on?');
     expect(h.state_of(id)).toEqual(['waiting', null]);
@@ -500,7 +502,7 @@ describe('what a phone shows is what is stored', () => {
     expect(h.shownAt(h.started()[0]!.reply)).not.toContain('some');
     copy.finish();
     await h.settle();
-    expect(stored(h)).toBe('Write to [left out] today.');
+    expect(stored(h)).toBe('Write to [address left out] today.');
   });
 
   test('a barred character is taken out of both', async () => {
@@ -1281,6 +1283,82 @@ describe('200 replies a day', () => {
     expect(h.copies).toHaveLength(2);
   });
 
+  test('a reply that is told and stopped counts as one that is stored, also over a new start', async () => {
+    const h = await world();
+    h.allowCold = 'a program that ends takes its copy along';
+    /** Told, and stopped after its first words; false where no copy was told. */
+    const stopped = async (n: number): Promise<boolean> => {
+      const copies = h.copies.length;
+      await h.say(`Question ${n}?`);
+      if (h.copies.length === copies) return false;
+      h.copy().used(90_000, 10);
+      h.copy().words('The kettle ');
+      await h.pass(SECOND);
+      await h.stop();
+      return true;
+    };
+    let told = 0;
+    for (let n = 1; n <= 120; n++) if (await stopped(n)) told++;
+    await h.restart();
+    for (let n = 121; n <= 260; n++) if (await stopped(n)) told++;
+    expect([told, h.cuts]).toEqual([200, 200]);
+    expect(h.state().model).toEqual({ ok: false, why: 'other', until: null });
+    await h.restart();
+    expect(h.state().model).toEqual({ ok: false, why: 'other', until: null });
+    expect(h.copies).toHaveLength(200);
+  });
+
+  for (const [name, end] of [
+    ['out of time', (h: World) => h.pass(3 * MINUTE)],
+    ['whose copy died', async (h: World) => {
+      h.copy().die();
+      await h.settle();
+    }],
+    ['that ends without a word', async (h: World) => {
+      h.copy().finish();
+      await h.settle();
+    }],
+    ['that the desk closes on', async (h: World) => {
+      await h.desk.close();
+      h.closedByTest = true;
+    }],
+  ] as [string, (h: World) => Promise<void>][]) {
+    test(`a reply ${name} counts one`, async () => {
+      const h = await world();
+      h.allowWaiting = 'its copy ended';
+      await begun(h);
+      expect(h.cuts).toBe(0);
+      await end(h);
+      expect([h.cuts, h.replies()]).toEqual([1, []]);
+    });
+  }
+
+  test('a stop before the copy is told counts nothing', async () => {
+    const h = await world();
+    h.slowEnd = true;
+    const { copy } = await answered(h);
+    // Another model: the new copy waits for the old one to be gone.
+    await h.say('And the toaster?', CHAT, { model: 'm-2' });
+    h.allowCold = 'the new copy was given up before the old one was gone';
+    await h.stop();
+    copy.leave();
+    await h.settle();
+    expect([h.cuts, h.copies.length]).toEqual([0, 1]);
+  });
+
+  test('a reply stored counts one and not two, and so does one the site refuses', async () => {
+    const h = await world();
+    spent(h, 197);
+    await answered(h);
+    h.site.refuse.add('reply');
+    await answered(h, 'And the toaster?', OTHER);
+    expect(h.cuts).toBe(0);
+    expect(h.state().model).toEqual({ ok: true });
+    h.site.refuse.delete('reply');
+    await answered(h, 'And the third?', THIRD);
+    expect([h.cuts, h.state().model]).toEqual([0, { ok: false, why: 'other', until: null }]);
+  });
+
   test('the day is the project\'s own: after its midnight what waits is answered', async () => {
     const h = await world();
     spent(h, 200);
@@ -1648,7 +1726,7 @@ describe('what a copy is told, and the card it offers', () => {
     await h.say(newer);
     const text = `Here.${block(cardWords('make the button green'))}`;
     await h.answer(text);
-    const offer = offerOf(text, { waiting: [], said: [older, newer], cards: [] }).card as { words: string };
+    const offer = offerOf(text, { waiting: [], said: [older, newer], cards: [], own: [] }).card as { words: string };
     expect(card(h).words).toBe(offer.words);
   });
 
@@ -1789,6 +1867,15 @@ describe('closing', () => {
   });
 });
 
+test('what throws in a step the desk waits for is logged and handed on', async () => {
+  const h = await world();
+  h.sendThrows = (m) => m.t === 'start';
+  h.allowWaiting = 'the desk\'s owner closes it';
+  await h.say('Is the kettle on?');
+  expect([h.log, h.failures.map((e) => (e as Error).message)]).toEqual([['a step of the desk failed'], [`${ERROR_WORDS}: the line is broken`]]);
+  h.sendThrows = null;
+});
+
 describe('the log', () => {
   test('holds no error\'s own words, whatever fails', async () => {
     const h = await world();
@@ -1797,6 +1884,7 @@ describe('the log', () => {
     await h.say('Is the kettle on?');
     h.key = 'ok';
     h.startThrows = true;
+    h.allowCold = 'the line was written and the program could not be started';
     await h.pass(MINUTE);
     h.startThrows = false;
     h.site.down = true;
@@ -2591,5 +2679,1022 @@ describe('writes that fail at the site, answers of a wrong form, and copies that
     await h.pass(SECOND);
     expect(h.posted).toHaveLength(7);
     expect(h.log.filter((l) => l.startsWith('the site took a reply'))).toEqual(['the site took a reply after 5 tries']);
+  });
+});
+
+// `finish` holds the two values among the texts no line of the log may hold.
+describe("the Mac's own key values", () => {
+  test('a reply that holds one, the id or the secret, leaves without it', async () => {
+    const h = await world();
+    await begun(h);
+    const [id, secret] = h.own;
+    await h.answer(`The id is ${id} and the secret is ${secret.toUpperCase()} today.`);
+    expect(h.replies()[0]!.text).toBe('The id is [key left out] and the secret is [key left out] today.');
+    expect(h.shownAt(h.replies()[0]!.id)).toBe(h.replies()[0]!.text);
+  });
+
+  test('a card whose text holds one is left out', async () => {
+    for (const field of ['words', 'settles', 'reason'] as const) {
+      const h = await world();
+      const secret = h.own[1];
+      const message = field === 'words' ? `Keep ${secret} at hand.` : 'Make the button green.';
+      await begun(h, message);
+      const offer = cardWords(message);
+      if (field === 'settles') offer.settles = [`Use ${secret}`];
+      if (field === 'reason') offer.reason = `For ${secret}`;
+      await h.answer(`Shall I put it?${block(offer)}`);
+      expect(h.cards()).toEqual([]);
+      expect(h.log).toContain('a card was left out: screened');
+    }
+  });
+});
+
+describe('slots over two projects', () => {
+  /** Two projects' desks over the real slots, three in all, and time that passes for both at once. */
+  async function two() {
+    let first: World | undefined;
+    const join = slotsOf(3, () => first?.ticks() ?? 0);
+    const a = await world({ slots: join });
+    first = a;
+    const b = await world({ slots: join });
+    // What one desk does may set the other to work.
+    const settle = async (): Promise<void> => {
+      for (const h of [a, b, a]) await h.settle();
+    };
+    /** `b` is looked at first, so that no row is passed by the order of the looks. */
+    const pass = async (ms: number): Promise<void> => {
+      for (const h of [a, b]) h.advance(ms);
+      for (const h of [b, a]) h.desk.look();
+      await settle();
+    };
+    const run = async (ms: number): Promise<void> => {
+      for (let left = ms; left > 0; left -= SECOND) await pass(Math.min(SECOND, left));
+    };
+    /** A third project whose copies are all at work, taking `n` slots. */
+    const others = (n: number) => {
+      const slots = join({ quietFor: () => null, giveWay: () => {} });
+      for (let i = 0; i < n; i++) expect(slots.take()).toBe(true);
+      return slots;
+    };
+    return { a, b, settle, pass, run, others };
+  }
+  const ended = (...of: { copy: { ended: boolean } }[]): boolean[] => of.map((t) => t.copy.ended);
+
+  test('the look once a second asks `could`, and takes no slot to give it back', async () => {
+    const h = await world();
+    h.slots.others = 3;
+    await h.say('Is the kettle on?');
+    const [takes, coulds] = [h.slots.takes, h.slots.coulds];
+    await h.run(5 * SECOND);
+    expect(h.slots.takes).toBe(takes);
+    expect(h.slots.coulds - coulds).toBeGreaterThanOrEqual(5);
+    h.slots.others = 2;
+    await h.pass(SECOND);
+    await h.answer('It is on.');
+  });
+
+  test('with nobody in line no quiet copy gives way', async () => {
+    const { a, b, run } = await two();
+    const one = await answered(b);
+    const second = await answered(a);
+    const third = await answered(a, 'And the toaster?', OTHER);
+    await run(4 * MINUTE);
+    expect(ended(one, second, third)).toEqual([false, false, false]);
+  });
+
+  test('none gives way under one minute, and at one minute the longest quiet one of both projects', async () => {
+    const { a, b, pass, run, settle } = await two();
+    const oldest = await answered(b);
+    await pass(SECOND);
+    const second = await answered(a, 'About the toaster.', OTHER);
+    const third = await answered(a, 'About the third.', THIRD);
+    await a.say('About the fourth.', FOURTH);
+    await settle();
+    expect(a.state().line).toEqual([FOURTH]);
+    await run(MINUTE - SECOND - 1);
+    expect(ended(oldest, second, third)).toEqual([false, false, false]);
+    await pass(1);
+    expect(ended(oldest, second, third)).toEqual([true, false, false]);
+    expect(a.copy(FOURTH).said).toHaveLength(1);
+    // One was in line: no second copy ends.
+    await run(10 * SECOND);
+    expect(ended(second, third)).toEqual([false, false]);
+    await a.answer('It is so.', FOURTH);
+  });
+
+  test('no copy gives way during a reply, and one does a minute after', async () => {
+    const { a, b, run, settle } = await two();
+    const one = await begun(b);
+    const second = await begun(a, 'About the toaster.', OTHER);
+    const third = await begun(a, 'About the third.', THIRD);
+    await a.say('About the fourth.', FOURTH);
+    for (let i = 0; i < 4; i++) {
+      await run(30 * SECOND);
+      for (const t of [one, second, third]) t.copy.words('more ');
+    }
+    await settle();
+    expect(ended(one, second, third)).toEqual([false, false, false]);
+    expect(a.state().line).toEqual([FOURTH]);
+    await b.answer('It is on.');
+    await a.answer('It is off.', OTHER);
+    await a.answer('It is so.', THIRD);
+    await run(MINUTE);
+    expect([one, second, third].filter((t) => t.copy.ended)).toHaveLength(1);
+    await a.answer('So it is.', FOURTH);
+  });
+
+  test('no copy gives way while words stand in the field', async () => {
+    const { a, b, run } = await two();
+    const one = await answered(b);
+    const second = await answered(a, 'About the toaster.', OTHER);
+    const third = await answered(a, 'About the third.', THIRD);
+    await a.say('About the fourth.', FOURTH);
+    for (let i = 0; i < 6; i++) {
+      await b.typing();
+      await a.typing(OTHER);
+      await a.typing(THIRD);
+      await run(30 * SECOND);
+    }
+    expect(ended(one, second, third)).toEqual([false, false, false]);
+    await run(35 * SECOND);
+    expect([one, second, third].filter((t) => t.copy.ended)).toHaveLength(1);
+    await a.answer('It is so.', FOURTH);
+  });
+
+  test('with two in line two give way, the longest quiet first, and no third', async () => {
+    const { a, b, pass, run, settle } = await two();
+    const quiet = [];
+    for (const chat of [CHAT, OTHER, THIRD]) {
+      quiet.push(await answered(a, `About ${chat}.`, chat));
+      await pass(SECOND);
+    }
+    await run(MINUTE);
+    await b.say('Is the door shut?');
+    await settle();
+    expect(ended(...quiet)).toEqual([true, false, false]);
+    await b.say('Is the gate shut?', OTHER);
+    await settle();
+    expect(ended(...quiet)).toEqual([true, true, false]);
+    await run(10 * SECOND);
+    expect(ended(...quiet)).toEqual([true, true, false]);
+    await b.answer('It is.');
+    await b.answer('It is too.', OTHER);
+  });
+
+  test('with one in line in each project two give way, and both begin', async () => {
+    const { a, b, run, settle } = await two();
+    const quiet = [];
+    for (const chat of [CHAT, OTHER, THIRD]) quiet.push(await answered(a, `About ${chat}.`, chat));
+    await b.say('Is the door shut?');
+    await a.say('About the fourth.', FOURTH);
+    await settle();
+    await run(MINUTE + 5 * SECOND);
+    expect(quiet.filter((t) => t.copy.ended)).toHaveLength(2);
+    expect([b.copy().said.length, a.copy(FOURTH).said.length]).toEqual([1, 1]);
+    await b.answer('It is.');
+    await a.answer('It is so.', FOURTH);
+  });
+
+  test('the next message where a copy gave way gets the whole chat so far, nothing lost and nothing sent twice', async () => {
+    const { a, b, pass, run, settle } = await two();
+    const first = await answered(a, 'First question.', CHAT, 'First answer.');
+    await pass(SECOND);
+    await answered(a, 'About the toaster.', OTHER);
+    await answered(a, 'About the third.', THIRD);
+    await run(MINUTE);
+    await b.say('Is the door shut?');
+    await settle();
+    expect(first.copy.ended).toBe(true);
+    await b.answer('It is.');
+    await pass(SECOND);
+    const next = await a.say('Second question.');
+    await settle();
+    const fresh = a.copy();
+    expect(fresh).not.toBe(first.copy);
+    expect([first.copy.said.length, fresh.said.length]).toEqual([1, 1]);
+    expect(fresh.said[0]).toContain('First question.');
+    expect(fresh.said[0]).toContain('First answer.');
+    expect(fresh.said[0]!.endsWith('to answer now:\n\nSecond question.')).toBe(true);
+    await a.answer('Second answer.');
+    expect(a.replies(CHAT).map((r) => r.text)).toEqual(['First answer.', 'Second answer.']);
+    expect(a.message(next).tries).toBe(1);
+  });
+
+  test('a copy that gives way and is slow to go: one ends, and the message is answered once it is gone', async () => {
+    const { a, b, run, settle } = await two();
+    a.slowEnd = true;
+    const quiet = [];
+    for (const chat of [CHAT, OTHER, THIRD]) quiet.push(await answered(a, `About ${chat}.`, chat));
+    await run(MINUTE);
+    b.allowWaiting = 'the slot is on its way';
+    const id = await b.say('Is the door shut?');
+    await settle();
+    await run(5 * SECOND);
+    expect(quiet.filter((t) => t.copy.ended)).toHaveLength(1);
+    expect(b.copies).toHaveLength(0);
+    quiet.find((t) => t.copy.ended)!.copy.leave();
+    await settle();
+    await run(SECOND);
+    b.allowWaiting = null;
+    expect(b.copies).toHaveLength(1);
+    await b.answer('It is.');
+    expect(b.state_of(id)).toEqual(['answered', null]);
+    expect(quiet.filter((t) => t.copy.ended)).toHaveLength(1);
+  });
+
+  for (const how of ['leave', 'fail'] as const) {
+    test(`a copy replaced by another is waited for (\`${how}\`): no second one beside it`, async () => {
+      const h = await world();
+      h.slowEnd = true;
+      const { copy } = await answered(h);
+      h.advance(SECOND);
+      h.allowWaiting = 'the copy before is not yet gone';
+      await h.say('With another model?', CHAT, { model: 'm-2' });
+      expect([copy.ended, h.copies.length, h.started().length]).toEqual([true, 1, 1]);
+      expect(h.starts.filter((e) => e.t === 'cold')).toHaveLength(2);
+      copy[how]();
+      await h.settle();
+      h.allowWaiting = null;
+      expect(h.copies).toHaveLength(2);
+      expect(h.copy().said).toHaveLength(1);
+      await h.answer('It is.');
+    });
+  }
+
+  test('the lead unset while the copy before is not yet gone: no copy starts, and the message waits', async () => {
+    const h = await world();
+    h.slowEnd = true;
+    const { copy } = await answered(h);
+    h.advance(SECOND);
+    h.allowWaiting = 'the copy before is not yet gone';
+    const id = await h.say('With another model?', CHAT, { model: 'm-2' });
+    h.lead = null;
+    h.desk.leadChanged();
+    copy.leave();
+    await h.settle();
+    h.allowCold = 'the new copy was given up before the old one was gone';
+    h.allowWaiting = null;
+    expect([h.copies.length, h.slots.held, h.state_of(id)]).toEqual([1, 0, ['waiting', null]]);
+  });
+
+  test('a stop while the copy before is not yet gone: no copy starts, and the slot is free only then', async () => {
+    const h = await world();
+    h.slowEnd = true;
+    const { copy } = await answered(h);
+    h.advance(SECOND);
+    h.allowWaiting = 'the copy before is not yet gone';
+    const id = await h.say('With another model?', CHAT, { model: 'm-2' });
+    await h.stop();
+    h.allowCold = 'the new copy was given up before the old one was gone';
+    h.allowWaiting = null;
+    expect(h.state_of(id)).toEqual(['stopped', 'stop']);
+    // Nothing of the reply had begun on the phones.
+    expect(h.sent.filter((m) => m.t === 'stopped')).toEqual([]);
+    copy.leave();
+    await h.settle();
+    expect([h.copies.length, h.slots.held]).toEqual([1, 0]);
+  });
+
+  test('a long line in one project and a single chat in the other: the single chat has the second free slot', async () => {
+    const { a, b, pass, others } = await two();
+    const third = others(3);
+    for (const chat of [CHAT, OTHER, THIRD]) {
+      await a.say(`About ${chat}.`, chat);
+      await pass(SECOND);
+    }
+    await b.say('Is the door shut?');
+    const living = (): number[] => [a.live().length, b.live().length];
+    expect(living()).toEqual([0, 0]);
+    const seen = [];
+    for (let i = 0; i < 3; i++) {
+      third.free();
+      await pass(SECOND);
+      seen.push(living());
+    }
+    expect(seen).toEqual([[1, 0], [1, 1], [2, 1]]);
+    await a.answer('One.', CHAT);
+    await b.answer('It is.');
+    await a.answer('Two.', OTHER);
+  });
+
+  test('a fetch that takes 4 seconds after a yes keeps it, and that desk is served', async () => {
+    const { a, b, pass, run, settle, others } = await two();
+    const third = others(3);
+    await a.say('Is the kettle on?');
+    await pass(SECOND);
+    await b.say('Is the door shut?');
+    const release = a.site.hold('waiting');
+    third.free();
+    await run(4 * SECOND);
+    release();
+    await settle();
+    expect([a.copies.length, b.copies.length]).toEqual([1, 0]);
+    await a.answer('It is on.');
+    third.free();
+    await run(2 * SECOND);
+    await b.answer('It is.');
+  });
+
+  for (const [n, most] of [[20, true], [19, false]] as const) {
+    test(`a project at ${n} cold starts ${most ? 'keeps its quiet copies, and the running one answers' : 'gives way as before'}`, async () => {
+      const { a, b, pass, run, settle } = await two();
+      // With the three starts below this makes ${n}.
+      b.record(...Array.from({ length: n - 3 }, () => ({ t: 'cold' as const, day: TODAY })));
+      const quiet = [];
+      for (const chat of [CHAT, OTHER, THIRD]) {
+        quiet.push(await answered(b, `About ${chat}.`, chat));
+        await pass(SECOND);
+      }
+      await run(MINUTE);
+      // At the site, and its own desk has not yet taken it on: `a` asks for a slot first.
+      const more = await b.sayOnly('And now?');
+      await a.say('Is the kettle on?');
+      await settle();
+      // At 19 the copy goes to `a`, and another gives way for the fresh one that the message then needs.
+      expect(ended(...quiet)).toEqual([!most, !most, false]);
+      expect([quiet[0]!.copy.said.length, b.copies.length, a.copies.length]).toEqual(most ? [2, 3, 0] : [1, 4, 1]);
+      await b.answer('Still on.');
+      expect(b.state_of(more)).toEqual(['answered', null]);
+      if (!most) await a.answer('It is on.');
+    });
+  }
+
+  test('a quiet copy with a message waiting answers it, and another gives way for a new chat\'s older one', async () => {
+    const { a, pass, run, settle } = await two();
+    // With three starts below this makes nineteen: the fourth chat's is the last of the day.
+    a.record(...Array.from({ length: 16 }, () => ({ t: 'cold' as const, day: TODAY })));
+    const quiet = [];
+    for (const chat of [CHAT, OTHER, THIRD]) {
+      quiet.push(await answered(a, `About ${chat}.`, chat));
+      await pass(SECOND);
+    }
+    await run(MINUTE);
+    const fresh = await a.sayOnly('About the fourth.', FOURTH);
+    a.advance(SECOND);
+    const more = await a.sayOnly('And now?');
+    a.desk.heard({ t: 'waiting' });
+    await settle();
+    expect(ended(...quiet)).toEqual([false, true, false]);
+    expect(quiet[0]!.copy.said).toHaveLength(2);
+    expect(a.starts.filter((e) => e.t === 'cold')).toHaveLength(4);
+    await a.answer('It is so.', FOURTH);
+    await a.answer('Still on.');
+    expect([a.state_of(fresh), a.state_of(more)]).toEqual([['answered', null], ['answered', null]]);
+  });
+
+  test('a project whose site calls take 6 seconds keeps its place, though the other always has a chat in line', async () => {
+    const { a, b, pass, run, settle, others } = await two();
+    const third = others(3);
+    await a.say('Is the kettle on?');
+    await pass(SECOND);
+    await b.say('Is the door shut?');
+    await b.say('Is the gate shut?', OTHER);
+    const release = a.site.hold('waiting');
+    third.free();
+    await run(6 * SECOND);
+    release();
+    await settle();
+    expect([a.copies.length, b.copies.length]).toEqual([1, 0]);
+    await a.answer('It is on.');
+    third.free();
+    await run(2 * SECOND);
+    third.free();
+    await run(2 * SECOND);
+    await b.answer('It is.');
+    await b.answer('It is too.', OTHER);
+  });
+
+  test('a project that asked and is gone holds nothing up', async () => {
+    const { a, b, run, others } = await two();
+    const third = others(3);
+    await a.say('Is the kettle on?');
+    await b.say('Is the door shut?');
+    await a.desk.close();
+    a.closedByTest = true;
+    third.free();
+    await run(3 * SECOND);
+    expect([a.copies.length, b.copies.length]).toEqual([0, 1]);
+    await b.answer('It is.');
+  });
+
+  test('two desks look once a second for an hour with no slot free, then one comes: taken within two seconds, and no fetch in vain', { timeout: 60_000 }, async () => {
+    const { a, b, pass, run, settle, others } = await two();
+    const third = others(3);
+    await a.say('Is the kettle on?');
+    await pass(SECOND);
+    await b.say('Is the door shut?');
+    const fetches = (): number[] => [a.site.count('waiting'), b.site.count('waiting')];
+    const start = fetches();
+    // Waited for only where a look set something going: waiting out 7,200 idle looks takes longer than a row may.
+    const done = (): number => a.site.calls.length + a.sent.length + b.site.calls.length + b.sent.length;
+    for (let s = 0; s < HOUR / SECOND; s++) {
+      const before = done();
+      for (const h of [a, b]) h.advance(SECOND);
+      for (const h of [b, a]) h.desk.look();
+      if (done() !== before) await settle();
+    }
+    // Once a minute and no more, and once at midnight.
+    for (const [i, n] of fetches().entries()) expect(n - start[i]!).toBeLessThanOrEqual(61);
+    expect([a.copies.length, b.copies.length]).toEqual([0, 0]);
+    const before = fetches();
+    third.free();
+    await run(2 * SECOND);
+    expect([a.copies.length, b.copies.length]).toEqual([1, 0]);
+    expect(fetches().map((n, i) => n - before[i]!)).toEqual([1, 0]);
+    await a.answer('It is on.');
+    third.free();
+    await run(3 * SECOND);
+    await b.answer('It is.');
+  });
+});
+
+describe('a copy that is slow to go', () => {
+  /** A chat whose copy was ended for one of another model, and is not yet gone: the new one is not yet told. */
+  async function replaced() {
+    const h = await world();
+    h.slowEnd = true;
+    const { copy } = await answered(h);
+    h.advance(SECOND);
+    h.allowWaiting = 'the copy before is not yet gone';
+    const id = await h.say('With another model?', CHAT, { model: 'm-2' });
+    return { h, old: copy, id };
+  }
+  const said = (h: World, t: 'start' | 'stopped') => h.sent.filter((m) => m.t === t);
+
+  test('the new copy has its 3 minutes and its 10 from when it is told', async () => {
+    const { h, old } = await replaced();
+    await h.pass(170 * SECOND);
+    h.slowEnd = false;
+    old.leave();
+    await h.settle();
+    h.allowWaiting = null;
+    const fresh = h.copy();
+    expect(fresh.said).toHaveLength(1);
+    for (let i = 0; i < 4; i++) {
+      await h.pass(140 * SECOND);
+      fresh.words('more ');
+      await h.settle();
+    }
+    await h.pass(40 * SECOND - 1);
+    expect(h.stoppedSeen()).toEqual([]);
+    await h.pass(1);
+    expect(h.stoppedSeen().map((s) => s.why)).toEqual(['time']);
+  });
+
+  test('what throws once the old one is gone is logged and handed on', async () => {
+    const { h, old } = await replaced();
+    h.sendThrows = (m) => m.t === 'start';
+    old.leave();
+    await h.settle();
+    expect([h.log, h.failures.map((e) => (e as Error).message)]).toEqual([['a step of the desk failed'], [`${ERROR_WORDS}: the line is broken`]]);
+    h.sendThrows = null;
+  });
+
+  test('a reply not yet told says nothing on the phones: not at a new line, not when its time runs out', async () => {
+    const { h, id } = await replaced();
+    h.desk.opened();
+    await h.settle();
+    expect(said(h, 'start')).toHaveLength(1);
+    await h.pass(3 * MINUTE);
+    expect([h.state_of(id), said(h, 'stopped')]).toEqual([['stopped', 'time'], []]);
+    h.allowWaiting = null;
+    h.allowCold = 'the new copy was given up before the old one was gone';
+  });
+
+  test('nor when the record takes no more', async () => {
+    const { h } = await replaced();
+    h.failStarts = true;
+    await h.say('And the toaster?', OTHER);
+    expect([h.state().model.ok, said(h, 'stopped')]).toEqual([false, []]);
+    h.allowCold = 'the new copy was given up before the old one was gone';
+  });
+
+  test('one that dies while it is started: its slot is free only when it is gone', async () => {
+    const h = await world();
+    h.slowEnd = true;
+    h.atStart = (c) => c.die('crash');
+    h.allowWaiting = 'the copy dies';
+    await h.say('Is the kettle on?');
+    h.atStart = null;
+    expect([h.copies.length, h.copy().ended, h.slots.held]).toEqual([1, true, 1]);
+    h.copy().leave();
+    await h.settle();
+    expect(h.slots.held).toBe(0);
+  });
+
+  test('one that dies as its chat\'s message is read, then a stop: the slot is free only when it is gone', async () => {
+    const h = await world();
+    h.slowEnd = true;
+    const { copy } = await answered(h);
+    h.advance(SECOND);
+    const release = h.site.hold('read', 'after');
+    h.allowWaiting = '`read` is under way';
+    await h.say('And now?');
+    copy.die();
+    await h.settle();
+    await h.stop();
+    release();
+    await h.settle();
+    h.allowWaiting = null;
+    expect([h.copies.length, h.slots.held]).toEqual([1, 1]);
+    copy.leave();
+    await h.settle();
+    expect(h.slots.held).toBe(0);
+  });
+
+  for (const goes of [true, false]) {
+    test(`\`close\` waits for a process it ended: over ${goes ? 'once it is gone' : 'after 5 seconds though it is not gone'}`, async () => {
+      expect(CLOSE_WAIT_MS).toBe(5_000);
+      const h = await world();
+      h.slowEnd = true;
+      const { copy } = await answered(h);
+      // Ended before the closing, or by it: waited for all the same.
+      if (goes) h.desk.giveWay();
+      let over = false;
+      const closing = h.desk.close().then(() => void (over = true));
+      h.closedByTest = true;
+      await h.settle();
+      expect([copy.ended, over]).toEqual([true, false]);
+      if (goes) copy.leave();
+      else {
+        h.advance(CLOSE_WAIT_MS - 1);
+        await h.settle();
+        expect(over).toBe(false);
+        h.advance(1);
+      }
+      await h.settle();
+      expect(over).toBe(true);
+      await closing;
+    });
+  }
+});
+
+describe('a pause, and another chat', () => {
+  test('a reply of another chat that ends during a pause does not begin the pause anew', async () => {
+    const h = await world();
+    h.allowWaiting = 'a pause';
+    const first = await begun(h);
+    await begun(h, 'And the toaster?', OTHER);
+    const until = new Date(START + HOUR).toISOString();
+    first.copy.die('used-up', until);
+    await h.settle();
+    await h.answer('It is off.', OTHER);
+    expect(h.state().model).toEqual({ ok: false, why: 'used-up', until });
+  });
+});
+
+describe('`busy`', () => {
+  /** Each held call is let go at the end of its test, so that a row that fails can still close its desk. */
+  const releases: (() => void)[] = [];
+  afterEach(() => {
+    for (const release of releases.splice(0)) release();
+  });
+
+  test('not once closed, though a reply is still on its way to the site', async () => {
+    const h = await world();
+    const release = h.site.hold('reply');
+    releases.push(release);
+    await answered(h);
+    expect(h.desk.busy()).toBe(true);
+    const closing = h.desk.close();
+    h.closedByTest = true;
+    expect(h.desk.busy()).toBe(false);
+    release();
+    await closing;
+  });
+
+  test('from the reading of a message until the site has its reply, and not for a quiet copy', async () => {
+    const h = await world();
+    expect(h.desk.busy()).toBe(false);
+    const read = h.site.hold('read', 'after');
+    releases.push(read);
+    h.allowWaiting = '`read` is under way';
+    await h.say('Is the kettle on?');
+    expect(h.desk.busy()).toBe(true);
+    read();
+    await h.settle();
+    h.allowWaiting = null;
+    expect(h.desk.busy()).toBe(true);
+    const reply = h.site.hold('reply');
+    releases.push(reply);
+    await h.answer('It is on.');
+    expect(h.desk.busy()).toBe(true);
+    reply();
+    await h.settle();
+    expect(h.desk.busy()).toBe(false);
+  });
+
+  test('for one minute while the site does not take a reply, though another chat is quiet; it is taken when it can be', async () => {
+    const h = await world();
+    await answered(h, 'And the toaster?', OTHER);
+    h.site.fail.add('reply');
+    const { id } = await answered(h);
+    await h.run(59 * SECOND, SECOND);
+    expect(h.desk.busy()).toBe(true);
+    await h.pass(SECOND);
+    expect(h.desk.busy()).toBe(false);
+    await h.run(HOUR, MINUTE);
+    expect([h.desk.busy(), h.message(id).state]).toEqual([false, 'waiting']);
+    h.site.fail.delete('reply');
+    await h.pass(30 * SECOND);
+    expect([h.desk.busy(), h.message(id).state]).toEqual([false, 'answered']);
+  });
+
+  test('not for a chat in line, for a stop\'s mark, after a copy\'s death or after `close`', async () => {
+    const h = await world();
+    h.slots.others = 3;
+    await h.say('Is the kettle on?');
+    expect(h.desk.busy()).toBe(false);
+    h.slots.others = 0;
+    await h.pass(SECOND);
+    expect(h.desk.busy()).toBe(true);
+    h.allowWaiting = 'the mark is not yet taken, and a copy dies';
+    h.site.fail.add('stopped');
+    await h.stop();
+    expect(h.desk.busy()).toBe(false);
+    const dying = await begun(h, 'And the toaster?', OTHER);
+    expect(h.desk.busy()).toBe(true);
+    dying.copy.die();
+    await h.settle();
+    expect(h.desk.busy()).toBe(false);
+    await begun(h, 'And the third?', THIRD);
+    expect(h.desk.busy()).toBe(true);
+    await h.desk.close();
+    h.closedByTest = true;
+    expect(h.desk.busy()).toBe(false);
+  });
+});
+
+describe('a most for the day, in cold starts', () => {
+  const REST = 'Chats rest until tomorrow: today\'s limit for new chats is reached. Nothing was asked of the lead.';
+  const colds = (h: World, n: number): void => h.record(...Array.from({ length: n }, () => ({ t: 'cold' as const, day: TODAY })));
+  const added = (h: World, t: 'cold' | 'warm') => h.starts.filter((e) => e.t === t);
+  /** The `n`th fresh copy: it counts `read` of 100 as read from the cache, answers, and ends. */
+  async function started(h: World, n: number, read = 0): Promise<void> {
+    h.advance(SECOND);
+    await h.say(`Question ${n}.`);
+    expect(h.copies).toHaveLength(n);
+    h.copy().used(read, 100 - read);
+    await h.answer(`Answer ${n}.`);
+    h.desk.giveWay();
+    await h.settle();
+  }
+  /** A message that gets the fixed reply, and for which no copy starts. */
+  async function rests(h: World, text: string, chat = CHAT, options: { model?: string } = {}): Promise<void> {
+    const copies = h.copies.length;
+    h.advance(SECOND);
+    const id = await h.say(text, chat, options);
+    expect(h.copies).toHaveLength(copies);
+    expect(h.state_of(id)).toEqual(['answered', null]);
+    expect(h.replies(chat).filter((r) => r.names.includes(id)).map((r) => r.text)).toEqual([REST]);
+  }
+
+  test('twenty cold starts, then a first message: the fixed reply, stored as any other, and no copy', async () => {
+    const h = await world();
+    for (let n = 1; n <= 20; n++) await started(h, n);
+    await rests(h, 'One more.');
+    expect(h.posted.at(-1)).toEqual(expect.objectContaining({ text: REST, card: null }));
+    expect(h.adds.flat().filter((e) => e.t === 'reply')).toHaveLength(21);
+    expect([h.slots.held, h.state().model]).toEqual([0, { ok: true }]);
+  });
+
+  test('the next day, by the project\'s own, a copy again', async () => {
+    const h = await world();
+    colds(h, 20);
+    await rests(h, 'Is the kettle on?');
+    await h.pass(55 * MINUTE - 3 * SECOND);
+    await rests(h, 'Still resting?');
+    await h.pass(SECOND);
+    await h.say('And now?');
+    expect(h.copies).toHaveLength(1);
+    await h.answer('It is on.');
+  });
+
+  test('the same with the program started anew after each', async () => {
+    const h = await world();
+    for (let n = 1; n <= 20; n++) {
+      h.advance(SECOND);
+      await h.say(`Question ${n}.`);
+      expect(h.copies).toHaveLength(n);
+      h.copy().used(0, 100);
+      await h.answer(`Answer ${n}.`);
+      await h.restart();
+    }
+    await rests(h, 'One more.');
+  });
+
+  test('twenty warm ones count nothing', async () => {
+    const h = await world();
+    for (let n = 1; n <= 20; n++) await started(h, n, 60);
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([20, 20]);
+    await started(h, 21);
+  });
+
+  test('the cold line is on the disk before the copy is told anything, the warm one once the count shows more than half read', async () => {
+    const h = await world();
+    const whenTold: number[] = [];
+    h.atStart = (c) => {
+      const say = c.say.bind(c);
+      c.say = (text) => {
+        whenTold.push(added(h, 'cold').length);
+        say(text);
+      };
+    };
+    const { copy } = await begun(h);
+    expect(whenTold).toEqual([1]);
+    expect(added(h, 'cold')).toEqual([{ t: 'cold', day: TODAY }]);
+    expect(added(h, 'warm')).toEqual([]);
+    copy.used(51, 25, 24);
+    copy.used(100);
+    await h.settle();
+    expect(added(h, 'warm')).toEqual([{ t: 'warm', day: TODAY }]);
+    expect(h.started()).toHaveLength(1);
+    await h.answer('It is on.');
+    // A further message to the same copy is no start.
+    h.advance(SECOND);
+    await h.say('And now?');
+    copy.used(100);
+    await h.answer('Still on.');
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([1, 1]);
+  });
+
+  test('only the first count of a copy counts, and half is not more than half', async () => {
+    const h = await world();
+    const half = await begun(h);
+    half.copy.used(50, 30, 20);
+    half.copy.used(100);
+    const later = await begun(h, 'And the toaster?', OTHER);
+    later.copy.used(10, 90);
+    later.copy.used(100);
+    await h.settle();
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([2, 0]);
+    await h.answer('It is on.');
+    await h.answer('It is off.', OTHER);
+  });
+
+  test('a warm start counts for the day its copy was started on', async () => {
+    const h = await world();
+    await h.pass(55 * MINUTE - SECOND);
+    const { copy } = await begun(h);
+    await h.pass(2 * SECOND);
+    copy.used(90, 10);
+    await h.settle();
+    expect(added(h, 'warm')).toEqual([{ t: 'warm', day: TODAY }]);
+    await h.answer('It is on.');
+  });
+
+  test('a `cold` line that cannot be written: no copy starts, and the desk has stopped', async () => {
+    const h = await world();
+    h.failStarts = true;
+    const id = await h.say('Is the kettle on?');
+    expect([h.copies.length, h.slots.held, h.state_of(id)]).toEqual([0, 0, ['waiting', null]]);
+    expect(h.state().model).toEqual({ ok: false, why: 'other', until: null });
+  });
+
+  test('a copy that dies before any count is a cold one', async () => {
+    const h = await world();
+    colds(h, 19);
+    h.allowWaiting = 'the copy dies';
+    const { id, copy } = await begun(h);
+    copy.die();
+    await h.settle();
+    await h.pass(MINUTE);
+    h.allowWaiting = null;
+    expect(h.copies).toHaveLength(1);
+    expect(h.state_of(id)).toEqual(['answered', null]);
+    expect(h.replies().map((r) => [r.text, r.names])).toEqual([[REST, [id]]]);
+  });
+
+  test('a copy that ends signed out before any count is not a cold start; one that crashes is', async () => {
+    const h = await world();
+    h.allowWaiting = 'the copy dies';
+    const { copy } = await begun(h);
+    copy.die('signed-out');
+    await h.settle();
+    expect([added(h, 'cold').length, added(h, 'warm')]).toEqual([1, [{ t: 'warm', day: TODAY }]]);
+    await h.pass(10 * MINUTE);
+    expect(h.copies).toHaveLength(2);
+    h.copy().die('crash');
+    await h.settle();
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([2, 1]);
+  });
+
+  test('a copy that ends with the allowance used up is a cold start only after its count', async () => {
+    const h = await world();
+    h.allowWaiting = 'the copy dies';
+    const { copy } = await begun(h);
+    copy.die('used-up');
+    await h.settle();
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([1, 1]);
+    await h.pass(10 * MINUTE);
+    expect(h.copies).toHaveLength(2);
+    h.copy().used(0, 100);
+    h.copy().die('used-up');
+    await h.settle();
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([2, 1]);
+  });
+
+  test('one that ends signed out after its count was a start like any other', async () => {
+    const h = await world();
+    h.allowWaiting = 'the copy dies';
+    const { copy } = await begun(h);
+    copy.used(0, 100);
+    copy.die('signed-out');
+    await h.settle();
+    expect([added(h, 'cold').length, added(h, 'warm').length]).toEqual([1, 0]);
+  });
+
+  test('a count that comes after the reply has ended counts all the same', async () => {
+    const h = await world();
+    const { copy } = await answered(h);
+    copy.used(90, 10);
+    await h.settle();
+    expect(added(h, 'warm')).toEqual([{ t: 'warm', day: TODAY }]);
+  });
+
+  test('the lead changed while its message is read, at the most: the fixed reply, and its copy is not kept', async () => {
+    const h = await world();
+    colds(h, 19);
+    const { copy } = await answered(h);
+    h.advance(SECOND);
+    const release = h.site.hold('read', 'after');
+    h.allowWaiting = '`read` is under way';
+    await h.say('And now?');
+    h.lead = { model: 'm-2' };
+    h.desk.leadChanged();
+    release();
+    await h.settle();
+    h.allowWaiting = null;
+    expect(h.replies().at(-1)!.text).toBe(REST);
+    expect([copy.ended, copy.said.length, h.slots.held]).toEqual([true, 1, 0]);
+  });
+
+  test('judged at the most before midnight and read after it: no fixed reply, and a copy with the next fetch', async () => {
+    const h = await world();
+    colds(h, 20);
+    await h.pass(55 * MINUTE - 3 * SECOND);
+    const release = h.site.hold('read', 'after');
+    h.allowWaiting = '`read` is under way';
+    await h.say('Is the kettle on?');
+    h.advance(3 * SECOND);
+    release();
+    await h.settle();
+    h.allowWaiting = null;
+    expect(h.replies()).toEqual([]);
+    // It stands in line, so that a phone shows why it waits.
+    expect(h.state().line).toEqual([CHAT]);
+    await h.pass(SECOND);
+    expect(h.copies).toHaveLength(1);
+    await h.answer('It is on.');
+  });
+
+  test('the fixed reply goes to the phones as any reply does: its start, then its words', async () => {
+    const h = await world();
+    colds(h, 20);
+    await h.say('Is the kettle on?');
+    const reply = h.replies()[0]!.id;
+    expect([h.started(), h.shownAt(reply)]).toEqual([[{ chat: CHAT, reply }], REST]);
+  });
+
+  test('a new lead while a message that gets the fixed reply is read: it gets it all the same', async () => {
+    const h = await world();
+    colds(h, 20);
+    const release = h.site.hold('read', 'after');
+    h.allowWaiting = '`read` is under way';
+    await h.say('Is the kettle on?');
+    h.lead = { model: 'm-2' };
+    h.desk.leadChanged();
+    release();
+    await h.settle();
+    h.allowWaiting = null;
+    expect(h.replies().map((r) => r.text)).toEqual([REST]);
+  });
+
+  test('three started at once at nineteen: one is told and two get the fixed reply', async () => {
+    const h = await world({ opened: false });
+    colds(h, 19);
+    for (const chat of [CHAT, OTHER, THIRD]) {
+      await h.sayOnly(`About ${chat}.`, chat);
+      h.advance(SECOND);
+    }
+    await h.open();
+    expect(h.copies.map((c) => [c.chat, c.said.length])).toEqual([[CHAT, 1]]);
+    expect(h.replies().map((r) => [r.chat, r.text])).toEqual([[OTHER, REST], [THIRD, REST]]);
+    await h.answer('It is so.');
+  });
+
+  test('at the most a copy that runs is answered, and only what would need a fresh one rests', async () => {
+    const h = await world();
+    colds(h, 19);
+    const { copy } = await answered(h);
+    h.advance(SECOND);
+    await h.say('And now?');
+    expect(copy.said).toHaveLength(2);
+    await h.answer('Still on.');
+    await rests(h, 'And the toaster?', OTHER);
+    await rests(h, 'With another model?', CHAT, { model: 'm-2' });
+    expect(copy.ended).toBe(false);
+    h.advance(SECOND);
+    await h.say('With the same again?');
+    expect(copy.said).toHaveLength(3);
+    await h.answer('On.');
+  });
+
+  test('the fixed reply takes no slot, and goes out with every slot held', async () => {
+    const h = await world();
+    colds(h, 20);
+    h.slots.others = 3;
+    await rests(h, 'Is the kettle on?');
+    expect([h.slots.takes, h.state().line]).toEqual([0, []]);
+  });
+
+  test('the fixed replies count among the 200', async () => {
+    const h = await world();
+    h.record(...Array.from({ length: 199 }, (_, i) => ({ t: 'reply' as const, id: `R${String(i).padStart(25, '0')}`, hash: '0'.repeat(64), day: TODAY })));
+    colds(h, 20);
+    await rests(h, 'Is the kettle on?');
+    expect(h.state().model).toEqual({ ok: false, why: 'other', until: null });
+    const id = await h.say('And the toaster?', OTHER);
+    expect([h.state_of(id), h.message(id).tries]).toEqual([['waiting', null], 0]);
+  });
+});
+
+describe('`records` that never settles', () => {
+  const UNREAD = 'no key, or `main` cannot be read: nothing is read';
+  /** Each held call is let go at the end of its test, so that a desk that still waits for it can close. */
+  const releases: (() => void)[] = [];
+  afterEach(() => {
+    for (const release of releases.splice(0)) release();
+  });
+  const hold = (h: World): (() => void) => {
+    const release = h.site.hold('records');
+    releases.push(release);
+    return release;
+  };
+
+  test('after 60 seconds the desk stops waiting, takes it for a `main` that cannot be read, and fetches again', async () => {
+    const h = await world();
+    h.allowWaiting = 'under 3 minutes';
+    hold(h);
+    await h.say('Is the kettle on?');
+    const fetched = h.site.count('waiting');
+    await h.pass(MINUTE - 1);
+    expect([h.site.count('waiting'), h.log]).toEqual([fetched, []]);
+    await h.pass(1);
+    expect(h.log).toEqual([UNREAD]);
+    expect(h.site.count('waiting')).toBeGreaterThan(fetched);
+    expect([h.site.count('read'), h.copies.length]).toEqual([0, 0]);
+  });
+
+  test('`state` says so after 3 minutes, fetching goes on, and once it settles the message is answered', async () => {
+    const h = await world();
+    h.allowWaiting = '`records` does not settle';
+    const release = hold(h);
+    const id = await h.say('Is the kettle on?');
+    const fetched = h.site.count('waiting');
+    await h.run(3 * MINUTE - SECOND);
+    expect(h.state().model).toEqual({ ok: true });
+    await h.run(MINUTE + 5 * SECOND);
+    expect(h.state().model).toEqual({ ok: false, why: 'other', until: null });
+    expect(h.site.count('waiting') - fetched).toBeGreaterThanOrEqual(3);
+    expect(h.log).toEqual([UNREAD]);
+    release();
+    await h.settle();
+    await h.pass(MINUTE);
+    h.allowWaiting = null;
+    expect(h.state().model).toEqual({ ok: true });
+    await h.answer('It is on.');
+    expect(h.state_of(id)).toEqual(['answered', null]);
+  });
+
+  test('what it says after the desk gave up is not used', async () => {
+    const h = await world();
+    h.allowWaiting = '`records` does not settle';
+    const first = hold(h);
+    await h.say('Is the kettle on?');
+    // The calls from here on wait for another release.
+    const later = hold(h);
+    await h.run(MINUTE + SECOND);
+    first();
+    await h.settle();
+    expect([h.site.count('read'), h.copies.length]).toEqual([0, 0]);
+    later();
+    await h.settle();
+    h.allowWaiting = null;
+    await h.answer('It is on.');
+  });
+
+  test('`close` is over though it has not settled', async () => {
+    const h = await world();
+    hold(h);
+    await h.sayOnly('Is the kettle on?');
+    h.desk.heard({ t: 'waiting' });
+    await h.settle();
+    let over = false;
+    const closing = h.desk.close().then(() => void (over = true));
+    h.closedByTest = true;
+    await h.settle();
+    expect(over).toBe(true);
+    await closing;
   });
 });

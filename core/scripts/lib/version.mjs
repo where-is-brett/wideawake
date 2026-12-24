@@ -111,7 +111,7 @@ export function readVersion(dir) {
   return { hash, files, problems };
 }
 
-const GIT_FLAGS = ['--no-replace-objects', '--no-lazy-fetch', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false'];
+const GIT_FLAGS = ['--no-replace-objects', '--no-lazy-fetch', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'core.commitGraph=false'];
 const GIT_ENV = {
   PATH: '/usr/bin:/bin',
   GIT_CONFIG_NOSYSTEM: '1',
@@ -119,6 +119,8 @@ const GIT_ENV = {
   GIT_NO_REPLACE_OBJECTS: '1',
   GIT_NO_LAZY_FETCH: '1',
   GIT_OPTIONAL_LOCKS: '0',
+  // no grafts file: see cleanEnv in tree.mjs
+  GIT_GRAFT_FILE: '/dev/null/none',
 };
 
 // Throws Error('git <args> failed: <stderr>'); callers wrap it.

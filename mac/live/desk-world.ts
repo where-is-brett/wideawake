@@ -14,7 +14,7 @@ import type { CertificateRecords } from '../certificates.ts';
 import { fetchedOf } from './checked.ts';
 import type { Fetched } from './checked.ts';
 import { desk } from './desk.ts';
-import type { Choice, Copy, CopyNews, Desk, DeskParts, MacSays, Reply, RoomSays, Sent } from './desk.ts';
+import type { Choice, Copy, CopyNews, Desk, DeskParts, MacSays, Ready, Reply, RoomSays, Sent, Slots } from './desk.ts';
 import { offerHash, openRecord } from './record.ts';
 import type { Entry, OwnRecord } from './record.ts';
 import type { CardLine, Waits } from './told.ts';
@@ -57,12 +57,36 @@ export class FakeCopy implements Copy {
   say(text: string): void {
     this.said.push(text);
   }
-  end(): void {
+  /** Set where the process takes a while to go: `end` then settles with `leave` or `fail`. */
+  slow = false;
+  left = false;
+  #leave: () => void = () => {};
+  #fail: () => void = () => {};
+  end(): void | Promise<void> {
     this.ended = true;
+    if (!this.slow || this.left) return;
+    return new Promise<void>((resolve, reject) => {
+      this.#leave = resolve;
+      this.#fail = () => reject(new Error('made up'));
+    });
+  }
+  /** The process is gone. */
+  leave(): void {
+    this.left = true;
+    this.#leave();
+  }
+  /** Nothing can say whether it is. */
+  fail(): void {
+    this.left = true;
+    this.#fail();
   }
   words(text: string): void {
     this.#secrets.add(text);
     this.on({ t: 'words', text });
+  }
+  /** The count of one message of the model. */
+  used(read: number, written = 0, fresh = 0): void {
+    this.on({ t: 'used', written, read, fresh, out: 10 });
   }
   finish(): void {
     this.on({ t: 'finished' });
@@ -83,6 +107,8 @@ export interface Options {
   opened?: false;
   /** When the record says it was begun, in place of now. */
   begun?: number;
+  /** The desk's slots in place of the made-up ones: those of `slotsOf`, shared with other worlds. */
+  slots?: (its: Pick<Desk, 'quietFor' | 'giveWay'>) => Slots;
 }
 
 export async function deskWorld(o: Options = {}) {
@@ -111,20 +137,37 @@ export async function deskWorld(o: Options = {}) {
   let generation = 0;
   let busy = 0;
   let ids = 0;
+  // Two made-up values of the Mac's own key, put together from parts: an id and a secret.
+  const own = [`${'5a1c9e37'.repeat(4)}.access`, 'b7d40f2e81c6a953'.repeat(4)] as const;
 
   const h = {
     w,
+    own,
     room: room.fake,
     phoneLine: phone,
     /** What the desks sent, took to disk and asked of the site, in order. */
     trail: [] as string[],
     sent: [] as MacSays[],
     log: [] as string[],
-    secrets: new Set<string>(),
+    secrets: new Set<string>(own),
     violations: [] as string[],
     copies: [] as FakeCopy[],
     posted: [] as Reply[],
     adds: [] as Entry[][],
+    /** The `cold` and `warm` lines, kept apart from `adds` and `trail`, which are of what answers the messages. */
+    starts: [] as Entry[],
+    /** How many `cut` lines there are, which are kept apart too. */
+    cuts: 0,
+    /** A `cold` or `warm` line cannot be written; `failAdd` is of the others. */
+    failStarts: false,
+    /** The line throws as these are sent. */
+    sendThrows: null as null | ((m: MacSays) => boolean),
+    /** What was thrown in the desk's own steps, as it handed that on. */
+    failures: [] as unknown[],
+    /** What the desk is sleeping out. */
+    sleeps: [] as { until: number; wake(): void }[],
+    /** Why there may be another number of `cold` lines than copies started; null holds the rule. */
+    allowCold: null as null | string,
     up: true,
     /** How far the Mac's time of day is off; its `ticks` go on as they were. */
     skew: 0,
@@ -136,6 +179,14 @@ export async function deskWorld(o: Options = {}) {
     told: {} as Record<string, Told>,
     toldThrows: false,
     startThrows: false,
+    /** What the copies say when asked whether one can be started. */
+    ready: 'yes' as Ready | 'throws',
+    /** The lead's folder allows no copy: found by a look before the start, or only by the start itself. */
+    refuses: null as null | 'a look' | 'the start',
+    /** When that was last found; the copies then say no for a minute. */
+    refusedAt: null as null | number,
+    /** The copies started from here on take a while to go. */
+    slowEnd: false,
     /** Run as a copy is started, before the desk has it. */
     atStart: null as null | ((c: FakeCopy) => void),
     failAdd: null as null | ((e: Entry[]) => boolean),
@@ -147,6 +198,11 @@ export async function deskWorld(o: Options = {}) {
       others: 0,
       takes: 0,
       atTake: null as null | (() => void),
+      coulds: 0,
+      could(): boolean {
+        this.coulds++;
+        return this.held + this.others < 3;
+      },
       take(): boolean {
         this.takes++;
         this.atTake?.();
@@ -154,9 +210,16 @@ export async function deskWorld(o: Options = {}) {
         this.held++;
         return true;
       },
-      free(): void {
-        if (this.held <= 0) h.violations.push('a slot freed that was not held');
-        this.held--;
+      free(gone?: void | Promise<void>): void {
+        // A program started anew holds nothing of the one before.
+        const mine = generation;
+        const done = (): void => {
+          if (mine !== generation) return;
+          if (this.held <= 0) h.violations.push('a slot freed that was not held');
+          this.held--;
+        };
+        if (gone) gone.then(done, done);
+        else done();
       },
     },
     site: {
@@ -204,12 +267,19 @@ export async function deskWorld(o: Options = {}) {
       knowsReply: (r) => real.knowsReply(r),
       offered: (c, hash) => real.offered(c, hash),
       repliesOn: (day) => real.repliesOn(day),
+      coldOn: (day) => real.coldOn(day),
       add(...entries) {
         if (dead()) return;
-        if (h.failAdd?.(entries)) throw new Error(`${ERROR_WORDS}: no room left on the disk`);
+        const start = entries.every((e) => e.t === 'cold' || e.t === 'warm');
+        if (start ? h.failStarts : h.failAdd?.(entries)) throw new Error(`${ERROR_WORDS}: no room left on the disk`);
         real.add(...entries);
-        h.adds.push(entries);
-        h.trail.push(`add:${entries.map((e) => (e.t === 'done' ? e.how : e.t)).join('+')}`);
+        const counts = (e: Entry): boolean => e.t === 'cold' || e.t === 'warm' || e.t === 'cut';
+        h.starts.push(...entries.filter((e) => e.t !== 'cut' && counts(e)));
+        h.cuts += entries.filter((e) => e.t === 'cut').length;
+        const others = entries.filter((e) => !counts(e));
+        if (others.length === 0) return;
+        h.adds.push(others);
+        h.trail.push(`add:${others.map((e) => (e.t === 'done' ? e.how : e.t)).join('+')}`);
       },
       close: () => real.close(),
     };
@@ -250,6 +320,7 @@ export async function deskWorld(o: Options = {}) {
       timeZone: ZONE,
       now: () => Date.parse(w.now()) + h.skew,
       ticks: () => tick,
+      sleep: (ms) => new Promise<void>((wake) => void h.sleeps.push({ until: tick + ms, wake })),
       newId: () => `D${String(++ids).padStart(25, '0')}`,
       record,
       site: {
@@ -275,6 +346,7 @@ export async function deskWorld(o: Options = {}) {
       line: {
         send(m) {
           if (dead()) return;
+          if (h.sendThrows?.(m)) throw new Error(`${ERROR_WORDS}: the line is broken`);
           h.sent.push(structuredClone(m));
           h.trail.push(`line:${m.t}`);
           if (!h.up || macLine === null) return;
@@ -283,10 +355,25 @@ export async function deskWorld(o: Options = {}) {
         },
       },
       copies: {
+        ready: (look) => {
+          if (h.ready === 'throws') throw new Error(`${ERROR_WORDS}: the program cannot be looked at`);
+          if (h.refusedAt !== null && tick - h.refusedAt < MINUTE) return 'no';
+          if (h.refusedAt !== null || look) h.refusedAt = h.refuses === 'a look' ? tick : null;
+          return h.refusedAt === null ? h.ready : 'no';
+        },
         start(chat, choice, on) {
           if (dead()) return { say() {}, end() {} };
           if (h.startThrows) throw new Error(`${ERROR_WORDS}: the program is not there`);
+          if (h.refuses !== null) {
+            h.refusedAt = tick;
+            throw new Error(`${ERROR_WORDS}: the folder allows no copy`);
+          }
+          if (h.ready !== 'yes') {
+            h.violations.push(`a copy was started while the copies said ${h.ready}`);
+            throw new Error('not ready');
+          }
           const copy = new FakeCopy(chat, choice, on, h.secrets);
+          copy.slow = h.slowEnd;
           h.copies.push(copy);
           h.atStart?.(copy);
           return copy;
@@ -310,8 +397,10 @@ export async function deskWorld(o: Options = {}) {
       },
       lead: () => h.lead,
       choices: h.choices,
-      slots: h.slots,
+      own: () => own,
+      slots: o.slots?.({ quietFor: () => h.desk.quietFor(), giveWay: () => h.desk.giveWay() }) ?? h.slots,
       log: (line) => void h.log.push(line),
+      failed: (error) => void h.failures.push(error),
     };
   }
 
@@ -340,8 +429,10 @@ export async function deskWorld(o: Options = {}) {
   /** Until nothing the desk asked for is under way and nothing is on its way to it. A held call is not under way. */
   async function settle(): Promise<void> {
     let quiet = 0;
-    for (let rounds = 0; quiet < 4; rounds++) {
-      if (rounds > 3000) throw new Error('the desk does not come to rest');
+    // By time and not by rounds: on a loaded Mac many go by while the site is at one call.
+    const until = performance.now() + 20_000;
+    while (quiet < 4) {
+      if (performance.now() > until) throw new Error('the desk does not come to rest');
       await new Promise((r) => setImmediate(r));
       await queue;
       quiet = busy === 0 && deliver() === 0 ? quiet + 1 : 0;
@@ -363,6 +454,9 @@ export async function deskWorld(o: Options = {}) {
   function advance(ms: number): void {
     w.advance(ms);
     tick += ms;
+    const woken = h.sleeps.filter((s) => s.until <= tick);
+    h.sleeps = h.sleeps.filter((s) => s.until > tick);
+    for (const s of woken) s.wake();
   }
   /** Time passes, and the desk is looked at once, as after a sleep. */
   async function pass(ms: number): Promise<void> {
@@ -383,6 +477,7 @@ export async function deskWorld(o: Options = {}) {
     open,
     advance,
     pass,
+    ticks: (): number => tick,
     /** Time passes a step at a time, the desk looked at after each. */
     async run(ms: number, step = SECOND): Promise<void> {
       for (let left = ms; left > 0; left -= step) await pass(Math.min(step, left));
@@ -533,7 +628,14 @@ export async function deskWorld(o: Options = {}) {
         if (line.includes(ERROR_WORDS)) problems.push('an error\'s own words are in the log');
         for (const secret of h.secrets) if (secret.trim().length > 3 && line.includes(secret)) problems.push('a text is in the log');
       }
-      await h.desk.close();
+      const cold = h.starts.filter((e) => e.t === 'cold').length;
+      if (h.allowCold === null && cold !== h.copies.length) problems.push(`${cold} cold lines for ${h.copies.length} copies started`);
+      const closing = h.desk.close();
+      await settle();
+      // What was slow to go is gone now.
+      for (const c of h.copies) c.leave();
+      await closing;
+      await settle();
       if (h.copies.some((c) => !c.ended && !c.gone)) problems.push('a copy is left after close');
       if (h.slots.held !== 0) problems.push(`slots are left after close: ${h.slots.held}`);
       world.remove();

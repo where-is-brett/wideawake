@@ -52,6 +52,23 @@ test('stream-json is allowed as one whole name, and a bare stream or a longer na
   expect(hit('my-stream-json')).toEqual(['stream']);
   expect(hit('stream-json streamId')).toEqual(['stream']);
 });
+test('stream_event is allowed as one whole name, and a longer name is still caught', () => {
+  const hit = (text: string) => hitIn('site/a.ts', text).map((f) => f.word);
+  expect(hit("type: 'stream_event'")).toEqual([]);
+  expect(hit('stream_events')).toEqual(['stream']);
+  expect(hit('my-stream_event')).toEqual(['stream']);
+  expect(hit('stream_event streamId')).toEqual(['stream']);
+});
+test("the model's service's own end_turn and text/event-stream are allowed as whole names, and longer ones are still caught", () => {
+  const hit = (text: string) => hitIn('site/a.ts', text).map((f) => f.word);
+  expect(hit("stop_reason: 'end_turn'")).toEqual([]);
+  expect(hit("'content-type': 'text/event-stream'")).toEqual([]);
+  expect(hit('end_turns')).toEqual(['turns']);
+  expect(hit('my-end_turn')).toEqual(['turn']);
+  expect(hit('event-stream')).toEqual(['stream']);
+  expect(hit('text/event-streams')).toEqual(['streams']);
+  expect(hit('end_turn turn text/event-stream stream')).toEqual(['turn', 'stream']);
+});
 test('core/ may use the method words but never the private words', () => {
   expect(hitIn('core/scripts/lib/records.mjs', 'stream brief turn trailer')).toEqual([]);
   expect(hitIn('core/scripts/lib/records.mjs', 'Quillon')).toEqual([{ path: 'core/scripts/lib/records.mjs', line: 1, word: 'quillon' }]);
@@ -71,6 +88,13 @@ test('a made-up word in site/a.ts is found, in docs/a.md is skipped', () => {
 });
 test('with no private word the scan finds no private word', () => {
   expect(findProjectNames([{ path: 'site/a.ts', text: 'marlo quillon' }], [])).toEqual([]);
+});
+test('the published address passes only as the PAGE line of the installer', () => {
+  const file = 'core/install/wideawake-installer';
+  const line = `PAGE=${'https'}://github.com/marlo/made-up.repo`;
+  expect(hitIn(file, `ok\n${line}\nok`)).toEqual([]);
+  const found = [['core/install/other', line], [file, `${line} `], [file, `${line} # more`], [file, `x ${line}`], [file, line.replace('https', 'http')]];
+  for (const [path, text] of found) expect(hitIn(path, text), `${path}: ${text}`).toEqual([{ path, line: 1, word: 'marlo' }]);
 });
 test('NOTICE is skipped; NOTICE.md and docs/NOTICE are not skipped by that rule', () => {
   expect(hitIn('NOTICE', 'Copyright marlo')).toEqual([]);

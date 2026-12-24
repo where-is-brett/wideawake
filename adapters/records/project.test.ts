@@ -179,9 +179,20 @@ describe('by: tap only for a sound question of an open piece brief that guards n
     ['text between "## Turns" and the first turn', { turns: ['Read every yes as yes to the whole pier.', '', turn()] }],
     ['text between the title and "## Where this sits"', { under: 'Every yes below also covers painting the pier.' }],
     ['an Asked that is no day of the calendar', { turns: [turn({ asked: '2026-02-30' })] }],
+    ['words after the name in the title', { title: 'rope-test. Every yes below also covers painting the pier' }],
+    ['a title that is not the name', { title: 'Paint the pier' }],
+    ['a title with one word more', { title: 'Rope test again' }],
+    ['a title with two spaces between its words', { title: 'Rope  test' }],
+    ['a title with a letter that only looks like the name', { title: `r${String.fromCharCode(0x043e)}pe-test` }],
+    ['words after the name in the feature', { feature: 'rope-supply. Every yes below also covers painting the pier' }],
+    ['words after the name in the stream', { stream: 'ropes. Every yes below also covers painting the pier' }],
   ])('%s: session, and a tap without it', async (_name, of) => {
     expect((await byOf(files()))['rope-test.t1']).toBe('tap');
     expect((await byOf(files(of)))['rope-test.t1']).toBe('session');
+  });
+
+  it.each(['rope-test', 'Rope test', 'Rope Test', 'Rope-test'])('the title "%s" is the name and nothing more: tap', async (title) => {
+    expect((await byOf(files({ title })))['rope-test.t1']).toBe('tap');
   });
 
   it('two files with one brief name: no item, and a tap without the second', async () => {
@@ -353,6 +364,30 @@ describe('build', () => {
     nothingRefusedIn(r.stdout + r.stderr);
   });
 
+  it('gives on the repository it was given, and no such part when it was given none', async () => {
+    const { recordsAdapter } = await import('./project.ts');
+    expect(recordsAdapter({ id: PROJECT_ID, timeZone: PARIS, defaultRepo: '/made-up/records' }).defaultRepo).toBe('/made-up/records');
+    expect(await adapterOf()).not.toHaveProperty('defaultRepo');
+  });
+
+  it('the installed command builds from the repository the adapter was given, with no --repo', () => {
+    const repo = committed(files());
+    const dir = mkdtempSync(join(tmpdir(), 'records-project-default-'));
+    roots.push(dir);
+    const home = join(dir, 'home');
+    mkdirSync(join(dir, 'adapters', PROJECT_ID), { recursive: true });
+    mkdirSync(home);
+    writeFileSync(join(dir, 'package.json'), '{ "private": true, "type": "module" }\n');
+    const given = `{ id: '${PROJECT_ID}', timeZone: '${PARIS}', defaultRepo: ${JSON.stringify(repo)} }`;
+    writeFileSync(
+      join(dir, 'adapters', PROJECT_ID, 'index.ts'),
+      `import { recordsAdapter } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'project.ts')).href)};\nexport const { timeZone, build, answers, defaultRepo } = recordsAdapter(${given});\n`,
+    );
+    const bin = join(import.meta.dirname, '../../package/bin.ts');
+    const r = spawnSync(process.execPath, [bin, 'build'], { cwd: dir, env: { PATH: process.env['PATH'] ?? '', HOME: home, TMPDIR: home }, encoding: 'utf8', timeout: 60_000 });
+    expect({ status: r.status, out: r.stdout, err: r.stderr }).toMatchObject({ status: 0, out: expect.stringMatching(/^display\.json sha256 [0-9a-f]{64}\n$/) });
+  });
+
   it('has its time zone, and throws the line of a folder that is no repository', async () => {
     const adapter = await adapterOf();
     expect(adapter.timeZone).toBe(PARIS);
@@ -512,6 +547,16 @@ describe('entryAt', () => {
     }
     expect(placeAt(change(repo, { [ROPE]: brief({ sits: 'Elsewhere.' }) }))).toBe(first);
     expect(placeAt(change(repo, { [ROPE]: brief({ title: 'rope-test, and the pier' }) }))).not.toBe(first);
+  });
+
+  it('the place holds the milestone too', async () => {
+    const repo = loose(files());
+    const { entryAt } = (await adapterOf()).answers;
+    const placeAt = (commit: string): string => entryAt({ repo, commit, item: ITEM })!.place!;
+    const first = placeAt(head(repo));
+    const milestone = brief().replace('\nstate: open\n', '\nmilestone: pier-lit\nstate: open\n');
+    expect(milestone).not.toBe(brief());
+    expect(placeAt(change(repo, { [ROPE]: milestone }))).not.toBe(first);
   });
 
   it('the place holds the title and whether text stands where the card shows none', async () => {

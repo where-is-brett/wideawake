@@ -1,10 +1,10 @@
 # A dashboard of your own
 
-For Wideawake 0.2.0, the first version with a package. **0.2.0 is not released yet: until it is, the address in step 3 leads nowhere.** Steps 1 to 4 and the part "Your own records" were walked on a made-up project, with a package file made ahead of the release. **Steps 5 to 11 have not been walked yet**, apart from the dry run: they need a Cloudflare account.
+For Wideawake 0.2.0, the first version with a package. The address in step 3 works once 0.2.0 is on the repository's releases page. Steps 1 to 4 and the part "Your own records" were walked on a made-up project, with a package file made ahead of the release. **Steps 5 to 11 have not been walked yet**, apart from the dry run: they need a Cloudflare account.
 
 You start with an empty folder. At the end your phone shows a private page with the questions that wait on you.
 
-**The page you get here is read-only.** It shows what you last sent it, and you answer where you do today. To answer on the phone, go on afterwards with [answering from your phone](answering.md).
+**The page you get here is read-only.** It shows what you last sent it, and you answer where you do today. Answering on the phone is not offered yet; [answering from your phone](answering.md) has its steps, which nobody has walked on a real Mac.
 
 A step marked **[account]** acts on your Cloudflare account. Do those yourself; do not give them to an agent session.
 
@@ -214,7 +214,7 @@ Use npm. With pnpm the package is a link, and the installer for the Mac's jobs r
 npm install https://github.com/where-is-brett/wideawake/releases/download/v0.2.0/wideawake-0.2.0.tgz
 ```
 
-**Install it only from the address of a release file, as above.** The name `wideawake` on the npm registry is not ours. For the same reason every `npx` here has `--no-install`: in the wrong folder it then stops, and installs and runs nothing.
+**Install it only from the address of a release file, as above.** This version is not on the npm registry, and what you may find there under the name `wideawake` can be somebody else's. For the same reason every `npx` here has `--no-install`: in the wrong folder it then stops, and installs and runs nothing.
 
 ```bash
 npm install --save-dev wrangler typescript @types/node
@@ -231,6 +231,45 @@ git commit -m "A dashboard"
 ```
 
 If git asks who you are, do what it says there, and commit again.
+
+### Is it the file of the release?
+
+For everyone. Download the file once more:
+
+```bash
+curl -fL -o ~/Downloads/wideawake-0.2.0.tgz https://github.com/where-is-brett/wideawake/releases/download/v0.2.0/wideawake-0.2.0.tgz
+```
+
+```bash
+shasum -a 256 ~/Downloads/wideawake-0.2.0.tgz
+```
+
+This must print the SHA-256 that the release page shows for this file. If one of the two commands gives an error, stop: there is nothing to compare. Then see whether npm installed the same one, in your dashboard's folder:
+
+```bash
+grep -F "\"sha512-$(openssl dgst -sha512 -binary ~/Downloads/wideawake-0.2.0.tgz | openssl base64 -A)\"" package-lock.json
+```
+
+It prints one line, `"integrity"`. If it prints nothing, npm installed another file. All this shows that you have the file that the page describes, not that its contents are safe.
+
+For whoever wants to see that the package was made from the source. You do not need this to install. In another, empty folder:
+
+```bash
+git clone https://github.com/where-is-brett/wideawake.git
+cd wideawake
+git checkout v0.2.0
+npm ci --ignore-scripts
+scripts/release-package v0.2.0 ../made
+tar -xzf ../made/wideawake-0.2.0.tgz -C ../made
+```
+
+Then compare it with what npm installed, with your own dashboard's folder in the place of `/Users/owner/dashboard`. This must print nothing:
+
+```bash
+diff -r ../made/package /Users/owner/dashboard/node_modules/wideawake
+```
+
+Go back to your dashboard's folder for step 4.
 
 ## 4. Try it on your Mac
 
@@ -255,6 +294,8 @@ With [Wideawake's records](records.md), lines after the sha256 line name what th
 | `no adapters/<name>/index.ts in this folder`, or npm's `404` or `canceled due to missing packages` | Go to the folder of step 1. If you are there, the folder under `adapters/` has a capital or another sign it may not have |
 | `refused: items[0].fields[4].text phone` | That text holds a phone number, or with `email` an email address. Any eight digits in a row count as a phone number, unless they are a date. Take it out and commit |
 | `display refused (422): items[0].group: refers to no group` | The first question names an area that is not there. Other lines of this form name the place and what is wrong there in the same way. `[0]` is the first in the order your adapter gives them; in `fields` every option counts too |
+| `display refused (413): 6103 places, and the script that sends from the Mac takes at most 5000. items takes the most of them: …` | The list is too long to send. Cut where the line says: `items` are the questions. A place is explained under the limits below. `display is too large` in its stead means more than 1 MiB |
+| `display refused (413): decided has 1200 entries, …` | One list has more than 1,000 entries. Cut that one |
 | `does not match /^[a-z0-9]…` | An `id` has a capital, a space or another sign it may not have. `built.commit` is a full commit: 40 characters |
 | `could not read the project's records` | Your adapter stopped. The lines below it, each behind a bar, are what its error says. With `refs/heads/main is not a commit`: commit first, on the branch `main`. With `SyntaxError`: `work.json` is not right JSON. What the error says is shown here only, and sent nowhere |
 | `cannot load …/adapters/shop/index.ts` | The file itself has a mistake, or lacks `build` or `timeZone`. The lines below it are what the error says, shown here only |
@@ -412,7 +453,7 @@ A day is written `2026-12-20`, a time as `now.toISOString()` gives it. One text 
 - **The path of your records** comes from `defaultRepo`. Point it at another folder if they are not here. `npx --no-install wideawake build --repo <folder>` uses another one once.
 - **The data folder** is `~/wideawake/shop/spool`. `SPOOL` in the adapter names another one.
 - `npx --no-install tsc` and `npx --no-install wideawake build` tell you what does not fit, before anything is sent.
-- The whole list may be 1 MiB at most.
+- The whole list may be 1 MiB at most, and hold 5,000 places at most. Each value, each list and each group of values is a place, all but `format`: a line of `news` is three, a question is at least 34, and each of its options is three more. The script that sends from the Mac takes no more than that. When there are more, the build refuses the list, and says how many there are and what takes the most of them. It also refuses a single list of more than 1,000 entries, such as `decided` or the `news` of one group.
 - An item's `order` and `waiting` are whole numbers from 0 to 9999, and `usedPercent` in `usage.allowance` is below 1000 with at most two decimal places. The script that sends from the Mac takes no more than that, so the build refuses it.
 
 An adapter must export `timeZone` and `build`. Everything else can be left out:
@@ -549,7 +590,7 @@ One step has no way back: the open lines of the live chat, which this guide does
 Before 1.0, a new version may change anything below, and its change log says so.
 
 - The names your code imports from the eight entries, except `wideawake/answers`, which may change with any second-number version, the command `wideawake`, and the two places `adapters/<name>/index.ts` and `adapters/<name>/answers/wideawake-answers.ts`.
-- The places of these files under `node_modules/wideawake/`, not what is in them: `site/index.js`, `site/public/`, `site/schema.sql` and the other `site/schema-….sql` files, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier`, `mac/courier/wake`.
+- The places of these files under `node_modules/wideawake/`, not what is in them: `site/index.js`, `site/public/`, `site/schema.sql` and the other `site/schema-….sql` files, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier`, `mac/courier/wake`, `package/bin.js`.
 - The form of the list, by its number: `format: 2`.
 
 Any other file in the package can move or go.

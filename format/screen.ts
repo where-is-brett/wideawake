@@ -8,6 +8,12 @@ export const EMAIL_RE = /(?<![^\s@])[^\s@]+@[^\s@]+\.[^\s@]+/;
 export const DATE_RE = /(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g;
 export const PHONE_RE = /\+?\(?\d(?:[\s\-\u2010-\u2015()]{0,3}\d){7,}/;
 
+// A telephone number of three, three and four digits with the same dot or slash twice, behind a country code or none:
+// without a plus only 1 is one, since other digits there begin a version or an address of a machine. It stands alone: no
+// letter, digit, dot or slash before it, and behind it no digit and no dot or slash with a letter or digit after. So a
+// path, a longer version and a longer run of numbers pass.
+const DOTTED_RE = /(?<![\p{L}\d./])(?:(?:\+\d{1,3}|1)[./])?\d{3}([./])\d{3}\1\d{4}(?!\d|[./][\p{L}\d])/u;
+
 // A whole sha256 hash as the records write it. Four in ten hold eight digits in a row, which are no phone number.
 const HASH_RE = /sha256:[0-9a-f]{64}(?![\p{L}\p{N}\p{M}])/gu;
 
@@ -16,7 +22,8 @@ export function screenText(raw: string): 'email' | 'phone' | null {
   if (EMAIL_RE.test(text)) return 'email';
   // Taken out of the text as it was written, and for a word, so that the digits on its two sides do not run together.
   const numbers = raw.replace(HASH_RE, 'hash').normalize('NFKC');
-  if (PHONE_RE.test(numbers.replace(DATE_RE, ' '))) return 'phone';
+  const undated = numbers.replace(DATE_RE, ' ');
+  if (PHONE_RE.test(undated) || DOTTED_RE.test(undated)) return 'phone';
   return null;
 }
 

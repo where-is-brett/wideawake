@@ -2,7 +2,8 @@
 // what a stranger's project would. As a command it packs this tree first.
 // A project given to trial has package.json, tsconfig.json, adapters/<name>/ with answers/wideawake-answers.ts and
 // answers/make-answer.ts, deploy/wrangler.toml and deploy/mac/. One that says how its answers command ends, with
-// `ends`, needs no tests, answer maker or deploy files: it is taken as far as that line.
+// `ends`, needs no tests, answer maker or deploy files: it is taken as far as that line. One without an answers command
+// says so with `answers: false`, and only that step is left out.
 // The script itself runs the first only; the rows of package-trial.test.ts run the others.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -20,7 +21,7 @@ const KEPT = 4000;
 // This repository's own copies, linked into the project: nothing is fetched.
 const TOOLS = ['typescript', 'vitest', 'wrangler', '@types/node'];
 
-type Project = { name: string; files: Record<string, string>; ends?: string };
+type Project = { name: string; files: Record<string, string>; ends?: string; answers?: false };
 
 const lines = (...all: string[]) => `${all.join('\n')}\n`;
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -222,8 +223,8 @@ export const shop: Project = {
       "import { tmpdir } from 'node:os';",
       "import { join } from 'node:path';",
       "import { afterAll, beforeAll, expect, it } from 'vitest';",
-      "import { validateDisplay } from 'wideawake/adapter';",
-      "import { answerMessage, base64urlEncode, checkFieldsV2, kindOf, siteDay } from 'wideawake/contract';",
+      "import { nodeSha256, validateDisplay } from 'wideawake/adapter';",
+      "import { answerMessage, base64urlEncode, checkFieldsV2, fingerprint, kindOf, siteDay } from 'wideawake/contract';",
       "import { guardInstalled } from 'wideawake/guard-client';",
       "import { resumeText } from 'wideawake/proof';",
       "import { madeUpAnswers, madeUpKey } from 'wideawake/testing';",
@@ -242,6 +243,7 @@ export const shop: Project = {
       '',
       '// A made-up HOME, with the passkey file where the command looks for it, and a spool.',
       'const passkey = await madeUpKey();',
+      'const pinnedKey = await fingerprint(passkey.spki, nodeSha256);',
       "const home = mkdtempSync(join(tmpdir(), 'shop-'));",
       "const spool = join(home, 'spool');",
       'const before = process.env.HOME!;',
@@ -295,6 +297,7 @@ export const shop: Project = {
       "  ['a session of 2099', { from: '2099-01-01T10:00:00Z' }],",
       "  ['a session with the check off', { mode: 'off', kind: 'tap' }],",
       "  ['another passkey', { passkey: undefined }],",
+      "  ['another passkey under the name of yours', { passkey: undefined }, (answer, sessions) => [[answer], [{ ...sessions[0]!, key: pinnedKey }]]],",
       "  ['another host name', { hostname: 'other.example.test' }],",
       "  ['a change after it was signed', {}, (answer, sessions) => [[{ ...answer, builtFrom: '1'.repeat(40) }], sessions]],",
       "  ['an answer whose session is not there', {}, (answer) => [[answer], []]],",
@@ -413,9 +416,14 @@ export const onRecords: Project = {
     '.gitignore': shop.files['.gitignore']!,
     'tsconfig.json': shop.files['tsconfig.json']!,
     [`adapters/${PROJECT_ID}/index.ts`]: lines(
+      "import { join } from 'node:path';",
       "import { recordsAdapter } from 'wideawake/records';",
       '',
-      `export const { timeZone, build, answers } = recordsAdapter({ id: '${PROJECT_ID}', timeZone: 'UTC' });`,
+      'export const { timeZone, build, answers, defaultRepo } = recordsAdapter({',
+      `  id: '${PROJECT_ID}',`,
+      "  timeZone: 'UTC',",
+      "  defaultRepo: join(import.meta.dirname, '..', '..'),",
+      '});',
     ),
     'deploy/mac/settings': lines(`host=dash.${PROJECT_ID}.example`),
     ...Object.fromEntries(fixtureFiles('busy')),
@@ -460,6 +468,29 @@ export const ownCommand: Project = {
       '',
       'export const answersCommand = commandFor(caseOf, { repo, host });',
     ),
+  },
+};
+
+// The example adapter of this repository, taken out of it as a stranger would: its imports name the package, its deploy
+// file the package's site, and its record is on main. Of its tests, the one that needs nothing else of this repository.
+const TEA = path.join(CHECKOUT, 'examples/adapters/tea-stand');
+const teaFile = (f: string) => fs.readFileSync(path.join(TEA, f), 'utf8');
+const fromPackage = (f: string) => teaFile(f).replace(/ from '(?:\.\.\/){3}(?:format\/display|mac\/main-commit|mac\/registry)\.ts';$/gm, " from 'wideawake/adapter';");
+export const teaStand: Project = {
+  name: 'tea-stand',
+  answers: false,
+  files: {
+    'package.json': json({ name: 'tea-stand', private: true, type: 'module' }),
+    '.gitignore': shop.files['.gitignore']!,
+    'tsconfig.json': shop.files['tsconfig.json']!,
+    ...Object.fromEntries(['index.ts', 'map.ts', 'heavy.ts'].map((f) => [`adapters/tea-stand/${f}`, fromPackage(f)])),
+    'adapters/tea-stand/plan.test.ts': `import { expect, it } from 'vitest';\n${fromPackage('plan.test.ts')}`,
+    'adapters/tea-stand/fixtures/status.json': teaFile('fixtures/status.json'),
+    'docs/product/status.json': teaFile('fixtures/status.json'),
+    'deploy/wrangler.toml': teaFile('deploy/wrangler.toml')
+      .replace('"../../../../site/src/index.ts"', '"../node_modules/wideawake/site/index.js"')
+      .replace('"../../../../site/public"', '"../node_modules/wideawake/site/public"'),
+    ...Object.fromEntries(['settings', 'courier.plist', 'wake.plist'].map((f) => [`deploy/mac/${f}`, teaFile(`deploy/mac/${f}`)])),
   },
 };
 
@@ -678,6 +709,7 @@ function steps(project: Project, tgz: string, say: (line: string) => void): void
     };
     for (const folder of [at.dir, at.home, at.tmp, at.cache, at.spool]) fs.mkdirSync(folder);
     for (const [name, step] of project.ends === undefined ? STEPS : TO_THE_END) {
+      if (name === 'answers' && project.answers === false) continue;
       const began = performance.now();
       let skipped: void | string;
       try {
@@ -691,8 +723,8 @@ function steps(project: Project, tgz: string, say: (line: string) => void): void
 }
 
 /** Throws an Error whose message starts with the name of the step that failed and holds that step's output. */
-export function trial(project: Project, tgz: string): void {
-  steps(project, tgz, () => {});
+export function trial(project: Project, tgz: string, say: (line: string) => void = () => {}): void {
+  steps(project, tgz, say);
 }
 
 if (import.meta.main) {

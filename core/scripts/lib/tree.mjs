@@ -23,7 +23,10 @@ function cleanEnvFor(root) {
   env.GIT_CONFIG_GLOBAL = '/dev/null';
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_ATTR_NOSYSTEM = '1';
-  const pairs = [['core.attributesFile', '/dev/null'], ...(root === undefined ? [] : carried(root))];
+  // history as the commits say it: no commit-graph, and a grafts file that cannot exist (git prints no
+  // hint for it, as it would for /dev/null)
+  env.GIT_GRAFT_FILE = '/dev/null/none';
+  const pairs = [['core.attributesFile', '/dev/null'], ['core.commitGraph', 'false'], ...(root === undefined ? [] : carried(root))];
   // entry 0 is runEnv's; a later caller appends after the count
   env.GIT_CONFIG_COUNT = String(1 + pairs.length);
   pairs.forEach(([k, v], i) => {

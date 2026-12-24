@@ -1,0 +1,507 @@
+#!/bin/sh -p
+# The Wideawake installer. A person puts it in place once, root owns it, and it takes each version as
+# data: nothing of a version runs as root. It runs as root, through sudo. Every refusal is one line on
+# standard error and exit 3.
+# It first runs itself once more under an environment that holds only PATH, LC_ALL and SUDO_UID, so no
+# variable the caller or sudo kept reaches it or a program it runs.
+# --wideawake-clean-env is internal: only that second run puts it first. Typed by hand as the first
+# argument it skips the clearing, which only whoever already runs this as root can do.
+if [ "${1-}" != --wideawake-clean-env ]; then
+  exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C ${SUDO_UID+"SUDO_UID=$SUDO_UID"} /bin/sh -p "$0" --wideawake-clean-env "$@"
+fi
+shift
+IFS=$(printf ' \n\t')
+PATH=/usr/bin:/bin; export PATH
+LC_ALL=C; export LC_ALL
+umask 022
+set -eu
+
+# Which installer this is, so that a person and a later version can tell.
+INSTALLER=1
+# Where a version is published. Root owns this line, so no session can change where a person is sent.
+PAGE=https://github.com/where-is-brett/wideawake
+# Starts a command in a session with no terminal, and answers 0 or 1: with one to open, newer sudo makes
+# another that the sessions' account can write on, shown on the person's screen. The command no longer gets
+# the Terminal's own signals, so a stop kills it: what runs there only reads, and may not listen.
+apart='if ($p = fork) { $SIG{$_} = sub { kill KILL => -$p, $p; exit 1 } for qw(HUP INT QUIT TERM); waitpid $p, 0; exit($? ? 1 : 0) } defined $p && setsid() > 0 && exec @ARGV; exit 1'
+# The settings. The tests run a copy with exactly these six lines replaced, so there is no test mode.
+SYS=/usr/local/lib/wideawake
+ROOT_UID=0
+UP='/ /usr /usr/local /usr/local/lib'
+as() { /usr/bin/perl -MPOSIX=setsid -e "$apart" /usr/bin/sudo -n -H -u "$acct" -- "$@" </dev/null 2>/dev/null; }
+can_write() { w=$(as /bin/sh -c 'if [ -w "$1" ]; then echo yes; else echo no; fi' sh "$1") || w=; case $w in yes) return 0 ;; no) return 1 ;; esac; no "could not run a command as $acct"; }
+can_root() { case " $(/usr/bin/id -Gn "$1") " in *' admin '*) return 0 ;; esac; ! /usr/bin/sudo -n -l -U "$1" </dev/null 2>/dev/null | /usr/bin/grep -q "^User $1 is not allowed to run sudo on "; }
+
+# A text with every byte outside printable ASCII shown as ?, by the shell alone.
+shown() {
+  r=; v=$1
+  while [ -n "$v" ]; do
+    c=${v%"${v#?}"}; v=${v#?}
+    case $c in [[:print:]]) r=$r$c ;; *) r="$r?" ;; esac
+  done
+  printf '%s' "$r"
+}
+# A function that can end in `no` is never called inside $( ), ( ) or a pipe: the refusal would end
+# only that inner shell, and the run would go on.
+no() { differ "$1"; exit 3; }
+# The same line without the end, for `check`, which says every difference before it ends.
+differ() { printf 'installer: %s\n' "$(shown "$1")" >&2; differs=1; }
+say() { printf '%s\n' "$(shown "$1")"; }
+# One question, its answer in $ans without the blanks at its ends. An answer that did not come from a
+# Terminal is not echoed, so a new line follows: a refusal always starts its own line.
+ask() {
+  printf '%s ' "$(shown "$1")" >&2
+  ans=
+  if ! read -r ans || [ ! -t 0 ]; then printf '\n' >&2; fi
+}
+usage() {
+  printf 'Installer %s\n' "$INSTALLER" >&2
+  for l in 'sudo /bin/sh -p ./installer adopt' "sudo $SYS/installer install <version> --node <path>" "sudo $SYS/installer remove <version>" "sudo $SYS/installer check <project folder>"; do
+    printf '  %s\n' "$(shown "$l")" >&2
+  done
+  exit 3
+}
+nl=$(printf '\n.'); nl=${nl%.}
+# A uid: 1 to 2147483647, decimal, no leading zero.
+uid_ok() { case $1 in ''|*[!0-9]*|0*) return 1 ;; esac; [ ${#1} -le 10 ] && [ "$1" -le 2147483647 ]; }
+
+# 0 (refuse) when the path is not there or the access list holds an entry that allows anything. When
+# ls fails, prints nothing, or a line after the first is neither a deny entry nor blank, it refuses
+# at once with its own line, which starts with the second argument when there is one. 1 only when
+# every later line is a deny entry or blank.
+acl_allows() {
+  { [ -e "$1" ] || [ -L "$1" ]; } || return 0
+  aclt=$(/bin/ls -lde "$1" 2>/dev/null) || no "${2:+$2: }$1 could not be read"
+  [ -n "$aclt" ] || no "${2:+$2: }$1 could not be read"
+  case $aclt in *"$nl"*) acle=${aclt#*"$nl"} ;; *) return 1 ;; esac
+  if printf '%s\n' "$acle" | /usr/bin/grep -Eqw 'allow'; then return 0; fi
+  if printf '%s\n' "$acle" | /usr/bin/grep -Evq '^ *[0-9]+: (.*[^[:alnum:]_])?deny([^[:alnum:]_].*)?$|^ *$'; then no "${2:+$2: }$1 could not be read"; fi
+  return 1
+}
+# One level of the ground, a folder or a file: no link, root's, and nobody else may write it. Whether
+# the sessions' account can is asked only once that account is known.
+level() {
+  [ ! -L "$1" ] || no "$1 is a link"
+  [ -e "$1" ] || no "$1 could not be read"
+  case $2 in
+    folder) [ -d "$1" ] || no "$1 is not a folder" ;;
+    *) [ -f "$1" ] || no "$1 is not a plain file" ;;
+  esac
+  s=$(/usr/bin/stat -f '%u %Sp' "$1" 2>/dev/null) || no "$1 could not be read"
+  [ "${s%% *}" = "$ROOT_UID" ] || no "$1 is not owned by root"
+  case ${s#* } in ?????w*|????????w*) no "$1 can be written by its group or others" ;; esac
+  if [ -n "$acct" ] && can_write "$1"; then no "$1 can be written by $acct"; fi
+  if acl_allows "$1"; then no "$1 has an access-list entry that allows"; fi
+}
+ground() {
+  for d in $UP "$SYS" "$SYS/records"; do level "$d" folder; done
+  level "$SYS/installer" file
+}
+
+# An account name that no tool reads as a number or an option.
+plain_name() {
+  case $1 in ''|-*|*[!A-Za-z0-9._-]*) ;; *[!0-9]*) return 0 ;; esac
+  no "not an account name: $1"
+}
+# The account the sessions run in: it must not be able to change what is installed, so it is no one
+# who has root by any road. From here on it goes by the name the Mac spells it with.
+account() {
+  ask 'The account your sessions run in:'
+  plain_name "$ans"
+  { acct_uid=$(/usr/bin/id -u "$ans" 2>/dev/null) && name=$(/usr/bin/id -un "$ans" 2>/dev/null); } || no "there is no account $ans on this Mac"
+  plain_name "$name"
+  { [ "$acct_uid" != 0 ] && [ "$acct_uid" != "$ROOT_UID" ] && [ "$acct_uid" != "$SUDO_UID" ]; } ||
+    no "sessions must not run in this account: $name. Give them a standard account of their own; the guide says how"
+  if can_root "$name"; then no "$name can act as root, so it could change anything installed here. Give the sessions a new standard account; the guide says why a new one"; fi
+  acct=$name
+  a=$(as /usr/bin/id -u) || a=
+  [ "$a" = "$acct_uid" ] || no "could not run a command as $acct"
+}
+
+# Every step from / to what a full path names, the target of a link walked the same way: root or the
+# person who ran sudo owns each, the sessions' account can write none, and none has an entry that
+# allows. `check` sets $admin and $whose to have another person than the one who ran sudo. A link is not
+# asked for writing, since that test would follow it. A `..` is taken only after the links before it are
+# followed, as the kernel takes it. $2 starts each line.
+walk() {
+  # cur is the folder reached, empty for /.
+  links=0; cur=; next=/; rest=${1#/}
+  while :; do
+    o=$(/usr/bin/stat -f %u "$next" 2>/dev/null) || no "$2: $next could not be read"
+    case $o in 0|"$ROOT_UID"|"${admin-$SUDO_UID}") ;; *) no "$2: $next is not owned by root or ${whose-you}" ;; esac
+    if [ ! -L "$next" ] && can_write "$next"; then no "$2: $next can be written by $acct"; fi
+    if acl_allows "$next" "$2"; then no "$2: $next has an access-list entry that allows"; fi
+    if [ -L "$next" ]; then
+      links=$((links + 1))
+      [ "$links" -le 16 ] || no "$2: too many links at $next"
+      # $( ) drops a target's trailing new lines: the link's own size must be the target read.
+      { t=$(/usr/bin/readlink "$next") && sz=$(/usr/bin/stat -f %z "$next" 2>/dev/null) && [ "${#t}" = "$sz" ]; } || no "$2: $next could not be read"
+      case $t in /*) ;; *) t=$cur/$t ;; esac
+      [ -z "$rest" ] || t=$t/$rest
+      cur=; next=/; rest=${t#/}
+      continue
+    fi
+    cur=${next%/}; part=
+    while [ -n "$rest" ] && [ -z "$part" ]; do
+      part=${rest%%/*}
+      case $rest in */*) rest=${rest#*/} ;; *) rest= ;; esac
+      case $part in .) part= ;; ..) part=; cur=${cur%/*} ;; esac
+    done
+    [ -n "$part" ] || break
+    next=$cur/$part
+  done
+}
+
+# The Node the record will name: a program, reached by a path that the sessions cannot change, that
+# their account can start. What its text alone can tell was read with the command line.
+node_ok() {
+  { [ -f "$node" ] && [ -x "$node" ]; } || no "Node: $node is not a program"
+  walk "$node" Node
+  as "$node" --version >/dev/null || no "Node: $acct cannot start $node"
+}
+
+# The project's id, then the hash a person reads on the published page: each is judged at once, and
+# nothing is copied until both are in.
+about() {
+  ask "The project's id (project: in its wideawake.yaml):"
+  # The last pattern is any id of more than 20.
+  case $ans in ''|-*|*[!a-z0-9-]*|?????????????????????*) no "not a project id: $ans" ;; esac
+  project=$ans
+  say "Open this page yourself and copy the hash of $version from it, never from a session or a script:" >&2
+  say "$PAGE/blob/refs/tags/v$version/CHANGELOG.md" >&2
+  ask 'The hash:'
+  typed=$ans
+  case $typed in sha256:*[!0-9a-f]*) false ;; sha256:*) [ ${#typed} = 71 ] ;; *) false ;; esac ||
+    no 'that is not a whole hash: sha256: and 64 characters'
+}
+
+# Lists the plain files of a version as the sessions hold it, each line 755 or 644, a blank, and the
+# path. $1 is the version; $2 prints the names one find call gives it. No folder gives no line.
+list='cd "$HOME/.wideawake/versions/$1" 2>/dev/null || { [ ! -e "$HOME/.wideawake/versions/$1" ]; exit; }
+/usr/bin/find . -type f -perm -100 -exec /bin/sh -c "$2" 755 {} + && /usr/bin/find . -type f ! -perm -100 -exec /bin/sh -c "$2" 644 {} +'
+# Refuses unless the file $1 holds $2 bytes at most and the command that filled it did not fail.
+whole() { size=$(/usr/bin/stat -f %z "$1") || no "$unput"; { [ "$size" -le "$2" ] && [ ! -e "$work/failed" ]; } || no "$unread"; }
+# The version, copied into $work/new as data. The sessions can write the source and change it while it
+# is read, so nothing is asked of it: root takes bytes through a pipe into files of its own, and only
+# that copy is judged.
+copy_in() {
+  unread="the fetched copy of $version could not be read whole"
+  unput="$version could not be put in place. Try again"
+  # A NUL byte, which the shell would drop from a name, is made a ? before anything reads the list.
+  { as /bin/sh -c "$list" sh "$version" 'for f do printf "%s %s\n" "$0" "${f#./}"; done' || : >"$work/failed"; } |
+    /usr/bin/head -c 400001 | /usr/bin/tr '\000' '?' 2>/dev/null >"$work/list" || no "$unput"
+  whole "$work/list" 400000
+  [ "$size" != 0 ] || no "$acct has not fetched $version. Ask your session to fetch Wideawake $version, then try again"
+  [ "$(/usr/bin/grep -c '' "$work/list")" -le 2000 ] || no "$unread"
+  # Every name is judged before any file is read. No name leads out of the folder or starts an option.
+  stray="the fetched copy of $version holds a file that does not belong in a version"
+  while IFS= read -r line; do
+    case $line in '755 '*|'644 '*) p=${line#* } ;; *) no "$stray" ;; esac
+    case $p in
+      VERSION) ;;
+      core/*) case $p/ in *[!A-Za-z0-9._@+/-]*|*//*|*/./*|*/../*) no "$stray" ;; esac ;;
+      *) no "$stray" ;;
+    esac
+  done <"$work/list"
+  while IFS= read -r line; do
+    p=${line#* }; to=$work/new/$p
+    [ -d "${to%/*}" ] || /bin/mkdir -p "${to%/*}" 2>/dev/null || no "$unput"
+    # A file that never ends is cut one byte past the most a version's file may hold.
+    { as /bin/sh -c 'exec /bin/cat "$HOME/.wideawake/versions/$1/$2"' sh "$version" "$p" || : >"$work/failed"; } |
+      /usr/bin/head -c 4194305 2>/dev/null >"$to" || no "$unput"
+    whole "$to" 4194304
+    case $line in 755*) /bin/chmod 755 "$to" || no "$unput" ;; esac
+  done <"$work/list"
+}
+
+# "<mode> <sha256> <path>" for every file under a folder, sorted by path: the hash's list.
+dir_list() {
+  (
+    cd "$1" || exit 1
+    /usr/bin/find . -type f -perm -100 -exec /sbin/sha256 -r {} + | /usr/bin/sed 's|^\([0-9a-f]\{64\}\) \./\(.*\)$|100755 \1 \2|'
+    /usr/bin/find . -type f ! -perm -100 -exec /sbin/sha256 -r {} + | /usr/bin/sed 's|^\([0-9a-f]\{64\}\) \./\(.*\)$|100644 \1 \2|'
+  ) | /usr/bin/sort -t ' ' -k3,3
+}
+hash_dir() {
+  l=$(dir_list "$1") || return 1
+  [ -n "$l" ] || return 1
+  printf 'sha256:%s\n' "$(printf '%s\n' "$l" | /sbin/sha256 -q)"
+}
+
+# The copy against the pasted hash, then what it says of itself. The hash worked out here is never shown.
+judge() {
+  # A list that gave no file left no folder, and the shell's own line about that stays off the screen.
+  have=$(hash_dir "$work/new" 2>/dev/null) || have=
+  [ "$have" = "$typed" ] || no "the fetched copy of $version is not the published one, or the hash was not copied whole. Compare the hash with the page again. \
+If it is right, have the session delete its copy and fetch again. If it differs a second time, stop"
+  printf '%s\n' "$version" | /usr/bin/cmp -s - "$work/new/VERSION" || no "this is Wideawake $(/usr/bin/head -c 64 "$work/new/VERSION" 2>/dev/null), not $version"
+  # The oldest installer that can install this version; no file means the first. The number has the
+  # shape of a uid and stands alone on its line.
+  f=$work/new/core/install/installer-format
+  [ -e "$f" ] || return 0
+  needs=$(/usr/bin/head -c 12 "$f" 2>/dev/null) || needs=
+  { uid_ok "$needs" && printf '%s\n' "$needs" | /usr/bin/cmp -s - "$f"; } || no "Wideawake $version does not say which installer it needs"
+  [ "$needs" -le "$INSTALLER" ] || no "Wideawake $version needs installer $needs, and this is installer $INSTALLER. Do block 1 from the guide of the newest release first: $PAGE"
+}
+
+# The install record $1 of this version, read by pattern, as the hand-over scripts read it: its hash,
+# node, admin and project lines, or 1 when it does not read. A byte outside printable ASCII, a NUL
+# among them, is made a ?, which no pattern takes. Each line from the third on is judged with its
+# number before it.
+read_record() {
+  r=$(/usr/bin/tr -c '[:print:]\n' '?' 2>/dev/null <"$1" && printf x) || return 1
+  case $r in "wideawake-install 1${nl}version $version${nl}"*"$nl"x) r=${r%??} ;; *) return 1 ;; esac
+  part='/[A-Za-z0-9._/:@+-]*'; label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  form="project [a-z0-9-]{1,20} guard_pins (none|$part) hostname (none|$label(\.$label)*)"
+  # The bad lines are counted: a grep that failed gives no 0.
+  bad="3:hash sha256:[0-9a-f]{64}|4:node $part|5:admin [0-9]+|([6-9]|[0-9]{2,}):$form"
+  [ "$(printf '%s\n' "$r" | /usr/bin/grep -n '' | /usr/bin/sed 1,2d | /usr/bin/grep -Evxc "$bad")" = 0 ] || return 1
+  uid_ok "$(printf '%s\n' "$r" | /usr/bin/sed -n '5s/^admin //p')" || return 1
+  # No path, the Node's or a guard's, has an empty, . or .. part, or ends in a slash.
+  [ "$(printf '%s\n' "$r" | /usr/bin/grep -Ec '//|/\.\.?([/ ]|$)|/( |$)')" = 0 ] || return 1
+  # At least one project, the ids in order and none twice.
+  ids=$(printf '%s\n' "$r" | /usr/bin/sed -n 's/^project \([^ ]*\) .*/\1/p')
+  { [ -n "$ids" ] && printf '%s\n' "$ids" | /usr/bin/sort -c -u 2>/dev/null; } || return 1
+  printf '%s\n' "$r" | /usr/bin/sed 1,2d
+}
+
+# 0 when the folder $1 and everything in it are as step 2 asks of a level: folders and plain files,
+# root's, no group or other write bit, no access-list entry that allows, and names a version may hold.
+# The caller says what it means. It needs no file of its own.
+sound() {
+  odd=$(/usr/bin/find "$1" \( ! -type f ! -type d -o ! -user "$ROOT_UID" -o -perm -020 -o -perm -002 -o -name '*[!A-Za-z0-9._@+-]*' \) -print 2>/dev/null) || return 1
+  acls=$(/usr/bin/find "$1" -acl 2>/dev/null) || return 1
+  { [ -d "$1" ] && [ -z "$odd" ]; } || return 1
+  # The split is safe: every name is plain by now, and the root folder's path holds no blank or pattern.
+  for e in $acls; do ! acl_allows "$e" || return 1; done
+}
+
+# The judged copy takes its place: first what is there of this version already, then the record made
+# ready, the folder, and the record after it. A stop between the two leaves a folder without a record,
+# which every reader takes for not installed.
+places() {
+  vd=$SYS/$version; rec=$SYS/records/$version
+  take="sudo $SYS/installer remove $version"
+  damaged="the installed $version is not what its record says. Take it away, then install it again for each of its projects: $take"
+}
+# What a record says is installed: $old gets its lines and $had its hash, once the folder is what it says.
+as_recorded() {
+  { [ -f "$rec" ] && [ ! -L "$rec" ] && old=$(read_record "$rec"); } || no "the record of $version cannot be read. Take the version away and install it again: $take"
+  had=${old%%"$nl"*}; had=${had#hash }
+  { sound "$vd" && [ "$(hash_dir "$vd" 2>/dev/null)" = "$had" ]; } || no "$damaged"
+}
+place() {
+  places
+  old=; there=; [ ! -e "$vd" ] && [ ! -L "$vd" ] || there=1
+  if [ -e "$rec" ] || [ -L "$rec" ]; then
+    as_recorded
+    [ "$had" = "$typed" ] || no "the published hash of $version has changed since you installed it. Stop, keep what you have, and ask the publisher why"
+  elif [ -n "$there" ]; then
+    { sound "$vd" && [ "$(hash_dir "$vd" 2>/dev/null)" = "$typed" ]; } || no "an earlier install of $version did not finish. Take it away first: $take"
+  fi
+  # The record keeps the lines of the projects it had, this one's included if it was there.
+  lines=$(printf '%s\n' "$old" | /usr/bin/sed -n '/^project /p')
+  case "$nl$lines" in *"${nl}project $project "*) ;; *) lines="project $project guard_pins none hostname none${lines:+$nl$lines}" ;; esac
+  { printf 'wideawake-install 1\nversion %s\nhash %s\nnode %s\nadmin %s\n' "$version" "$typed" "$node" "$SUDO_UID" &&
+    printf '%s\n' "$lines" | /usr/bin/sort; } 2>/dev/null >"$work/record" || no "$unput"
+  read_record "$work/record" >/dev/null || no "$unput"
+  [ -n "$there" ] || /bin/mv "$work/new" "$vd" 2>/dev/null || no "$unput"
+  # Where it now lies it is judged once more. A folder that differs is taken away again only if this
+  # run put it there.
+  level "$vd" folder
+  [ "$(hash_dir "$vd" 2>/dev/null)" = "$typed" ] || { [ -z "$there" ] || no "$damaged"; /bin/rm -rf "$vd" 2>/dev/null || :; no "$unput"; }
+  /bin/mv -f "$work/record" "$rec" 2>/dev/null || no "$unput"
+  say "Installed Wideawake $version for $project. Your sessions' account can run it and cannot change it."
+}
+
+# Takes away whatever stands of a version, since refusals send people here for a half or damaged one.
+# The record goes first: from then on every reader takes the version for not installed, and a run that
+# stops there leaves a folder that `remove` takes again. The names come from a record that reads,
+# whatever the folder is.
+remove() {
+  places
+  has=; [ ! -e "$rec" ] && [ ! -L "$rec" ] || has=1
+  [ -n "$has" ] || [ -e "$vd" ] || [ -L "$vd" ] || no "$version is not installed"
+  ids=
+  if [ -f "$rec" ] && [ ! -L "$rec" ] && old=$(read_record "$rec"); then
+    ids=$(printf '%s\n' "$old" | /usr/bin/sed -n 's/^project \([^ ]*\) .*/, \1/p' | /usr/bin/tr -d '\n')
+  fi
+  if [ -n "$ids" ]; then
+    say "Wideawake $version is installed for ${ids#, }. A project still pinned to it stops working until it is installed again; the installer cannot see which are." >&2
+  else
+    say "Wideawake $version is there, but no record says for which projects." >&2
+  fi
+  ask "Type $version again to take it away:"
+  [ "$ans" = "$version" ] || no 'not removed'
+  # A yes is carried through: a stop between the two steps would end without a word on a version that no longer works.
+  trap '' HUP INT QUIT TERM
+  # This run's own folder must still be there: with the lock deleted by hand another run may have installed
+  # meanwhile. Then one rename, whatever stands there, so that "nothing has changed" is true.
+  { [ -d "$work" ] && { [ -z "$has" ] || /bin/mv "$rec" "$work/gone" 2>/dev/null; }; } || no "$version could not be taken away, and nothing has changed"
+  /bin/rm -rf "$vd" 2>/dev/null || no "$version no longer works, but its folder is still there: run remove again"
+  say "Removed Wideawake $version."
+}
+
+# git as the sessions' account, on the project, with the hand-over's own options.
+g() { as /usr/bin/env -i GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 "$git" \
+  --no-replace-objects --no-lazy-fetch --no-pager -c core.fsmonitor=false -C "$folder" "$@"; }
+# One read of what the sessions' account holds, into $got: a command that failed, or gave more than 1 MB,
+# is no answer. A NUL, which the shell would drop unseen, is made another byte. An x says the command
+# ended well, a y that it did not, and the dot keeps $( ) from dropping new lines the cut left before it.
+take_in() {
+  got=$({ "$@" && printf x || printf y; } | /usr/bin/head -c 1048578 | /usr/bin/tr '\000' '\002' && printf .) || return 1
+  case $got in *x.) got=${got%x.} ;; *) return 1 ;; esac
+  [ ${#got} -le 1048576 ]
+}
+val() { # the hand-over's own reading of a key of $y: key, pattern, 1 when it may be absent. It returns 1 where that one refuses.
+  n=$(printf '%s\n' "$y" | /usr/bin/grep -Ec "^[\"']?$1([^A-Za-z0-9_-]|\$)" || true)
+  if [ "$n" = 0 ] && [ "$3" = 1 ]; then return 0; fi
+  v=$(printf '%s\n' "$y" | /usr/bin/sed -n "s/^$1: \{1,\}\([^ #]*\)\( \{1,\}#.*\)\{0,1\} *\$/\1/p")
+  { [ "$n" = 1 ] && printf '%s\n' "$v" | /usr/bin/grep -Eqx "$2"; } || return 1
+  printf '%s' "$v"
+}
+# 0 when $got is a + and then the bytes of the version's script, whose sum is $sum.
+handed() { case $got in +*) [ "$(printf '%s' "${got#+}" | /sbin/sha256 -q)" = "$sum" ] ;; *) false ;; esac; }
+# Whether main and the folder of a project use the installed version, as things are at this moment. The
+# sessions' account does every read of the project: root gets bytes, and writes nothing anywhere.
+check() {
+  as /bin/test -d "$folder" >/dev/null || no "not a folder: $folder"
+  as /bin/sh -c '[ -r "$1" ] && [ -x "$1" ]' sh "$folder" >/dev/null || no "could not read $folder as $acct"
+  # Apple's own git, walked as Node is: /usr/bin/git keeps a cache where a session could write it.
+  { take_in as /usr/bin/xcode-select -p && case $got in /*) ;; *) false ;; esac; } || no "Apple's developer tools are not installed: xcode-select --install"
+  git=${got%"$nl"}/usr/bin/git; walk "$git" git
+  { take_in g version && [ -n "$got" ]; } || no "Apple's git could not be run. Update Apple's developer tools, or open Xcode once, then try again"
+  # The top of the repository, asked as the hand-over scripts ask for the project they serve, must be this
+  # very folder: one setting of the repository can name another. They refuse a name with a new line. The
+  # last line is the one commit main is on, for every read below.
+  unfound="$folder is not a git repository with a main branch"
+  take_in g rev-parse --show-toplevel --verify -q 'refs/heads/main^{commit}' || no "$unfound"
+  got=${got%"$nl"}; tip=${got##*"$nl"}; top=${got%"$nl"*}
+  { case $tip in ''|*[!0-9a-f]*) false ;; esac && case $top in *"$nl"*) false ;; esac && as /bin/test "$top" -ef "$folder" >/dev/null; } || no "$unfound"
+  unsaid='wideawake.yaml on main is missing or cannot be read'
+  { take_in g ls-tree --format='%(objectmode)' "$tip" -- wideawake.yaml && [ "$got" = "100644$nl" ]; } || no "$unsaid"
+  { take_in g cat-file blob "$tip:wideawake.yaml" && case $got in *"$(printf '\002')"*) false ;; esac; } || no "$unsaid"
+  y=$got
+  { version=$(val wideawake '[0-9]+\.[0-9]+\.[0-9]+' 0) && typed=$(val core_hash 'sha256:[0-9a-f]{64}' 0) &&
+    from=$(val core_from 'user|system' 1) && project=$(val project '[a-z0-9-]{1,20}' 0); } || no "$unsaid"
+  places
+  [ -e "$rec" ] || [ -L "$rec" ] || no "$version is not installed"
+  as_recorded
+  level "$vd" folder; level "$rec" file
+  # As the hand-over scripts do: the record's administrator is not the account they run in, and the Node
+  # they would start is judged by the rules of an install, for that administrator and not for who asks.
+  admin=${old#*"${nl}admin "}; admin=${admin%%"$nl"*}; whose="the administrator that the record of $version names"
+  [ "$admin" != "$acct_uid" ] || no "the record of $version names $acct as its administrator. Take the version away and install it again: $take"
+  node=${old#*"${nl}node "}; node=${node%%"$nl"*}; node_ok
+  differs=
+  [ "$from" = system ] || differ "main of $project says core_from: user"
+  [ "$typed" = "$had" ] || differ "main of $project names another hash than the installed $version"
+  case "$nl$old" in *"${nl}project $project "*) ;; *) differ "the record of $version does not name $project" ;; esac
+  # In the folder: a + and the bytes of a plain file its owner may run, or nothing.
+  there='f=$1/$2; [ ! -d "$1/scripts" ] || [ -x "$1/scripts" ] || exit 1; [ ! -L "$f" ] && [ -f "$f" ] || exit 0
+[ -r "$f" ] || exit 1; [ -z "$(/usr/bin/find "$f" -perm -100)" ] || { printf +; exec /bin/cat "$f"; }'
+  other="is not the one Wideawake $version hands over"
+  for i in land check status; do
+    p=scripts/$i; shut="could not read $folder/$p as $acct"
+    # A version without the script leaves no sum, and no bytes match that.
+    sum=$(/sbin/sha256 -q "$vd/core/scripts/handover/$i" 2>/dev/null) || sum=
+    take_in g ls-tree --format='%(objectmode)' "$tip" -- "$p" || no "$shut"
+    if [ "$got" = "100755$nl" ]; then take_in g cat-file blob "$tip:$p" || no "$shut"; got=+$got; else got=; fi
+    handed || differ "$p on main $other"
+    take_in as /bin/sh -c "$there" sh "$folder" "$p" || no "$shut"
+    handed || differ "$p in the folder $other"
+  done
+  [ -z "$differs" ] || exit 3
+  say "At this moment $folder (project $project) uses Wideawake $version from the administrator's folder, and its three scripts are that version's."
+}
+
+# What this run made to work in, taken away however it ends. Only its own folder is removed, and the
+# lock only if it is then empty: a run whose lock was deleted by hand never takes the next run's folder.
+# A second stop is not taken: it would end the clean-up half way and leave the lock.
+work=; locked=
+cleanup() {
+  trap '' HUP INT QUIT PIPE TERM
+  [ -z "$work" ] || /bin/rm -rf "$work" 2>/dev/null || :
+  [ -z "$locked" ] || /bin/rmdir "$SYS/.work" 2>/dev/null || :
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
+# One run at a time, and a folder of this run's own inside the lock.
+lock() {
+  /bin/mkdir -m 700 "$SYS/.work" 2>/dev/null || { [ -e "$SYS/.work" ] || [ -L "$SYS/.work" ] || no "$SYS/.work could not be made"
+    no "another run is going, or one was cut off. If none is going: sudo rm -rf $SYS/.work"; }
+  locked=1
+  work=$(/usr/bin/mktemp -d "$SYS/.work/XXXXXXXX" 2>/dev/null) || no "$SYS/.work could not be made"
+}
+
+# The one line for any step of `adopt` that could not be done.
+unplaced() { no 'the installer could not be put in place. What was there before is still there. Try again'; }
+# Puts this file in place as the installer, with the ground under it where a new Mac lacks it. Of the
+# levels above, only the last is ever made. The new file is made whole beside the old one and renamed
+# over it, so whichever is there is whole.
+adopt() {
+  for d in $UP; do
+    [ "$d" != "${SYS%/*}" ] || [ -e "$d" ] || [ -L "$d" ] || /bin/mkdir "$d" 2>/dev/null || unplaced
+    level "$d" folder
+  done
+  [ -e "$SYS" ] || [ -L "$SYS" ] || /bin/mkdir "$SYS" 2>/dev/null || unplaced
+  level "$SYS" folder
+  if [ -e "$SYS/records" ] || [ -L "$SYS/records" ]; then level "$SYS/records" folder; fi
+  if [ -e "$SYS/installer" ] || [ -L "$SYS/installer" ]; then level "$SYS/installer" file; fi
+  lock
+  [ -e "$SYS/records" ] || /bin/mkdir "$SYS/records" 2>/dev/null || unplaced
+  level "$SYS/records" folder
+  replaced=; old=
+  [ ! -e "$SYS/installer" ] || { replaced=1; old=$(/usr/bin/sed -n 's/^INSTALLER=\([0-9]*\)$/\1/p' "$SYS/installer" 2>/dev/null) || old=; }
+  /bin/cp -X "$self" "$work/installer" 2>/dev/null || unplaced
+  /bin/chmod 755 "$work/installer" 2>/dev/null || unplaced
+  /usr/bin/cmp -s "$self" "$work/installer" || unplaced
+  /bin/mv -f "$work/installer" "$SYS/installer" 2>/dev/null || unplaced
+  if [ -z "$replaced" ]; then say "Installer $INSTALLER is in place: $SYS/installer"; return 0; fi
+  case $old in ''|*[!0-9]*) was='an unknown installer' ;; *) was="installer $old" ;; esac
+  say "Installer $INSTALLER is in place. It replaced $was."
+}
+
+# The sessions' account, once it is known.
+acct=
+# Where this file is, by a full path, before the run leaves the folder it was started in.
+case $0 in /*) self=$0 ;; *) self=${PWD-}/$0 ;; esac
+cd /
+
+for a in "$@"; do [ "$a" != --wideawake-clean-env ] || usage; done
+cmd=${1-}; version=
+case $cmd in
+  adopt) [ $# = 1 ] || usage ;;
+  install) { [ $# = 4 ] && [ "$3" = --node ]; } || usage; version=$2; node=$4 ;;
+  remove) [ $# = 2 ] || usage; version=$2 ;;
+  check) [ $# = 2 ] || usage; folder=$2 ;;
+  *) usage ;;
+esac
+# What the words alone can tell is refused before anything is asked.
+# A version is three numbers with a dot between: nothing else, no empty one and no fourth. adopt and check have none.
+case $cmd:$version in adopt:|check:) ;; *:*[!0-9.]*|*:.*|*.|*..*|*.*.*.*) false ;; *.*.*) ;; *) false ;; esac || no "not a version: $version"
+[ "$cmd" != check ] || case $folder in /*) ;; *) no "not a full path: $folder" ;; esac
+if [ "$cmd" = install ]; then
+  [ -n "$node" ] || no 'no Node was given. Install Node at this login, open a new window and try again'
+  case $node in [!/]*|*//*|*/|*/./*|*/.|*/../*|*/..) no "Node: not a full path: $node. Type node -p process.execPath and give what it prints after --node" ;; esac
+  case $node in *[!A-Za-z0-9._/:@+-]*) no "Node: $node holds a character the record does not take" ;; esac
+fi
+
+# Every hash is worked out with it: without it a right copy would be told as a wrong one.
+[ -x /sbin/sha256 ] || no 'this macOS is too old: it has no /sbin/sha256'
+{ uid=$(/usr/bin/id -u) && [ "$uid" = "$ROOT_UID" ]; } || no 'run it with sudo, at your administrator login'
+{ uid_ok "${SUDO_UID-}" && [ "$SUDO_UID" != "$ROOT_UID" ]; } || no 'run it with sudo from your own account, not as root'
+[ "$cmd" = adopt ] || [ "$self" = "$SYS/installer" ] || no "this is not the installed copy; run $SYS/installer"
+
+case $cmd in
+  adopt) adopt ;;
+  # The lock comes before the question, so nobody answers to be refused; the levels are read again
+  # once it is known who must not be able to write them.
+  install) ground; lock; account; ground; node_ok; about; copy_in; judge; place ;;
+  remove) ground; lock; remove ;;
+  check) ground; account; ground; check ;;
+esac

@@ -209,12 +209,15 @@ test("cleanEnv() with no root throws; cleanEnvCarryingNothing() leaves git's con
   try {
     const env = cleanEnvCarryingNothing();
     const config = Object.keys(env).filter((k) => k.startsWith('GIT_CONFIG')).sort();
-    assert.deepEqual(config, ['GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1']);
-    assert.equal(env.GIT_CONFIG_COUNT, '2');
+    assert.deepEqual(config, ['GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_KEY_2', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2']);
+    assert.equal(env.GIT_CONFIG_COUNT, '3');
     assert.equal(env.GIT_CONFIG_KEY_0, 'core.fsmonitor');
     assert.equal(env.GIT_CONFIG_VALUE_0, 'false');
     assert.equal(env.GIT_CONFIG_KEY_1, 'core.attributesFile');
     assert.equal(env.GIT_CONFIG_VALUE_1, '/dev/null');
+    assert.equal(env.GIT_CONFIG_KEY_2, 'core.commitGraph');
+    assert.equal(env.GIT_CONFIG_VALUE_2, 'false');
+    assert.equal(env.GIT_GRAFT_FILE, '/dev/null/none');
     assert.equal(env.GIT_CONFIG_GLOBAL, '/dev/null');
     assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
     assert.equal(env.GIT_ATTR_NOSYSTEM, '1');

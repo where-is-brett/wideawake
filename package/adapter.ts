@@ -1,8 +1,8 @@
 // `wideawake/adapter`: what a project's adapter imports.
 // A name is added or taken away here together with package/surface.test.ts.
 
-export { DAY_RE, ID_RE, MAX_HEAVY, MAX_PLAN_COUNT, MAX_PLAN_LIST, MAX_PLAN_TEXT, realDay, validateDisplay } from '../format/display.ts';
-export type { Checked, Decided, Display, Field, FieldName, Group, HeavyEntry, Item, NewsLine, Plan, PlanNext, PlanNow, Reworked, Track, Usage, UsageRow, Vocab } from '../format/display.ts';
+export { DAY_RE, ID_RE, MAX_HEAVY, MAX_PLACE, MAX_PLAN_COUNT, MAX_PLAN_LIST, MAX_PLAN_PAST, MAX_PLAN_PIECES, MAX_PLAN_TEXT, realDay, validateDisplay } from '../format/display.ts';
+export type { Checked, Decided, Display, Field, FieldName, Group, HeavyEntry, Item, NewsLine, PieceState, Plan, PlanNext, PlanNow, PlanPast, PlanPiece, Reworked, Track, Usage, UsageRow, Vocab } from '../format/display.ts';
 
 export { screenText } from '../format/screen.ts';
 export type { Finding } from '../format/screen.ts';

@@ -77,11 +77,17 @@ const PARENT_ALLOWED = new RegExp(`${esc(SYSTEM_ROOT_LITERALS[1])}(?=$|['"\\s])`
 // quote or white space. Case is exact.
 const TOOLS_ALLOWED = new RegExp(`(?<=^|['"\`\\s=])${esc('/Library/Developer/CommandLineTools')}(?=\\/|$|['"\`\\s])`, 'g');
 
+// The installer's one line with the published address, which holds the owner's name: that file, that whole
+// line, and nothing after it.
+const PAGE_FILE = 'core/install/wideawake-installer';
+const PAGE_LINE = /^PAGE=https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+
 /** @param {string} path @param {string} text @returns {string[]} */
 export function findNames(path, text) {
   /** @type {string[]} */
   const bad = [];
   text.split('\n').forEach((line, i) => {
+    if (path === PAGE_FILE && PAGE_LINE.test(line)) return;
     const rest = line.replace(ROOT_ALLOWED, '#').replace(PARENT_ALLOWED, '#').replace(TOOLS_ALLOWED, '#');
     if (NAME_PATTERN.test(rest)) bad.push(`${path}:${i + 1}`);
   });

@@ -3,11 +3,11 @@
 // dressed; nothing here signs, stores or sends.
 
 import { h } from '../h.js';
-import { answerPhase, moreToUndo, stripNode } from '../answer.js';
+import { answerPhase, restrip } from '../answer.js';
 import { closeMenu } from '../menu.js';
-import { answersOn, cardKind, chatOn, holdsOf, itemModel, liveAt, newVersionIds } from '../model.js';
+import { cardKind, chatOn, holdsOf, itemModel, liveAt, newVersionIds } from '../model.js';
 import { cardLineOf, inFlightKey, openView, showFace } from '../view-confirm.js';
-import { aboveMoved, placeStrip } from '../view-held.js';
+import { aboveMoved } from '../view-held.js';
 import { answerBar, decisionBody, guardAfterAdvance, heldTag, moreFor, newVersionTag } from '../view-item.js';
 import { NEEDS_YOU, isAnswered } from '../view-run.js';
 import { dressAnswers, freshView, marked } from './answers.js';
@@ -348,8 +348,8 @@ export function panel({ measure = (node) => node.getBoundingClientRect().height,
     // The line's Undo counts its 600 ms from the answer: one gone back to comes to the foot with them long past.
     if (changed && id !== null && node.classList.contains('plain-underway')) guardAfterAdvance(location.hash);
     if (changed) node.scrollTop = 0;
-    // The count reads what stripNode last chose, so it comes after it.
-    if (node.isConnected) answersOn(state) ? placeStrip(stripNode(), moreToUndo()) : placeStrip(null);
+    // Also while answering is off, and never on another person's page: `restrip` knows both.
+    if (node.isConnected) restrip();
 
     // What had the focus and is still here has it again.
     if (inside && node.contains(focused)) {

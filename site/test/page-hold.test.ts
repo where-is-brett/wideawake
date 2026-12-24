@@ -250,19 +250,30 @@ describe.each(MODES)('the hold, $mode', (m) => {
     expect(net.calls.filter((c) => c.url === '/api/answers')).toHaveLength(1);
   });
 
-  it('Undo is refused once a send in flight is past the minute', async () => {
+  it('Undo of a send in flight past the minute asks the site at once; nothing draws an Undo then, and that send changes nothing', async () => {
     net.answers[0] = HOLD;
+    net.withdraw[0] = HOLD;
     await hold();
     await settle();
     // The send is in flight, and the clock reaches the minute's end before it settles.
     vi.setSystemTime(new Date(T0.getTime() + 60_000));
-    expect(await undo(ID(1))).toBe(false);
+    expect(await undo(ID(1))).toBe(true);
+    await settle();
+    expect(net.calls.map((c) => c.url)).toEqual(['/api/answers', '/api/answers/withdraw']);
+    expect(dump()[0].state).toBe('cancelling');
+    const mid = lineFor(ITEM)!;
+    expect(mid.confirm).toBe(false);
+    expect((mid.line as HTMLElement).querySelector('button')).toBeNull();
+    expect(mid.line.textContent).toBe('Undoing…');
+    net.release(0);
+    await settle();
+    expect(lineFor(ITEM)!.line.textContent).toBe('Undoing…');
+    net.release(1);
+    await settle();
+    expect(net.calls.map((c) => c.url)).toEqual(['/api/answers', '/api/answers/withdraw']);
     const line = lineFor(ITEM)!;
-    expect(line.confirm).toBe(false);
-    expect((line.line as HTMLElement).querySelector('button')).toBeNull();
-    // After the claim the line is the waiting line, with Undo's own note after it: the answer is being sent.
-    expect(line.line.textContent).toBe('Waiting to send No, email only. Undo did not work: it is already being sent.');
-    expect(dump()[0].state).toBe('sending');
+    expect(line.confirm).toBe(true);
+    expect(line.line.textContent).toBe(W13);
   });
 
   it('a send never follows an Undo', async () => {

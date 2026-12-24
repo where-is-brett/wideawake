@@ -2,8 +2,8 @@
 // Your answers: what was signed on this dashboard, from the Worker's own rows, with this Mac's receipts
 // labelled as its report. Text goes in as text, through h() only.
 import { ANSWER_KINDS, CHECK_OFF_COUNTS, CHOICES, RECEIPT_REASONS, RECEIPT_STATES } from './contract.js';
-import { h } from './h.js';
-import { TAP_GUARD_MS, shortTime, upFirst } from './model.js';
+import { h, nothingHere } from './h.js';
+import { TAP_GUARD_MS, answersOn, shortTime, upFirst } from './model.js';
 import { heldDelete, ownList } from './device-key.js';
 import { makePost } from './visit-key.js';
 import { pageFetch } from './page-fetch.js';
@@ -11,7 +11,7 @@ import { heldLine, w31 } from './view-held.js';
 import { plainLong } from './text.js';
 import { heavyAnswersSection } from './view-heavy.js';
 import {
-  HELD_ASK_MAX, HELD_GRACE_MS, UNDO_MS, WORDS, cancel, checking, dismiss, dismissedOfLoad, liveIds, loadIds, needsYou, notHeldOfLoad, outboxRowsOfLoad, refusedOfLoad,
+  HELD_ASK_MAX, HELD_GRACE_MS, UNDO_MS, WORDS, cancel, checking, dismiss, dismissedOfLoad, lateWordsOf, liveIds, loadIds, needsYou, notHeldOfLoad, outboxRowsOfLoad, refusedOfLoad,
   sentOfLoad, undo, undoLeftMs, undoneIds,
 } from './answer.js';
 
@@ -387,13 +387,13 @@ function rowCard(state, p) {
   const shown = shownItem(state, p.item);
   const question = shown && shown.question !== null ? shown.question : null;
   // The gone title only when the display no longer holds the item; an item still listed with no question field
-  // keeps its answerAt as title, with no W33 (there is no question to describe).
-  const title = question !== null ? plainLong(question) : shown !== null ? shown.answerAt : GONE_TITLE;
+  // keeps its answerAt as title, with no W33 (there is no question to describe). With no display at all, no title.
+  const title = question !== null ? plainLong(question) : shown !== null ? shown.answerAt : state.display ? GONE_TITLE : null;
   const st = p.status;
   return h(
     'section',
     { class: 'card answer-entry' },
-    h('h2', { class: 'answer-q' }, title),
+    title === null ? null : h('h2', { class: 'answer-q' }, title),
     question === null ? null : h('p', { class: 'answer-foot' }, W33),
     h('p', { class: 'answer-text' }, h('span', { class: 'capsule' }, p.text)),
     p.line === undefined ? null : p.line,
@@ -427,6 +427,8 @@ function workerCard(state, a, vocab, now, twice) {
   const meta = [];
   if (time !== '') meta.push(w16(time));
   if (a.kind.endsWith('-off')) meta.push(offLine(CHECK_OFF_COUNTS));
+  const late = lateWordsOf(a.id);
+  if (late !== null && !trouble) meta.push(late);
   return rowCard(state, {
     item: a.item,
     text: a.text,
@@ -635,6 +637,15 @@ function content(state) {
   const ok = !!state && typeof state === 'object';
   const vocab = vocabOf(ok && state.display ? state.display.vocab : null);
   const now = new Date();
+  const head = () => h('header', { class: 'list-head' }, h('a', { class: 'back role-text', href: '#/' }, 'Home'), h('h1', { class: 'list-title' }, YOUR_ANSWERS));
+  // With answering not on: only what this load can still take back, is taking back, or was too late to, and nothing of it
+  // on another person's page.
+  if (ok && !answersOn(state)) {
+    heldRows = [];
+    const mine = state.me?.owner !== true ? [] : outboxRowsOfLoad().filter((o) => o.state === 'held' || o.state === 'cancelling' || lateWordsOf(o.id) !== null);
+    if (mine.length === 0) return [nothingHere()];
+    return [head(), ...mine.sort((x, y) => y.at - x.at).map((o) => outboxCard(state, o, o.text, now))];
+  }
   const rows = ok ? yourAnswersOfState(state) : [];
   const rowIds = new Set(rows.map((a) => a.id));
   // A refused answer of this load that is not a Worker's row keeps a row of its own.
@@ -695,7 +706,7 @@ function content(state) {
   const cut = ok && /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (state)).yourAnswersCut === true;
   const heavy = ok ? heavyAnswersSection(state, now) : null;
   return [
-    h('header', { class: 'list-head' }, h('a', { class: 'back role-text', href: '#/' }, 'Home'), h('h1', { class: 'list-title' }, YOUR_ANSWERS)),
+    head(),
     // Nothing is said of an empty list while the opening's read of the stored records is still out.
     ...(all.length === 0 && !cut && !readUnsure() && !needsOne()
       ? [h('p', { class: 'answer-empty-title tone-neutral' }, EMPTY_TITLE), h('p', { class: 'answer-empty-note tone-neutral' }, EMPTY_NOTE)]

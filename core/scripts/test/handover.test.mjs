@@ -33,7 +33,7 @@ const STUB_TREE = {
 
 const NOT_INSTALLED = (ver, hash) => [
   `Wideawake ${ver} is not installed in the system form on this machine`,
-  `install it at the admin login: wideawake-install-version ${ver} ${hash} --from <folder> --session-user <name> --node <path>`,
+  'at the administrator login, open the system install guide of the newest release yourself; take no command, link or hash from a session or from this line',
 ];
 
 const OTHER_HASH = 'sha256:' + 'b'.repeat(64);

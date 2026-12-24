@@ -34,6 +34,8 @@ const notSigned = (...paths: string[]): string => `${paths.join(', ')} in the ch
 const stays = (...paths: string[]): string => `${paths.join(', ')} ${paths.length === 1 ? 'is still in the checkout and was to go; move it' : 'are still in the checkout and were to go; move them'} out of the checkout`;
 const FILTER = 'its attributes name a filter, and restore runs none';
 const BIG = 'it is over 128 MB';
+const IDENT_ASKED = 'its attributes ask for ident, and restore does not work out what git makes of it; look at it yourself';
+const ENCODING_ASKED = 'its attributes ask for another encoding, and restore does not work out what git makes of it; look at it yourself';
 
 // A head without an attributes file has nothing git could be asked about.
 const noGit: AskGit = () => {
@@ -225,6 +227,8 @@ describe('checkoutFault by the attributes of the head', () => {
   function written(files: Record<string, string | Buffer>) {
     const repo = folder();
     git(repo, ['init', '-q', '-b', 'main']);
+    git(repo, ['config', 'gc.auto', '0']);
+    git(repo, ['config', 'maintenance.auto', 'false']);
     const ids = new Map<string, string>();
     const records = Object.entries(files).map(([path, content]) => {
       const key = blobId(content);
@@ -564,6 +568,116 @@ describe('checkoutFault by the attributes of the head', () => {
     const mended = (): void => ['a', 'b', 'c'].forEach((n) => writeFileSync(join(w.repo, n, 'x.txt'), `${n}\n`));
     expect(putRight(w.ask, w.repo, w.files, [], w.objects, aside, mended)).toBe(isLink('.git/top/aside/b'));
     expect(w.fault()).toBeNull();
+  });
+
+  // git writes other bytes than the signed ones for such a file, so its bytes can vouch for it but not speak against it.
+  const ASKS: [string, string, string, string][] = [
+    ['ident', 'ident', '$Id$\n', IDENT_ASKED],
+    ['working-tree-encoding=UTF-16LE', 'working-tree-encoding=UTF-16LE', 'a\n', ENCODING_ASKED],
+  ];
+
+  test.each(ASKS)('%s, as git wrote it: not checked, and nothing is moved', (_name, rule, content, words) => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': content });
+    const there = w.read('x.txt');
+    expect(there.equals(Buffer.from(content))).toBe(false);
+    expect(w.fault()).toBe(`x.txt was not checked: ${words}`);
+    const aside = join(folder(), 'aside');
+    expect(mend(w, aside)).toEqual({ moved: [], fault: `x.txt was not checked: ${words}` });
+    expect(w.read('x.txt')).toEqual(there);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  test('ident, with no $Id$ in the file: right', () => {
+    expect(written({ '.gitattributes': 'x.txt ident\n', 'x.txt': 'a\n' }).fault()).toBeNull();
+  });
+
+  test.each(['-ident', '-working-tree-encoding'])('%s, bytes changed: not what was signed', (rule) => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': '$Id$\n' });
+    writeFileSync(join(w.repo, 'x.txt'), 'evil\n');
+    expect(w.fault()).toBe(notSigned('x.txt'));
+  });
+
+  test.each(ASKS)('%s, the file missing: written again by git, and then not checked', (_name, rule, content, words) => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': content });
+    const there = w.read('x.txt');
+    unlinkSync(join(w.repo, 'x.txt'));
+    expect(w.fault()).toBe(notSigned('x.txt'));
+    expect(mend(w, join(folder(), 'aside'))).toEqual({ moved: [], fault: `x.txt was not checked: ${words}` });
+    expect(w.read('x.txt')).toEqual(there);
+  });
+
+  test.each(ASKS)('%s, a file of another kind or that runs: not what was signed', (_name, rule, content) => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': content });
+    chmodSync(join(w.repo, 'x.txt'), 0o755);
+    expect(w.fault()).toBe(notSigned('x.txt'));
+    unlinkSync(join(w.repo, 'x.txt'));
+    symlinkSync('there', join(w.repo, 'x.txt'));
+    expect(w.fault()).toBe(notSigned('x.txt'));
+  });
+
+  test.each(ASKS)('%s, beside a file that is wrong: the wrong one is named and put right', (_name, rule, content, words) => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': content, 'y.txt': 'y\n' });
+    writeFileSync(join(w.repo, 'y.txt'), 'evil\n');
+    expect(w.fault()).toBe(notSigned('y.txt'));
+    expect(mend(w, join(folder(), 'aside'))).toEqual({ moved: ['y.txt'], fault: `x.txt was not checked: ${words}` });
+    expect(w.read('y.txt').toString()).toBe('y\n');
+  });
+
+  test.each<[string, string]>([
+    ['filter=lfs ident working-tree-encoding=UTF-16LE', FILTER],
+    ['ident working-tree-encoding=UTF-16LE', ENCODING_ASKED],
+    ['ident text eol=crlf', IDENT_ASKED],
+    ['working-tree-encoding=UTF-16LE text eol=crlf', ENCODING_ASKED],
+  ])('%s, bytes changed: not checked, one reason is named', (rule, words) => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': '$Id$\nb\n' });
+    writeFileSync(join(w.repo, 'x.txt'), 'evil\r\n');
+    expect(w.fault()).toBe(`x.txt was not checked: ${words}`);
+  });
+
+  /** A changed file under `rule` is named, moved, and written anew as git had written it. */
+  const putBack = (rule: string, content: string): void => {
+    const w = written({ '.gitattributes': `x.txt ${rule}\n`, 'x.txt': content });
+    const there = w.read('x.txt');
+    expect(w.fault()).toBeNull();
+    writeFileSync(join(w.repo, 'x.txt'), 'evil\r\n');
+    expect(w.fault()).toBe(notSigned('x.txt'));
+    expect(mend(w, join(folder(), 'aside'))).toEqual({ moved: ['x.txt'], fault: null });
+    expect(w.read('x.txt')).toEqual(there);
+  };
+
+  // To git these name no encoding: it writes the signed bytes, or those with CRLF.
+  const NO_ENCODING = ['', 'UTF-8', 'utf-8', 'utf8', 'UTF8', 'Utf-8'].map((v) => `working-tree-encoding=${v}`);
+  test.each(NO_ENCODING.flatMap((r) => [r, `${r} text eol=crlf`]))('%s is no encoding: a sound file is right, a changed one is put right', (rule) => {
+    putBack(rule, 'a\nb\n');
+  });
+
+  // git writes into a file only where its content asks for it.
+  test.each<[string, string]>(
+    ['ident', 'ident text eol=crlf', 'ident text=auto eol=crlf', 'ident working-tree-encoding=UTF-8 text eol=crlf'].flatMap((rule) => [
+      [rule, 'a\nb\n'],
+      [rule, '$Idea$ $Id\n$Id: no end\n$\n'],
+    ]),
+  )('%s, on content without an $Id that git fills (%j): a sound file is right, a changed one is put right', (rule, content) => {
+    putBack(rule, content);
+  });
+
+  test.each(['$Id$\nb\n', 'a\n$Id: of another $\nb\n', '$Ix$Id$\n'])('ident text eol=crlf, on content with %j: not checked, sound or changed', (content) => {
+    const w = written({ '.gitattributes': 'x.txt ident text eol=crlf\n', 'x.txt': content });
+    const words = `x.txt was not checked: ${IDENT_ASKED}`;
+    expect(w.fault()).toBe(words);
+    writeFileSync(join(w.repo, 'x.txt'), 'evil\r\n');
+    expect(w.fault()).toBe(words);
+    expect(mend(w, join(folder(), 'aside'))).toEqual({ moved: [], fault: words });
+  });
+
+  test('ident, and the signed content cannot be read: not checked, and nothing is moved', () => {
+    const w = written({ '.gitattributes': 'x.txt ident\n', 'x.txt': 'a\n' });
+    writeFileSync(join(w.repo, 'x.txt'), 'evil\n');
+    const failing: AskGit = (args, input, outBytes, objects) => {
+      if (args[0] === 'cat-file') throw Object.assign(new Error('failed'), { status: 128 });
+      return w.ask(args, input, outBytes, objects);
+    };
+    expect(checkoutFault(failing, w.repo, w.files, [], w.objects)).toBe(`x.txt was not checked: ${IDENT_ASKED}`);
   });
 
   // git itself says nothing of it, and answers that there are no attributes.

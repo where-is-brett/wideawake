@@ -75,7 +75,7 @@ These are by design in this version, not holes:
 
 | Built | Designed, not built |
 |---|---|
-| The core's seven landing forms, `check`, `status`, `fetch`, `init`; the [`system` form](system-install.md) of the core, installed at the admin login, for developers only | A fixed, root-owned installer for the `system` form; a landing that moves a project onto it |
+| The core's seven landing forms, `check`, `status`, `fetch`, `init`; the [`system` form](system-install.md) of the core, installed at the admin login by a fixed, root-owned installer (from 0.2.0, not released yet; not yet run on a real Mac), for developers only | A landing that moves a project onto the `system` form |
 | The home base checker | A `wideawake` command |
 | The dashboard, for one project or several on one site, not offered for your own projects yet; a records adapter for any project, used by the local read-only preview; answering from the phone on your own project, not walked on a real Mac and not offered yet | A hosted dashboard for others |
 | The guard, not yet called by `scripts/land` | Linux or Windows |

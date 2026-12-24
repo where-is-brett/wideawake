@@ -152,7 +152,8 @@ test('piece: the same landing, also changing tools/h.sh, is refused by the cover
 test("piece: dropping the hook_scripts: entry, keeping the cover line and changing tools/h.sh is refused as protected without words (main's entry still protects it)", () => {
   const dropped = landYaml({ extra: `hook_scripts_cover:\n${coverCommand(SET, H)}` });
   const r = pieceRig({ ...COVERED_MAIN, branch: { 'wideawake.yaml': dropped, 'tools/h.sh': 'two\n' } });
-  refuses(r.dir, r.args, r.env, PROT('tools/h.sh'));
+  // the refusal names the path that sorts first
+  refuses(r.dir, r.args, r.env, PROT(['tools/h.sh', 'wideawake.yaml'].sort()[0]));
 });
 
 // ---- records ----

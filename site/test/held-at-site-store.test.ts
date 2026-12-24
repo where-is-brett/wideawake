@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ISO_RE, d1AnswerStore, newReverifyCache, reverifier } from '../src/answers-store.ts';
@@ -9,6 +11,7 @@ import { memoryD1 } from './sqlite-d1.ts';
 
 const A = '/api/answers';
 const W = '/api/answers/withdraw';
+const RELEASE_SQL = readFileSync(join(import.meta.dirname, '..', 'schema-release.sql'), 'utf8');
 /** The keep's time: the world's own clock, so the route stamps `at` with it. */
 const T = Date.parse('2026-12-03T10:05:00.000Z');
 const FMT = '%Y-%m-%dT%H:%M:%fZ';
@@ -207,5 +210,102 @@ describe('the hold and the withdraw of a kept answer', () => {
     const second = await w.signed(idOf(201), 'v2-tap', 'proposed', 'No, email only.');
     expect((await w.call('owner', 'POST', A, second)).status).toBe(201);
     expect(answerRows(w, idOf(201))).toHaveLength(1);
+  });
+
+  it('an answer whose id the site has forgotten is held, and stays', async () => {
+    const { w, id } = await keptAtT();
+    const before = answerRows(w, id);
+    at(8 * 86_400_000);
+    expect(await storeOf(w).forgetIssued(iso(T + 86_400_000))).toBe(1);
+    expect(issuedRow(w, id)).toBeUndefined();
+    expect(await reply(await withdraw(w, id))).toEqual(state('held'));
+    expect(answerRows(w, id)).toEqual(before);
+  });
+});
+
+describe('an Undo and the send of its answer meet at the site', () => {
+  const id = idOf(200);
+  /** The store, with `other` run to its end just ahead of the store's n-th call. A batch is one call. */
+  const meeting = (w: World, n: number, other: () => Promise<void>) => {
+    let calls = 0;
+    const next = async (): Promise<void> => {
+      if (++calls === n) await other();
+    };
+    return storeOf(w, {
+      prepare: (sql) => ({
+        bind: (...v) => {
+          const b = w.db.prepare(sql).bind(...v);
+          return {
+            ...b,
+            run: async () => (await next(), b.run()),
+            all: async <R>() => (await next(), b.all<R>()),
+            first: async <R>() => (await next(), b.first<R>()),
+          };
+        },
+      }),
+      batch: async (s) => (await next(), w.db.batch(s)),
+    });
+  };
+  /** A world where the answer's id is issued and nothing is stored, and the send of it: `stored`, or the site's refusal. */
+  const issued = async () => {
+    at(0);
+    const w = await answersWorld('on');
+    w.raw.exec(RELEASE_SQL);
+    w.issue(id, 'v2-tap');
+    const body = await w.signed(id, 'v2-tap', 'proposed', 'No, email only.');
+    const send = async (): Promise<string> => {
+      const r = await w.call('owner', 'POST', A, body);
+      return r.status === 201 ? 'stored' : ((await r.json()) as { error: string }).error;
+    };
+    return { w, send };
+  };
+
+  it('the send lands at any store call of the Undo: the answer is taken back, and the same send behind it is refused', async () => {
+    const landed: string[] = [];
+    for (let n = 1; ; n++) {
+      const { w, send } = await issued();
+      let got: string | null = null;
+      const said = await meeting(w, n, async () => { got = await send(); }).withdraw(P, id, iso(T));
+      if (got === null) break;
+      landed.push(got);
+      expect([n, said, answerRows(w, id)]).toEqual([n, 'withdrawn', []]);
+      expect([n, await send(), answerRows(w, id)]).toEqual([n, 'withdrawn', []]);
+    }
+    expect(new Set(landed)).toEqual(new Set(['stored', 'withdrawn']));
+  });
+
+  it('the Undo lands at any store call of the send: the answer is not stored, and the same send behind it is refused', async () => {
+    let met = 0;
+    for (let n = 1; ; n++) {
+      const { w, send } = await issued();
+      const a = await w.chains.answer(id, w.session, w.sessionKey, { item: 'v2-tap' }, { at: iso(T) });
+      let said: string | null = null;
+      const kept = await meeting(w, n, async () => { said = await storeOf(w).withdraw(P, id, iso(T)); }).keep(a);
+      if (said === null) break;
+      met = n;
+      expect([n, said, kept, answerRows(w, id)]).toEqual([n, 'withdrawn', 'withdrawn', []]);
+      expect([n, await send(), answerRows(w, id)]).toEqual([n, 'withdrawn', []]);
+    }
+    expect(met).toBeGreaterThan(3);
+  });
+
+  it.each<[string, (w: World) => unknown]>([
+    ['let go', async (w) => expect(await storeOf(w).release(P, id)).toBe('released')],
+    ['taken by the Mac', (w) => put(w.raw, 'answer_receipts', { answer: id, project: P, state: 'picked-up', commit: null, reason: null, at: iso(T) })],
+    ['past its wait', () => at(60_000)],
+  ])('the send lands at any store call of the Undo, and the answer is %s at once: held, and it stays', async (_name, then) => {
+    let met = 0;
+    for (let n = 1; ; n++) {
+      const { w, send } = await issued();
+      let got: string | null = null;
+      const said = await meeting(w, n, async () => {
+        got = await send();
+        if (got === 'stored') await then(w);
+      }).withdraw(P, id, iso(T));
+      if (got !== 'stored') break;
+      met = n;
+      expect([n, said, answerRows(w, id).length, issuedRow(w, id).withdrawn_at]).toEqual([n, 'held', 1, null]);
+    }
+    expect(met).toBeGreaterThan(3);
   });
 });

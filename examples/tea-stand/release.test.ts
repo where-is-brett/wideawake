@@ -253,3 +253,20 @@ test('findTrunk: main first, else origin/main', () => {
   expect(findTrunk(both)).toBe('refs/heads/main');
   expect(findTrunk(originOnlyClone(m.repo))).toBe('refs/remotes/origin/main');
 });
+
+test('findTrunk: a tag refs/heads/main with no branch main is no trunk', () => {
+  const repo = join(scratch, `trunk-${++counter}`);
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'trunk');
+  writeFileSync(join(repo, 'CHANGELOG.md'), 'x\n');
+  git(repo, 'add', 'CHANGELOG.md');
+  git(repo, 'commit', '-q', '-m', 'one');
+  git(repo, 'update-ref', 'refs/tags/refs/heads/main', 'HEAD');
+  expect(findTrunk(repo)).toBeNull();
+});
+
+test('findTrunk: a tag refs/heads/main does not hide origin/main', () => {
+  const c = originOnlyClone(makeRepo('unapproved').repo);
+  git(c, 'update-ref', 'refs/tags/refs/heads/main', 'HEAD');
+  expect(findTrunk(c)).toBe('refs/remotes/origin/main');
+});

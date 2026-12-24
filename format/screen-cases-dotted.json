@@ -1,0 +1,20 @@
+[
+  { "text": "192.168.100.2000" },
+  { "text": "v202.555.0143" },
+  { "text": "202.555.0143.1" },
+  { "text": "docs/202/555/0143" },
+  { "text": "202/555/0143/notes.md" },
+  { "text": "src/202.555.0143.ts" },
+  { "text": "202.555/0143" },
+  { "text": "see /202.555.0143", "why": "a slash before it is a path" },
+  { "text": "202.555.0143.tar", "why": "a file's ending" },
+  { "text": "202/555/0143/2", "why": "a longer path of numbers" },
+  { "text": "12.202.555.0143", "why": "without a plus only 1 is taken for a country code: this is a version" },
+  { "text": "2.168.100.2000", "why": "without a plus only 1 is taken for a country code: this is an address of a machine" },
+  { "text": "v1.202.555.0143", "why": "a version that begins with 1" },
+  { "text": "1234.202.555.0143", "why": "four digits are no country code" },
+  { "text": "05.12/06.12/07.12", "why": "pairs are left alone, as versions and scores are written so" },
+  { "text": "04.00.00.00.00", "why": "pairs are left alone, as versions and scores are written so" },
+  { "text": "0491.570.156", "why": "four, three and three is left alone" },
+  { "text": "é202.555.0143", "why": "any letter before it, not only an English one" }
+]

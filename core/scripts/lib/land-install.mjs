@@ -24,7 +24,7 @@ import { norm } from './protected.mjs';
 import { refuseHooksPath } from './hooks-path.mjs';
 import { HANDOVER } from './move.mjs';
 import {
-  PROJECT_FILE, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireMain, requireNothingHidden, requireNoAttribution,
+  PROJECT_FILE, refuse, ruled, live, lstatOrNull, linkOnTheWay, requireMain, mainOrRefuse, requireWholeHistory, requireNothingHidden, requireNoAttribution,
   composeMessage, statusEdits, steps, safe, refSnapshot, hookSnapshot, requireRefs, requireHooks, requireConfigSame, requireZone,
 } from './landing.mjs';
 
@@ -128,7 +128,9 @@ export async function landInstall(c) {
   if (logged.entry.hash !== own.hash) refuse(`the installed copy's hash is ${own.hash}, and the change log's hash for ${project.wideawake} is ${logged.entry.hash}`);
 
   // 4. main, the branch's ancestry, the checkout
-  const mainSha = tipOf(root, 'refs/heads/main');
+  // with or without a main, and before any answer that history gives
+  requireWholeHistory(root);
+  const mainSha = mainOrRefuse(root);
   let mainId = null;
   let mainT = null;
   if (mainSha !== null) {

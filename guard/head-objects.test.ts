@@ -24,6 +24,8 @@ const git = (repo: string, ...args: string[]): string => run(repo, args).toStrin
 function repository(): string {
   const repo = realpathSync(makeTmp('head-objects'));
   git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'gc.auto', '0');
+  git(repo, 'config', 'maintenance.auto', 'false');
   return repo;
 }
 
@@ -289,6 +291,24 @@ describe('badObject and what an object says of its size', () => {
     const { bad, calls } = check(repo, head);
     expect(bad).toBe('big.txt');
     expect(parts(calls).flatMap(asked)).not.toContain(big);
+  });
+
+  test.each<[string, string, string]>([
+    ['a file', ':big.txt', 'big.txt'],
+    ['the top folder', '^{tree}', 'the top folder'],
+  ])('%s whose header claims more than 128 MB is told as too big', (_name, spec, place) => {
+    const repo = repository();
+    const head = commitFiles(repo, { 'a.txt': 'a', 'big.txt': 'b' });
+    forgeRaw(repo, id(repo, `${head}${spec}`), zipped(`${spec === ':big.txt' ? 'blob' : 'tree'} ${128 * MB + 1}\0b`));
+    expect(headFiles((args, input) => run(repo, args, input), head)).toEqual({ bad: place, tooBig: true });
+  });
+
+  test('a missing file is not told as too big, and neither is one before a file that claims to be', () => {
+    const repo = repository();
+    const head = commitFiles(repo, { 'a.txt': 'a', 'big.txt': 'b' });
+    forgeRaw(repo, id(repo, `${head}:big.txt`), zipped(`blob ${128 * MB + 1}\0b`));
+    unlinkSync(loose(repo, id(repo, `${head}:a.txt`)));
+    expect(headFiles((args, input) => run(repo, args, input), head)).toEqual({ bad: 'a.txt' });
   });
 
   // The output of two forged files can be exactly what was announced, with the line of one standing in a signed file:

@@ -89,6 +89,7 @@ const optionsOf = (line: string): Set<string> | null => {
   if (/answer-keys-install/.test(line)) return flags([...read('mac/install/answer-keys-install').matchAll(/^ {4}(--[a-z-]+)\)/gm)].map((m) => m[1]!).join(' '));
   if (/wideawake-install/.test(line)) return flags(/^usage\(\) \{[\s\S]*?^\}/m.exec(read('mac/install/wideawake-install'))![0]);
   if (/h2-machine\.sh/.test(line)) return flags(read('deploy/h2-machine.sh'));
+  if (/mac\/keychain-prompt/.test(line)) return flags(read('mac/keychain-prompt'));
   const tool = /\bwrangler ((?:[a-z0-9]+ )?[a-z]+)/.exec(line);
   if (tool) {
     const words = /^(deploy|login|logout) /.test(`${tool[1]} `) ? [tool[1]!.split(' ')[0]!] : tool[1]!.split(' ');
@@ -397,9 +398,11 @@ describe('what the page names', () => {
   });
 
   it('the records adapter and the part of your own have the names the page gives', () => {
-    expect(read('adapters/records/project.ts')).toMatch(/^export function recordsAdapter\(of: \{ id: string; timeZone: string \}\)/m);
+    expect(read('adapters/records/project.ts')).toMatch(/^export function recordsAdapter\(of: \{ id: string; timeZone: string; defaultRepo\?: string \}\)/m);
     expect(page).toContain("import { recordsAdapter } from 'wideawake/records';");
-    expect(page).toContain('export const { timeZone, build, answers } = recordsAdapter(');
+    expect(page).toContain('export const { timeZone, build, answers, defaultRepo } = recordsAdapter(');
+    // The keeper does not start without it, and `answers` does not know where to read.
+    expect(page).toMatch(/^  defaultRepo: join\(import\.meta\.dirname, '\.\.', '\.\.'\),$/m);
     const type = /^export interface AnswersPart \{\n([\s\S]*?)^\}/m.exec(read('mac/registry.ts'))![1]!;
     for (const name of [...type.matchAll(/^ {2}(\w+)\??\(/gm)].map((m) => m[1]!)) expect(page).toContain(`\`${name}\``);
   });
@@ -919,4 +922,14 @@ describe('the dashboard guide', () => {
     expect(left).not.toContain("The Mac's jobs");
     expect(dashboard).not.toContain('has [no steps here yet](#not-written-yet)');
   });
+});
+
+it('the phone asks for what the installer asks for, and both pages with a registration say what to do with its words', () => {
+  const phone = /^export const REG_COMPARE = '(.+)';$/m.exec(read('site/public/app/view-register.js'))![1]!;
+  const installer = /^readonly Q_CODE='The (.+), typed by hand:'$/m.exec(read('mac/install/answer-keys-install'))![1]!;
+  // A key list on main has no installer, so the phone may not send everybody to one.
+  expect(phone).toMatch(/^If the installer on the Mac asks .* by hand\.$/);
+  expect(phone).toContain(installer);
+  expect(page).toContain(`"${phone}"`);
+  expect(read('docs/guide/replacing-keys.md')).toContain('no installer asks for it here');
 });

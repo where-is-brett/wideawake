@@ -116,8 +116,8 @@ function listed(root: string, folder: string): fs.Dirent[] {
   }
 }
 
-// Every file of the core that goes into the package. The extras and the schema are listed: the name of one extra's folder
-// is a word that no file here may hold, and the schema's file name is one that a new name changes.
+// Every file of the core that goes into the package. The extras' folders and the schema are read from the tree, not
+// named here.
 function coreFiles(root: string): string[] {
   const extras = listed(root, 'core/extras').filter((e) => e.isDirectory() || e.isSymbolicLink());
   if (extras.length === 0) throw refusal('the tree has no folder in: core/extras');

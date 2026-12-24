@@ -135,3 +135,16 @@ test('the command line tools fixed place passes the names scan only as that path
   ];
   for (const line of findings) assert.deepEqual(findNames('p', line), ['p:1'], line);
 });
+
+// The installer's line with the published address holds its owner's name. It passes only as that whole line in
+// that one file. Built from pieces, and with whatever name an adapter lists standing for the owner.
+test('the published address passes the names scan only as the PAGE line of the installer', async (t) => {
+  const { NAME_LITERALS, findNames } = await import('./names.mjs');
+  const word = NAME_LITERALS.find((l) => /^[A-Za-z0-9-]+$/.test(l));
+  if (word === undefined) return t.skip('no adapter lists a name that could stand in an address');
+  const file = 'core/install/wideawake-installer';
+  const line = `PAGE=${'https'}://github.com/${word}/made-up.repo`;
+  assert.deepEqual(findNames(file, `ok\n${line}\nok`), []);
+  const found = [['core/install/other', line], [file, `${line} `], [file, `${line} # more`], [file, `x ${line}`], [file, line.replace('https', 'http')]];
+  for (const [path, text] of found) assert.deepEqual(findNames(path, text), [`${path}:1`], `${path}: ${text}`);
+});

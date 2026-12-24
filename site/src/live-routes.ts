@@ -10,7 +10,7 @@ import {
   againFault, againMessage, cardFault, cardMessage, sayFault, sayMessage, textFault, timeFault,
 } from '../../format/live-message.js';
 import type { Again, Say } from '../../format/live-message.js';
-import { screenText } from '../../format/screen.ts';
+import { screenReply } from '../../format/screen-reply.ts';
 import { accessExp } from './access.ts';
 import { sessionWire } from './answer-routes.ts';
 import { ISO_RE, takeSignatures } from './answers-store.ts';
@@ -59,7 +59,7 @@ const hasKeys = (v: unknown, keys: readonly string[]): v is Record<string, unkno
 
 /** The 422 of the first text that holds an email address or a phone number, or null. */
 const screened = (...texts: string[]): Response | null =>
-  texts.every((t) => screenText(t) === null) ? null : refuse(422, 'text holds an email address or phone number');
+  texts.every((t) => screenReply(t) === null) ? null : refuse(422, 'text holds an email address or phone number');
 
 /** The answer to a write that did not store: the store's word for why. */
 const unwritten = (why: 'differs' | 'guard' | 'not-stopped' | 'not-offered' | 'not-waiting' | 'not-now'): Response =>

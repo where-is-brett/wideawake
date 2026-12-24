@@ -275,8 +275,32 @@ describe('no full run', () => {
     const r = runDemo({ from, tmp, today: '2026-12-17', write: (s) => written.push(s) });
     const text = written.join('');
     expect(r.step).toBe(0);
-    expect(text).toContain('$ git branch -f main origin/main');
+    expect(text).toContain('$ git branch -f main refs/remotes/origin/main');
     expect(git(`${r.folder}/wideawake`, 'rev-parse', 'refs/heads/main')).toBe(git(from, 'rev-parse', 'main'));
+  });
+
+  test('a tag origin/main at another commit: the clone still gets the main branch of the source', () => {
+    const from = makeRepoWithoutRelease();
+    git(from, 'switch', '-q', '-c', 'side');
+    git(from, 'commit', '--allow-empty', '-q', '-m', 'side');
+    git(from, 'tag', 'origin/main');
+    const tmp = join(scratch, `tmp-t-${++counter}`);
+    mkdirSync(tmp);
+    const r = runDemo({ from, tmp, today: '2026-12-17', write: () => {} });
+    expect(r.step).toBe(0);
+    expect(git(`${r.folder}/wideawake`, 'rev-parse', 'refs/heads/main')).toBe(git(from, 'rev-parse', 'refs/heads/main'));
+  });
+
+  test('a tag refs/heads/main is not a branch: the clone still gets a main branch of its own', () => {
+    const from = makeRepoWithoutRelease();
+    git(from, 'switch', '-q', '-c', 'side');
+    git(from, 'commit', '--allow-empty', '-q', '-m', 'side');
+    git(from, 'update-ref', 'refs/tags/refs/heads/main', 'HEAD');
+    const tmp = join(scratch, `tmp-m-${++counter}`);
+    mkdirSync(tmp);
+    const r = runDemo({ from, tmp, today: '2026-12-17', write: () => {} });
+    expect(r.step).toBe(0);
+    expect(git(`${r.folder}/wideawake`, 'for-each-ref', '--format=%(objectname)', 'refs/heads/main')).toBe(git(from, 'rev-parse', 'refs/heads/main^{commit}'));
   });
 
   test('a source with neither main nor origin/main stops at step 0 with one sentence', () => {

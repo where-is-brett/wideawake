@@ -5,7 +5,7 @@
 // has changed a name in between: then restore refuses as well, and says what has moved by then.
 // Also here: the file writes, the folder for what is moved and the stray branch, which `restore` shares with it.
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { shown } from './head-objects.ts';
 import { isSecond } from './main-reader.ts';
@@ -248,13 +248,55 @@ function isFolder(path: string): boolean {
 /** A name that is moved by hand while HEAD stands on it: then HEAD has to come back to main as well. */
 const headToo = (ref: string, at: string | null): string => (at === ref && ref !== MAIN ? `, then git symbolic-ref HEAD ${MAIN}` : '');
 
-function looseSecond(heads: string, name: string): Loose {
+/**
+ * The hash a file begins with, as git would read a ref from it, or null. A link is followed, as git follows it; only the
+ * start is read, only of a real file at the end, and nothing is waited for.
+ */
+function startsWith(path: string): string | null {
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile()) return null;
+      const start = Buffer.alloc(41);
+      const n = readSync(fd, start, 0, start.length, 0);
+      return HOLDS.exec(start.toString('latin1', 0, n))?.[1]!.toLowerCase() ?? null;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The step that keeps the commit such a file names, before the file leaves the .git folder. Nothing when git has no such
+ * commit, or a branch of the name for it stands there already. A name that is taken otherwise is passed over.
+ */
+function keepFirst(git: RunGit, path: string): string {
+  const hash = startsWith(path);
+  const commit = hash === null ? null : asked(git, ['rev-parse', '--verify', '--quiet', `${hash}^{commit}`]);
+  if (commit === null) return '';
+  for (let n = 1; ; n += 1) {
+    const name = `kept-${commit.slice(0, 12)}${n === 1 ? '' : `-${n}`}`;
+    const ref = `refs/heads/${name}`;
+    // The branch of that name, or those in a folder of that name.
+    const there = git(['for-each-ref', '--format=%(objectname) %(refname) %(symref)', ref]);
+    // One that only follows another branch would move with it and keep nothing.
+    if (there === `${commit} ${ref}`) return '';
+    if (there === '') return `keep its commit with git branch ${name} ${commit}, then `;
+  }
+}
+
+function looseSecond(git: RunGit, heads: string, name: string): Loose {
   const ref = `refs/heads/${name}`;
   let content: Content;
   try {
     content = contentOf(join(heads, name), heads);
   } catch (e) {
-    throw new Error(`${ref} cannot be read (${(e as Error).message}); make it readable with chmod u+r .git/${ref}, and run restore again`);
+    // chmod helps only where reading was refused.
+    const refused = ['EACCES', 'EPERM'].includes((e as NodeJS.ErrnoException).code ?? '');
+    const step = refused ? `make it readable with chmod u+r .git/${ref}` : `${keepFirst(git, join(heads, name))}move .git/${ref} out of the .git folder`;
+    throw new Error(`${ref} cannot be read (${(e as Error).message}); ${step}, and run restore again`);
   }
   return { ref, name, commit: HOLDS.exec(content.bytes.toString('latin1'))?.[1]!.toLowerCase() ?? null, ...content };
 }
@@ -372,7 +414,7 @@ export function moveSecondNames(o: { repo: string; git: RunGit; head: string; ti
     if (!isFolder(join(heads, n))) continue;
     throw new Error(`refs/heads/${n} is a folder; rename it, for example mv -n .git/refs/heads/${n} .git/refs/heads/moved-main, and the branches in it keep their commits${headToo(`refs/heads/${n}`, at)}`);
   }
-  const loose = looseFiles.map((n) => looseSecond(heads, n));
+  const loose = looseFiles.map((n) => looseSecond(git, heads, n));
   onlyCommits(git, loose, packed, at);
   if (at !== MAIN && ![...loose, ...packed].some((s) => s.ref === at)) throw new Error(NOT_ON_MAIN);
   noWorktreeOnSecond(gitDir);

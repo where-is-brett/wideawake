@@ -1,5 +1,5 @@
 // land upgrade's settle in the system form: the files come from the root-owned installed folder (the
-// installer's test mode makes it, then it is made read-only to this test), main's hash must be its
+// installer's test copy makes it, then it is made read-only to this test), main's hash must be its
 // change log entry's, and the record's Node may not lie in the project. Each case runs end to end in
 // a throwaway repository through the system form's test entry, land-system-at.mjs.
 import { after } from 'node:test';
@@ -15,7 +15,7 @@ import { placeRuleBlock } from '../lib/pages.mjs';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
 import { sh, write, head, show, porcelain, lockDir, exclude, makeRepo, landYaml, BRIEF, turn, brief, PRINCIPAL_ANSWER } from './land-kit.mjs';
 import { wideawakeRepo } from './install-kit.mjs';
-import { repoSource, runInstaller, installArgs, answers } from './installer-kit.mjs';
+import { repoSource, installVersion } from './root-installer-kit.mjs';
 import { PROJECT_CHECK, holdScripts, scriptFor } from './handover-kit.mjs';
 import { HANDOVER } from '../lib/move.mjs';
 
@@ -65,8 +65,8 @@ function scenario({ pinned, installedEdit = () => {}, from = VERSION, check } = 
       installedEdit(dir);
     },
   });
-  const r = runInstaller(installArgs(sys, src), { input: answers({ [ID]: ['none', 'none'] }) });
-  assert.equal(r.status, 0, `the installer's test mode: ${r.stderr}`);
+  const r = installVersion(sys, src, { projects: [ID] });
+  assert.equal(r.status, 0, `the installer's test copy: ${r.stderr}`);
   const upstream = wideawakeRepo([{ version: VERSION, hash: src.hash }]);
   const yaml = `${landYaml({ check: PROJECT_CHECK })
     .replace(/^wideawake: .*$/m, `wideawake: ${from}`)

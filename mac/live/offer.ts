@@ -128,12 +128,12 @@ const hasKeys = (v: unknown, keys: string[]): v is Record<string, unknown> =>
 const unbroken = (v: unknown): unknown => (typeof v === 'string' ? v.replace(/\r\n|[\r\n\t]/g, ' ') : v);
 
 /** Whether the Mac's screen would leave something of the text out. */
-function screens(text: string): boolean {
-  const s = screener();
+function screens(text: string, own: readonly string[]): boolean {
+  const s = screener(own);
   return s.add(text) + s.end() !== text;
 }
 
-type World = { waiting: string[]; said: string[]; cards: CardLine[] };
+type World = { waiting: string[]; said: string[]; cards: CardLine[]; own: readonly string[] };
 
 /** The card a block holds, or why it holds none that counts. */
 function cardOf(body: string, w: World): Offer | Why {
@@ -168,7 +168,7 @@ function cardOf(body: string, w: World): Offer | Why {
         : w.waiting.includes(replaces.item);
     if (!told) return 'replaces';
   }
-  if ([card.words, ...card.settles, card.reason].some(screens)) return 'screened';
+  if ([card.words, ...card.settles, card.reason].some((part) => screens(part, w.own))) return 'screened';
   return card;
 }
 

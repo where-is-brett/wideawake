@@ -4,6 +4,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { packFrom } from '../scripts/package.ts';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -246,6 +247,20 @@ describe('refuses in one line, before anything is built', () => {
     const dir = folder();
     adapter(dir, 'shop', { repo: false });
     refused('keeper: the adapter gives no defaultRepo', { cwd: dir });
+  });
+
+  it("the records adapter's repository, as it was given or not", () => {
+    const line = 'keeper: defaultRepo must be the full path of the top folder of a git repository, not of a worktree or of a folder inside one';
+    for (const [given, says] of [['', 'keeper: the adapter gives no defaultRepo'], [", defaultRepo: '/made-up/records'", line]] as const) {
+      const dir = folder();
+      mkdirSync(join(dir, 'adapters', 'shop'), { recursive: true });
+      writeFileSync(join(dir, 'adapters', 'shop', 'index.ts'), [
+        `import { recordsAdapter } from ${JSON.stringify(pathToFileURL(join(installed, 'package', 'records.js')).href)};`,
+        `export const { timeZone, build, answers, defaultRepo } = recordsAdapter({ id: 'shop', timeZone: 'UTC'${given} });`,
+        '',
+      ].join('\n'));
+      refused(says, { cwd: dir });
+    }
   });
 
   it('a defaultRepo that is not the full path of the top folder of a git repository', () => {

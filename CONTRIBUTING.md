@@ -45,7 +45,7 @@ The core's tests:
 node --import ./core/scripts/test/isolated-home.mjs --test core/scripts/test/
 ```
 
-Where your own account can write Node or a folder it sits in, as with Homebrew, or a version manager you installed yourself, the tests that install with that Node are skipped, each naming the folder; that run then does not show that the system form's installer, its hand-over scripts and its upgrade work. On GitHub the check first copies Node to a folder only root can write, so these tests run there; if the copy is not right, they fail rather than skip.
+Where your own account can write Node or a folder it sits in, as with Homebrew, or a version manager you installed yourself, the tests that install with that Node are skipped, each naming the folder; that run then does not show that the system form's hand-over scripts and its upgrade work. On GitHub the check first copies Node to a folder only root can write, so these tests run there; if the copy is not right, they fail rather than skip.
 
 The other tests:
 

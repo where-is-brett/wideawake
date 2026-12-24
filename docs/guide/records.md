@@ -8,7 +8,7 @@ All the examples are one made-up project, a tea stand whose principal is Sam. It
 
 - **Place.** The records sit under `docs/product/`, design docs under `docs/superpowers/specs/`, plans under `docs/superpowers/plans/`, unless `wideawake.yaml` says otherwise (`records:`).
 - **Front matter** is the block between the two `---` lines at the very top, one `key: value` a line. Every key shown is needed, even when its value is empty; only a brief's `milestone` may be left out. No other key is allowed.
-- **Title.** Next comes one `# ` title.
+- **Title.** Next comes one `# ` title. A question in a piece's brief can be answered with a tap on the phone, which is [not offered yet](answering.md), only when that title is the brief's name, such as `# Opening hours` for `opening-hours`.
 - **Headings.** The `## ` headings are fixed: all of them, each once, in the order shown, even with nothing under them.
 - **Your name.** Where an example says `Sam`, write the name that `wideawake.yaml` gives as `name:` under `principal:`, spelled the same.
 - **A date** is `2026-12-17`. **A name** (of a stream, piece, brief or milestone) is lowercase words and digits joined by single hyphens, and is also the file's name.

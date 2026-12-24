@@ -15,7 +15,7 @@ export class NodeNotClean extends Error {}
 export function takesRunningNode(args, r, { problems, env = process.env }) {
   if (r.status !== 3 || args[args.indexOf('--node') + 1] !== process.execPath) return;
   const line = r.stderr.trimEnd().split('\n').at(-1);
-  const why = /^wideawake-install-version: (the Node chain: .+)$/.exec(line)?.[1];
+  const why = /^installer: (Node: .+)$/.exec(line)?.[1];
   if (why === undefined) return;
   if (problems().length === 0) return;
   if (env[REQUIRED]) throw new Error(`${why}; ${REQUIRED} is set, so this row must run`);

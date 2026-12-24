@@ -16,6 +16,7 @@ import { git, cleanEnv, narrowProcessPath, narrowToTop, UNREADABLE_WORKTREES } f
 import { norm } from './lib/protected.mjs';
 import { reachesKept } from './lib/targets.mjs';
 import { HANDOVER } from './lib/move.mjs';
+import { NOT_ONE_MAIN, commitOfMain } from './lib/main-ref.mjs';
 
 const BRANCH = 'piece/wideawake-install';
 const PROJECT_FILE = 'wideawake.yaml';
@@ -168,15 +169,17 @@ function plan(a, { cwd, home, today, versionRoot, readAfterHash, started }) {
     if (why !== null) refuse(`${p} ${why}`);
   }
   // The check, as land install tests it: a regular file on main; with no main there is none.
-  let mainBorn = true;
+  let main;
   try {
-    hardGit(top, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}']);
-  } catch {
-    mainBorn = false;
+    main = commitOfMain((args) => hardGit(top, args));
+  } catch (e) {
+    if (e.message !== NOT_ONE_MAIN) throw e;
+    refuse(NOT_ONE_MAIN);
   }
+  const mainBorn = main !== null;
   if (v.check !== undefined && v.check !== null) {
     if (!mainBorn) refuse(`the project file names the check ${v.check}, and with no main there is no ${v.check} to be checked; set check later by land pages`);
-    const entry = hardGit(top, ['--literal-pathspecs', 'ls-tree', '-z', 'refs/heads/main', '--', v.check]).split('\0')[0];
+    const entry = hardGit(top, ['--literal-pathspecs', 'ls-tree', '-z', main, '--', v.check]).split('\0')[0];
     const [meta, named] = entry.split('\t');
     const [mode, type] = meta.split(' ');
     if (named !== v.check || type !== 'blob' || !['100644', '100755'].includes(mode)) refuse(`the check ${v.check} is not a regular file on main`);
@@ -220,12 +223,12 @@ function plan(a, { cwd, home, today, versionRoot, readAfterHash, started }) {
       return false;
     }
   };
-  for (const [ref, label] of [...(born ? [['HEAD', 'HEAD']] : []), ['refs/heads/main', 'main']]) {
+  for (const [ref, label] of [...(born ? [['HEAD', 'HEAD']] : []), ...(mainBorn ? [[main, 'main']] : [])]) {
     if (has(`${ref}:${PROJECT_FILE}`)) refuse(`${PROJECT_FILE} is already on ${label}`);
   }
   // The status files are land install's to write: none in the checkout, on HEAD or on main.
   for (const p of [`${v.records.root}/status.json`, `${v.records.root}/status.md`]) {
-    if (lstat(path.join(top, p)) !== null || (born && has(`HEAD:${p}`)) || has(`refs/heads/main:${p}`)) {
+    if (lstat(path.join(top, p)) !== null || (born && has(`HEAD:${p}`)) || (mainBorn && has(`${main}:${p}`))) {
       refuse(`${p} already exists; land install writes the status files`);
     }
   }
@@ -254,7 +257,7 @@ function plan(a, { cwd, home, today, versionRoot, readAfterHash, started }) {
         return null;
       }
     };
-    const onMain = blobOf('refs/heads/main');
+    const onMain = mainBorn ? blobOf(main) : null;
     if (onMain === null || !born || blobOf('HEAD') !== onMain) refuse(`${RULE_PAGE} is not committed; commit it on main first, or remove it`);
   }
   if (pageBytes !== null && !isUtf8(pageBytes)) refuse(NOT_UTF8);

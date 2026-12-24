@@ -5,25 +5,49 @@ import { answersOn } from '../model.js';
 import { keepState, useAnswersChanged } from '../answer.js';
 import { YOUR_ANSWERS, openYourAnswers, redrawYourAnswers, renderYourAnswers, yourAnswersOfState } from '../view-answers.js';
 
-/** The section last drawn for #/answers: still in the document on a redraw, gone once another screen was drawn. @type {Node | null} */
+/** The section last drawn for #/answers with answering on: still in the document on a redraw, gone once another screen was drawn. @type {Node | null} */
 let shown = null;
 
 /**
- * Your answers while answering is on, else h.js's "Nothing here." card. The window's list is opened when
- * the previous draw was not this screen, never on a redraw.
+ * Your answers; while answering is not on, only those that can still be taken back or were too late to, else h.js's
+ * "Nothing here." card. The window's list is opened when the previous draw was not this screen with answering on, never
+ * on a redraw.
  * @param {import('../model.js').State} state
  * @param {string[]} arg
  * @param {import('./types.js').Actions} _actions
  * @returns {Node}
  */
 function answers(state, arg, _actions) {
-  if (arg.length !== 0 || !answersOn(state)) {
+  const on = answersOn(state);
+  if (arg.length !== 0) {
     shown = null;
     return nothingHere();
   }
-  if (shown === null || !shown.isConnected) openYourAnswers();
-  shown = renderYourAnswers(state);
-  return shown;
+  if (on && (shown === null || !shown.isConnected)) openYourAnswers();
+  const node = /** @type {Element} */ (renderYourAnswers(state));
+  shown = on ? node : null;
+  return on || hasRow(node) ? node : nothingHere();
+}
+
+/** @param {Element} node */
+const hasRow = (node) => node.querySelector('.answer-entry') !== null;
+
+/** What the list is drawn from with no state: the owner's own load, which the lock opened, and no display. */
+const NO_STATE = /** @type {any} */ ({ me: { owner: true } });
+
+/**
+ * Keeps the state. With none, the router draws its error card alone: at #/answers this load's answers that can still be
+ * taken back are put beside it, so the strip's line leads to them.
+ * @param {import('../model.js').State | null} state
+ */
+function beforeDraw(state) {
+  keepState(state);
+  if (state !== null) return;
+  queueMicrotask(() => {
+    if (location.hash !== '#/answers') return;
+    const node = /** @type {Element} */ (renderYourAnswers(NO_STATE));
+    if (hasRow(node)) document.getElementById('app')?.append(node);
+  });
 }
 
 /**
@@ -52,4 +76,4 @@ function answersEntry(state) {
 useAnswersChanged(redrawYourAnswers);
 
 /** @type {import('./types.js').PageSlot} */
-export const slot = { screens: { answers }, homeEntry: answersEntry, beforeDraw: keepState };
+export const slot = { screens: { answers }, homeEntry: answersEntry, beforeDraw };

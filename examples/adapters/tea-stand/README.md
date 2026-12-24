@@ -25,4 +25,4 @@ Without `loose.place` the loose group takes the smallest free place and moves wh
 Write `plan.past` newest first: only the first 20 are sent.
 Lengths and counts are in [the dashboard design](../../../docs/design/dashboard.md).
 
-It is not a real project. Copy it to start your own, and replace every value in `deploy/`.
+It is not a real project, and a copy of this folder does not run by itself: its files name others of this repository. To start your own, follow [a dashboard of your own](../../../docs/guide/dashboard.md), which installs the package, and come back here for a longer example of a map.

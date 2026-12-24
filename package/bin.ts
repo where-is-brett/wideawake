@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The installed command: it works for the folder it is run in, whose adapters and deploy tool it uses.
-import { keep, KEEP_USAGE } from '../mac/keeper.ts';
+import { keep, KEEP_USAGE } from '../mac/keep.ts';
 import { splitGlobal } from '../mac/machine-project.ts';
 import { adaptersRoot, projects, useProjectFolder } from '../mac/registry.ts';
 import { main } from '../mac/wideawake.ts';

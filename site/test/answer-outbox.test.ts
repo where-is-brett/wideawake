@@ -1120,7 +1120,7 @@ describe('the outbox, frozen pages, busy items and Undo across tabs', () => {
     expect(textOf(lineFor(ITEM)), 'no warning').not.toContain('Closing this page');
   });
 
-  it('Undo after another tab\'s claim: the second tab\'s Undo says it did not work, and the card is never drawn Sent', async () => {
+  it('Undo after another tab\'s claim: the second tab\'s Undo asks the site at once, nothing is sent again, and neither tab is ever drawn Sent', async () => {
     setup(ON);
     net.answers[0] = HOLD;
     await hold();
@@ -1129,10 +1129,43 @@ describe('the outbox, frozen pages, busy items and Undo across tabs', () => {
     expect(textOf(second.lineFor(ITEM)), 'the second tab shows the held answer').toContain('Sending in 50 s');
     // Confirm sent it at once and the send is still unanswered (HOLD): the first tab holds the claim.
     await waitFor('one tab has claimed and sent', () => sends().length === 1);
-    expect(await second.undo(ID(1)), 'the Undo did not work').toBe(false);
+    expect(await second.undo(ID(1)), 'the Undo is taken').toBe(true);
     await advance(0);
-    expect(textOf(second.lineFor(ITEM)), 'it says so').toContain('Undo did not work: it is already being sent.');
+    expect(net.calls.filter((c) => c.url === '/api/answers/withdraw'), 'the site is asked at once').toHaveLength(1);
+    expect(textOf(second.lineFor(ITEM)), 'it says so').toContain('Undone. Nothing was sent.');
+    // The first tab's send is answered only now, and the wait passes: it sends nothing again.
+    net.release(net.calls.findIndex((c) => c.url === '/api/answers'));
+    await advance(120_000);
+    expect(sends(), 'sent once').toHaveLength(1);
     expect(textOf(second.lineFor(ITEM)), 'never Sent').not.toMatch(/\bSent\b/);
     expect(cardWords(), 'the first tab never reads Sent either').not.toMatch(/\bSent\b/);
+  });
+
+  it('two pages ask about one Undo, too late, and the other hears it first: the page it was tapped on says so as well', async () => {
+    setup(ON);
+    const held = { status: 200, body: { state: 'held' } };
+    net.withdraw.push(held, held);
+    let heard = () => {};
+    const late = new Promise<void>((resolve) => (heard = resolve));
+    // The site's word on the Undo is slow to reach this page alone.
+    useHold({ ...deps(), fetcher: async (url: string, init?: any) => {
+      const reply = await fetcher(url, init);
+      if (url === '/api/answers/withdraw') await late;
+      return reply;
+    } });
+    await hold();
+    await advance(10_000);
+    const second = await otherTab();
+    void undo(ID(1));
+    await advance(0);
+    // The other page finds the Undo in the store, asks too, and ends the record.
+    window.dispatchEvent(new Event('online'));
+    await advance(0);
+    expect(withdrawsAsked(), 'each page asked').toHaveLength(2);
+    expect(await outboxAll(), 'the record is gone').toEqual([]);
+    expect(textOf(second.lineFor(ITEM)), 'the other page').toContain('Sent: it arrived before you cancelled');
+    heard();
+    await advance(0);
+    expect(textOf(lineFor(ITEM)), 'the page it was tapped on').toContain('Sent: it arrived before you cancelled');
   });
 });

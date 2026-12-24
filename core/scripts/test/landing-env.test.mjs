@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { cleanEnvCarryingNothing } from '../lib/tree.mjs';
 import { Refusal } from '../lib/refusal.mjs';
 import { landingEnv, configList, requireConfigSame, filterValues } from '../lib/landing.mjs';
-import { mkTmp, sh, write, commit, land, refuses, succeeds, makeRepo, pieceRepo, hook, KIT_FORMAT, lockDir } from './land-kit.mjs';
+import { mkTmp, sh, write, commit, land, head, refuses, succeeds, makeRepo, pieceRepo, hook, show, BRIEF, PRD, KIT_FORMAT, lockDir } from './land-kit.mjs';
 import { initAnswers, kitGit, projectRepo, versionCopy, wideawakeRepo } from './install-kit.mjs';
 
 const PIECE = ['piece', 'order-form'];
@@ -157,6 +157,39 @@ test('a merge driver named by the repository config leaves no marker; the path c
   const r = land(dir, PIECE);
   assert.equal(m.ran(), '', 'the driver never ran');
   refusedWith(dir, r, /^land: refused: merging piece\/order-form into main has conflicts$/);
+});
+
+// git config cannot be given every such name, so the section is appended to the file as bytes
+function addDriver(dir, name, command) {
+  fs.appendFileSync(path.join(dir, '.git', 'config'), Buffer.concat([Buffer.from('[merge "'), Buffer.from(name), Buffer.from(`"]\n\tdriver = ${command}\n`)]));
+}
+
+for (const [label, driver] of [['the empty name', ''], ['a name holding U+2028', 'a\u2028b']]) {
+  test(`a merge driver with ${label} leaves no marker; the landing refuses`, () => {
+    const m = markers();
+    const dir = mergeRepo({ attrs: `x.txt merge=${driver}\n` });
+    addDriver(dir, driver, `${m.script} merge`);
+    const h = head(dir);
+    const r = land(dir, PIECE);
+    assert.equal(m.ran(), '', 'the driver never ran');
+    refusedWith(dir, r, /^land: refused: merging piece\/order-form into main has conflicts$/);
+    assert.equal(head(dir), h, 'main unmoved');
+  });
+}
+
+test('a merge driver whose name is not UTF-8 refuses the landing before it changes anything', () => {
+  const m = markers();
+  const driver = Buffer.from([0xff]);
+  const dir = mergeRepo({ attrs: Buffer.concat([Buffer.from('x.txt merge='), driver, Buffer.from('\n')]) });
+  addDriver(dir, driver, `${m.script} merge`);
+  refuses(dir, PIECE, {}, /^land: refused: a merge driver in the repository's git configuration has a name that is not UTF-8$/);
+  assert.equal(m.ran(), '', 'the driver never ran');
+});
+
+test('a merge driver whose name really holds U+FFFD is not refused as one that is not UTF-8', () => {
+  const dir = pieceRepo();
+  addDriver(dir, 'a\uFFFDb', 'false');
+  succeeds(dir, PIECE);
 });
 
 test('a filter named by the repository config leaves no marker at the real merge of a filtered path', () => {
@@ -452,6 +485,91 @@ test("branch.main.mergeOptions=-s <strategy> names no program the merge runs", (
 
 test('landingEnv sets branch.main.mergeOptions to the empty value', () => {
   assert.equal(lastOf(landingEnv(makeRepo()), 'branch.main.mergeOptions'), '');
+});
+
+// ---- the landing merges its own way ----
+
+test("pull.twohead=ours in the repository config does not drop the branch's changes", () => {
+  const dir = pieceRepo();
+  cfg(dir, 'pull.twohead', 'ours');
+  succeeds(dir, PIECE);
+  assert.equal(show(dir, 'HEAD', 'src/b.txt'), 'b\n');
+});
+
+test('pull.twohead=resolve does not stop a merge that is clean only when a rename is followed', () => {
+  const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}\n`).join('');
+  const changed = lines.replace('line 6\n', 'line six\n');
+  const dir = pieceRepo({ extra: { 'src/long.txt': lines }, files: { 'src/long.txt': null, 'src/moved.txt': lines } });
+  commit(dir, { 'src/long.txt': changed }, 'main edit');
+  cfg(dir, 'pull.twohead', 'resolve');
+  succeeds(dir, PIECE);
+  assert.equal(show(dir, 'HEAD', 'src/moved.txt'), changed);
+});
+
+test('pull.twohead=<strategy> names no program the merge runs', () => {
+  const m = markers();
+  fs.copyFileSync(m.script, path.join(m.dir, 'git-merge-mark'));
+  fs.chmodSync(path.join(m.dir, 'git-merge-mark'), 0o755);
+  const dir = pieceRepo();
+  cfg(dir, 'pull.twohead', 'mark');
+  succeeds(dir, PIECE, { PATH: `${m.dir}:${process.env.PATH}` });
+  assert.equal(m.ran(), '', 'the strategy program never ran');
+});
+
+test('merge.default=union in the repository config does not land a conflict', () => {
+  const dir = mergeRepo({ attrs: '', sameLine: true });
+  cfg(dir, 'merge.default', 'union');
+  refusedWith(dir, land(dir, PIECE), /^land: refused: merging piece\/order-form into main has conflicts$/);
+});
+
+test('merge.default naming a driver of the repository config runs nothing and stops no clean merge', () => {
+  const m = markers();
+  const dir = mergeRepo({ attrs: '' });
+  cfg(dir, 'merge.default', 'fake');
+  cfg(dir, 'merge.fake.driver', `${m.script} merge`);
+  succeeds(dir, PIECE);
+  assert.equal(show(dir, 'HEAD', 'x.txt'), 'ONE\ntwo\nTHREE\n');
+  assert.equal(m.ran(), '', 'the driver never ran');
+});
+
+test('merge=union in a tracked .gitattributes still merges both lines', () => {
+  const dir = mergeRepo({ attrs: 'x.txt merge=union\n', sameLine: true });
+  succeeds(dir, PIECE);
+  const lines = show(dir, 'HEAD', 'x.txt').split('\n');
+  assert.ok(lines.includes('ONE') && lines.includes('uno'), lines.join(' | '));
+});
+
+test("merge.renames=false is still the project's own: a moved file that main changed conflicts", () => {
+  const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}\n`).join('');
+  const dir = pieceRepo({ extra: { 'src/long.txt': lines }, files: { 'src/long.txt': null, 'src/moved.txt': lines } });
+  commit(dir, { 'src/long.txt': lines.replace('line 6\n', 'line six\n') }, 'main edit');
+  cfg(dir, 'merge.renames', 'false');
+  refusedWith(dir, land(dir, PIECE), /^land: refused: merging piece\/order-form into main has conflicts$/);
+});
+
+test('merge.renormalize=true is still honoured over a change of line endings', () => {
+  const dir = pieceRepo({ extra: { 'x.txt': 'a\r\nb\r\nc\r\n' }, files: { 'x.txt': 'a\r\nB\r\nc\r\n' } });
+  commit(dir, { '.gitattributes': '* text=auto\n', 'x.txt': 'a\nb\nc\n' }, 'main line endings');
+  refusedWith(dir, land(dir, PIECE), /^land: refused: merging piece\/order-form into main has conflicts$/);
+  cfg(dir, 'merge.renormalize', 'true');
+  succeeds(dir, PIECE);
+  assert.equal(show(dir, 'HEAD', 'x.txt'), 'a\nB\nc\n');
+});
+
+test('merge.directoryRenames=true is still honoured: a file added to a moved folder lands in the new one', () => {
+  const dir = pieceRepo({ extra: { 'old/one.txt': 'one\n', 'old/two.txt': 'two\n' }, files: { 'old/one.txt': null, 'old/two.txt': null, 'new/one.txt': 'one\n', 'new/two.txt': 'two\n' } });
+  commit(dir, { 'old/three.txt': 'three\n' }, 'main adds a file');
+  cfg(dir, 'merge.directoryRenames', 'true');
+  const mt = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', 'main', 'piece/order-form'], { cwd: dir, encoding: 'utf8', env: landingEnv(dir) });
+  assert.equal(mt.status, 0, `${mt.stdout}${mt.stderr}`);
+  succeeds(dir, PIECE);
+  assert.equal(show(dir, 'HEAD', 'new/three.txt'), 'three\n');
+  // the landing itself writes the brief, the status files and the piece's row in the stream after the merge
+  const tree = mt.stdout.trim();
+  const own = [BRIEF, PRD, 'docs/product/status.json', 'docs/product/status.md'];
+  const differ = sh(dir, 'diff', '--no-renames', '--name-only', tree, 'HEAD').split('\n').filter(Boolean);
+  assert.deepEqual(differ.filter((p) => !own.includes(p)), []);
+  assert.equal(show(dir, 'HEAD', PRD), show(dir, tree, PRD).replace('| order-form | agreed |', '| order-form | landed |'));
 });
 
 test('the refusal line is one clean line: a key holding ESC prints as one line with its middle part as *', () => {

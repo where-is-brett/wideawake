@@ -93,10 +93,11 @@ describe('the made-up project', () => {
   });
 
   it('imports every name the package offers, and no other path of it', async () => {
-    const { shop } = await load();
-    const all = Object.values(shop.files).join('\n');
+    // The shop holds six of the eight entries; a project on the records and one with its own command hold the others.
+    const { shop, onRecords, ownCommand } = await load();
+    const all = [shop, onRecords, ownCommand].flatMap((p) => Object.values(p.files)).join('\n');
     const imported = [...all.matchAll(/\bfrom 'wideawake\/([^']+)'/g)].map((m) => m[1]!);
-    expect([...new Set(imported)].sort()).toEqual(['adapter', 'certificate', 'contract', 'guard-client', 'proof', 'testing']);
+    expect([...new Set(imported)].sort()).toEqual(['adapter', 'answers', 'certificate', 'contract', 'guard-client', 'proof', 'records', 'testing']);
     expect(all).not.toContain(ROOT);
   });
 
@@ -307,6 +308,58 @@ describe('a made-up project with an answers file of its own', () => {
 
   it('a declaration missing: types', async () => {
     await otherStopsAt(await other('ownCommand'), 'types', 'answers', broken(remove('mac/answers.d.ts')));
+  }, LONG);
+});
+
+// The example of this repository, as it would stand in a project of its own.
+describe('the tea stand, taken out of this repository', () => {
+  const teaStand = async () => {
+    const project = (await load()).teaStand;
+    expect(project, 'package-trial.ts exports teaStand').toBeDefined();
+    return project;
+  };
+
+  it('is the example as it is here, with only its paths to this repository changed', async () => {
+    const { name, files } = await teaStand();
+    expect(name).toBe('tea-stand');
+    const from = path.join(ROOT, 'examples/adapters/tea-stand');
+    const here = (f: string) => fs.readFileSync(path.join(from, f), 'utf8');
+    // With every path to this repository cut out on both sides, nothing else may differ.
+    const bare = (text: string) => text.replaceAll(" from 'wideawake/adapter';", ' from HERE;')
+      .replace(/ from '(?:\.\.\/){3}[\w./-]+';/g, ' from HERE;')
+      .replace(/"(?:\.\.\/){4}site\/(?:src\/index\.ts|public)"|"\.\.\/node_modules\/wideawake\/site\/(?:index\.js|public)"/g, '"HERE"');
+    for (const f of ['index.ts', 'map.ts', 'heavy.ts', 'fixtures/status.json']) expect(bare(files[`adapters/tea-stand/${f}`]!), f).toBe(bare(here(f)));
+    expect(bare(files['adapters/tea-stand/plan.test.ts']!)).toBe(`import { expect, it } from 'vitest';\n${bare(here('plan.test.ts'))}`);
+    for (const f of ['wrangler.toml', 'mac/settings', 'mac/courier.plist', 'mac/wake.plist']) expect(bare(files[`deploy/${f}`]!), f).toBe(bare(here(`deploy/${f}`)));
+    expect(files['docs/product/status.json']).toBe(here('fixtures/status.json'));
+    // The trial leaves out the step of the answers command, so the example may have none.
+    expect(fs.existsSync(path.join(from, 'answers'))).toBe(false);
+    expect(await import('../examples/adapters/tea-stand/index.ts')).not.toHaveProperty('answers');
+    expect(files['deploy/wrangler.toml']).toContain('main = "../node_modules/wideawake/site/index.js"');
+    expect(files['deploy/wrangler.toml']).toContain('directory = "../node_modules/wideawake/site/public"');
+    // Three folders up is where this repository was.
+    expect(Object.entries(files).filter(([, text]) => /\.\.\/\.\.\/\.\./.test(text)).map(([f]) => f)).toEqual([]);
+    expect(Object.values(files).join('\n')).not.toContain(ROOT);
+  });
+
+  it('installs, checks its types, runs its test, builds its page and dry-runs its deploy', async () => {
+    const tmp = scratch('tmp-tea');
+    const said: string[] = [];
+    const project = await teaStand();
+    const { trial } = await load();
+    withEnv({ TMPDIR: tmp }, () => trial(project, tgz, (line) => void said.push(line)));
+    expect(said.map((l) => l.split(' ')[0])).toEqual(['install', 'command', 'tools', 'types', 'tests', 'build', 'inner', 'deploy', 'installer']);
+    expect(left(tmp)).toEqual([]);
+  }, LONG);
+
+  it('a name it needs that is not offered: types', async () => {
+    const without = broken((pkg) => {
+      const file = path.join(pkg, 'package/adapter.d.ts');
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text).toMatch(/\bMAX_PLACE, /);
+      fs.writeFileSync(file, text.replace(/\bMAX_PLACE, /, ''));
+    });
+    await otherStopsAt(await teaStand(), 'types', 'MAX_PLACE', without);
   }, LONG);
 });
 

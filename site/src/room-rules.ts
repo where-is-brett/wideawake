@@ -3,7 +3,7 @@
 
 import { ANSWER_ID_RE } from '../../format/contract.js';
 import { ITEM_ID_RE, LIVE_REPLY_MAX, RUNNING_CHAT } from '../../format/live-message.js';
-import { screenText } from '../../format/screen.ts';
+import { screenReply } from '../../format/screen-reply.ts';
 import type { SiteLine } from './room-port.ts';
 
 export interface Line<N> {
@@ -64,7 +64,9 @@ const CHANGES_KEPT = 10;
 const CHANGES_CALM = 3;
 const RUNNING_MAX = 10;
 const IN_LINE_MAX = 50;
+/** How much of what came before is screened again with a new piece; more where white space is further back. */
 const LOOK_BACK = 400;
+const LOOK_BACK_MAX = 800;
 
 const TICKETS = 'ticket:';
 const MAC_CLOSED = 'mac-closed';
@@ -129,6 +131,19 @@ function read<M>(data: string, says: Record<string, Shape>): M | null {
   if (typeof t !== 'string' || !Object.hasOwn(says, t)) return null;
   const shape: Shape = { t: oneOf(t), ...says[t] };
   return isShaped(v, shape) ? (v as M) : null;
+}
+
+/**
+ * What is screened in front of a new piece. It begins behind white space, so that no half of a form stands at its front:
+ * the last white space that leaves LOOK_BACK characters or more, and LOOK_BACK_MAX at most. Where there is none, the
+ * last LOOK_BACK characters, without the digits and dashes at their front: cut inside a date, what is left of it reads as
+ * a phone number. The whole date was screened when it came.
+ */
+function lookBack(before: string): string {
+  if (before.length <= LOOK_BACK) return before;
+  const first = Math.max(0, before.length - LOOK_BACK_MAX - 1);
+  for (let at = before.length - LOOK_BACK - 1; at >= first; at--) if (/\s/.test(before.charAt(at))) return before.slice(at + 1);
+  return before.slice(-LOOK_BACK).replace(/^[\d-]+/, '');
 }
 
 /** What a line leaves unfinished, the newest last. */
@@ -414,9 +429,7 @@ export class RoomRules {
       this.#toPhones({ t: 'start', chat, reply });
     }
     const before = held ?? '';
-    // Cut inside a date, what is left of it reads as a phone number. The whole date was screened when it came.
-    const back = before.length > LOOK_BACK ? before.slice(-LOOK_BACK).replace(/^[\d-]+/, '') : before;
-    const why = before.length + text.length > LIVE_REPLY_MAX ? 'long' : screenText(back + text) ? 'screen' : null;
+    const why = before.length + text.length > LIVE_REPLY_MAX ? 'long' : screenReply(lookBack(before) + text) ? 'screen' : null;
     if (why) {
       this.#end(line, reply);
       return this.#toPhones({ t: 'stopped', chat, reply, why });

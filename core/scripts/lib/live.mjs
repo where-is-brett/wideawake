@@ -1,6 +1,7 @@
 // What is in flight: the branches that hold work not on main, read against the records on main.
 import { git, gitTry, refTree, changedPaths } from './tree.mjs';
 import { loadRecords, settingFor } from './records.mjs';
+import { mainOf } from './main-ref.mjs';
 
 function branchList(root) {
   let out;
@@ -17,15 +18,16 @@ function branchList(root) {
 }
 
 // Paths the branch changes from its merge base with main to its tip.
-function workOf(root, name, mainTree) {
+function workOf(root, name, main, mainTree) {
   const tip = refTree(root, `refs/heads/${name}`);
-  const base = (gitTry(root, 'merge-base', 'refs/heads/main', `refs/heads/${name}`) ?? '').trim();
+  const base = (gitTry(root, 'merge-base', main, `refs/heads/${name}`) ?? '').trim();
   return changedPaths(base ? refTree(root, base) : mainTree, tip);
 }
 
 export function liveReport(root) {
   const names = branchList(root);
-  const mainTree = refTree(root, 'refs/heads/main');
+  const main = mainOf((args) => git(root, ...args));
+  const mainTree = refTree(root, main);
   const records = loadRecords(mainTree);
   const ctx = records.ctx;
   if (ctx === null) return records.problems.join('\n');
@@ -48,7 +50,7 @@ export function liveReport(root) {
 
   const lines = [];
   for (const name of names) {
-    const paths = workOf(root, name, mainTree);
+    const paths = workOf(root, name, main, mainTree);
     if (paths.length === 0) continue;
     if (name.startsWith('stream/')) {
       lines.push(`${name}: work not on main`);

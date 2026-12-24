@@ -474,18 +474,16 @@ describe('the guard and the nodes (row 9)', () => {
 });
 
 describe('at once, and never stale', () => {
-  it('row 10: answering goes off: no strip and no line', async () => {
+  it('row 10: answering goes off: the strip and the line stay', async () => {
     const r = await start();
     await answerAll([A, B]);
     expect(shown()).toEqual([{ line: sending(B), more: ONE }]);
     stateNow = answeringState({ answering: null, receivedAt: '2026-12-02T11:31:00Z' });
     await r.refresh();
     await advance(0);
-    expect(strips()).toEqual([]);
-    expect(links()).toEqual([]);
+    expect(shown()).toEqual([{ line: sending(B), more: ONE }]);
     await advance(2_000);
-    expect(strips()).toEqual([]);
-    expect(links()).toEqual([]);
+    expect(shown()).toEqual([{ line: sending(B), more: ONE }]);
   });
 
   it('row 12: the site reports an older answer sent: the count falls with no second passing', async () => {

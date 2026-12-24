@@ -26,11 +26,11 @@ flowchart LR
 | Display format | The one shape the site shows: groups, items with their fields, decided items, usage. Versions 1 and 2; format 2 takes the optional `heavy`, `reworked` and `plan`, a group's `place`, and on a decided item `by`, `question` and `why` | `format/display.ts` |
 | Contract | Data rules shared by the page, the site and the Mac side, as one plain JavaScript file with no imports, so one text runs under WebCrypto and Node | `format/contract.js` |
 | Build | Reads a project's `main` read-only and writes its display | `mac/build.ts`, through an adapter chosen in `mac/registry.ts` |
-| Keeper | Rebuilds a project's display when its `main` moves and every hour, and does not send it; `wideawake keeper` in a dashboard's folder | `mac/keeper.ts`, `mac/rebuild.ts`, `mac/main-commit.ts`, `mac/list-file.ts` |
+| Keeper | Rebuilds a project's display when its `main` moves and every hour, and does not send it; `wideawake keeper` in a dashboard's folder | `mac/keep.ts`, `mac/keeper.ts`, `mac/rebuild.ts`, `mac/main-commit.ts`, `mac/list-file.ts` |
 | Courier | Carries the display out and answers and chat in, one child per project | `mac/courier/courier` |
 | Wake | Tells a project's lead that something waits, with one fixed sentence and nothing of the answer or chat in it | `mac/courier/wake` |
 | Site | Routes, the per-project store, the page | `site/src/`, `site/public/` |
-| Live chat | What the site stores and checks: signed messages, replies and cards. Nothing answers a message yet. Off until `LIVE` is `on` | `site/src/live-routes.ts`, `site/src/live-store.ts`, `format/live-message.js` |
+| Live chat | What the site stores and checks: signed messages, replies and cards. Off until `LIVE` is `on` | `site/src/live-routes.ts`, `site/src/live-store.ts`, `format/live-message.js` |
 
 **The plan block.** A project's adapter may add `plan` to a format 2 display: what is under way now, with how much of it is done out of its total; what comes next, in order; and a few lines for later. The page draws it as a Plan entry on Home and a screen at `#/plan`, from the block alone; the dashboard keeps no plan of its own. The site sends the block only while its `PLAN` setting is `on`; otherwise the state leaves it out and a push that carries one is still stored. Deploy order: the site goes out with this format before any adapter sends a plan, by `PUT /mac/display` or `node mac/wideawake.ts push`, since an older site refuses the block on a write and fails every state read on a stored display that has one. The courier checks a display's top keys exactly: the eight of format 1, and `plan` with them on format 2, walked and screened like the rest. Open limit: a display with `heavy` or `reworked` still does not pass the courier.
 
@@ -112,7 +112,9 @@ The contract has its own test files under `format/` (`contract-passkey.test.ts`,
 
 ## Live chat: built, off
 
-Built so far are the site's routes, its store and the room. No program on the Mac answers a message, the page has no chat, and none of it is ready to use yet. It is off unless `LIVE` is `on`; [the guide](../guide/live-chat.md) has the settings.
+Built so far are the site's routes, its store, the room and the program on the Mac that answers. The page has no chat, nothing writes the file that names the lead's conversation, and there is no installing, so none of it is ready to use. The site's part is off unless `LIVE` is `on`, the Mac's unless a project's `live` file says `on`; [the guide](../guide/live-chat.md) has both.
+
+On the Mac it is part of the keeper started with the machine's list (`mac/keeper.ts`, `mac/live/`); `wideawake keeper` has none of it. Each project has its own parts: a reader of the site's waiting messages and a line to its room, a desk that decides what is answered next, a record of what it has done, and copies of the lead's conversation, at most three at once over all projects. A copy is started with tools that read and none that write, and what it says is screened before it leaves the Mac. A fault of one project's parts closes and begins that project's chat again; it stops no other chat and no build. One thing does hold for all: where a copy is seen outside its bounds, the copies of every project are ended, and none starts until the program starts anew. The chat's part is loaded when the program runs, so that a fault in loading it stops no build. The installed command uses `mac/keep.ts` alone, and its package carries nothing of the chat.
 
 | Who | Routes | What they do |
 |---|---|---|
@@ -139,4 +141,4 @@ The page waits for news with a held request of at most 45 seconds (`HOLD_MAX_S` 
 
 ## Checked against
 
-`format/display.ts`, `format/contract.js`; `site/src/access.ts`, `routes.ts`, `bound.ts`, `lock.ts`, `answer-routes.ts`, `answers-store.ts`, `settings.ts`, `live-routes.ts`, `live-store.ts`, `room.ts`, `room-rules.ts`, `room-port.ts`; `mac/build.ts`, `mac/registry.ts`, `mac/push.ts`, the heavy approval checker, `mac/courier/courier`, `mac/courier/wake`; `heavy/proof.mjs`. Tests: `site/test/projects-walls.test.ts`, `projects-route-table.test.ts`, `projects-bound.test.ts`, `answering-end-to-end.test.ts`, `lock-gate.test.ts`, `live-flow.test.ts`, `live-line.test.ts`, `room.test.ts`; `format/contract-*.test.ts`; `mac/courier/wake.test.ts`.
+`format/display.ts`, `format/contract.js`; `site/src/access.ts`, `routes.ts`, `bound.ts`, `lock.ts`, `answer-routes.ts`, `answers-store.ts`, `settings.ts`, `live-routes.ts`, `live-store.ts`, `room.ts`, `room-rules.ts`, `room-port.ts`; `mac/keeper.ts`, `mac/live/chats.ts`, `setting.ts`, `used.ts`; `mac/build.ts`, `mac/registry.ts`, `mac/push.ts`, the heavy approval checker, `mac/courier/courier`, `mac/courier/wake`; `heavy/proof.mjs`. Tests: `site/test/projects-walls.test.ts`, `projects-route-table.test.ts`, `projects-bound.test.ts`, `answering-end-to-end.test.ts`, `lock-gate.test.ts`, `live-flow.test.ts`, `live-line.test.ts`, `room.test.ts`; `format/contract-*.test.ts`; `mac/courier/wake.test.ts`.

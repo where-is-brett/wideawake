@@ -26,6 +26,7 @@ export interface CoreBrief {
   stream: string;
   feature: string;
   piece: string;
+  milestone: string;
   state: string;
   updated: string;
   whereThisSits: string;

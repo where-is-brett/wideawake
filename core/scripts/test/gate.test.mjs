@@ -472,7 +472,9 @@ test('ruleProtected: an entry the branch drops still protects its path', () => {
   const after = change(before, { [S]: CARRIED_YAML().replace('protected: [scripts/, CLAUDE.md]\n', ''), 'rules/a.txt': 'x' });
   const r = ruleProtected({ changed: ['rules/a.txt'], trailers: [], before, after, ruleBlock: RULE_BLOCK });
   refused(r);
-  assert.match(r, /rules\/a\.txt/);
+  // the refusal names the path that sorts first, and counts the other: both are protected
+  const [first] = ['rules/a.txt', S].sort();
+  assert.ok(r.startsWith(`refused: ${first} and 1 more is protected `), r);
 });
 
 test('ruleProtected: inside the rule page block needs the words, outside it does not', () => {

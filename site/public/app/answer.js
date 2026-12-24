@@ -174,7 +174,7 @@ import { CHOICES, RAW_SIGNATURE_RE, WAIT_SECONDS } from './contract.js';
 import { TAP_GUARD_MS, answersOn, cardKind, fetchedAtOf, hashParts, holdsOf, liveAt, runOrder } from './model.js';
 import { W11, addGateLine, answeringChanged, gateLineOf, refreshCount, resetGateLines, restartGuard } from './view-confirm.js';
 import { WRITE_TIMEOUT_MS } from './write.js';
-import { heldDelete, heldList, outboxAtSite, outboxAtSiteDone, outboxCancel, outboxCancelDone, outboxClaim, outboxDismiss, outboxHold, outboxRead, outboxSettle, outboxUndo } from './device-key.js';
+import { heldDelete, heldList, outboxAtSite, outboxAtSiteDone, outboxCancel, outboxCancelDone, outboxClaim, outboxDismiss, outboxHold, outboxRead, outboxSettle, outboxTakeBack, outboxUndo } from './device-key.js';
 import { W13, W37, heldLine, onScreenChat, onScreenItem, placeStrip, textLine, w12First, w31 } from './view-held.js';
 import { h } from './h.js';
 import { announce } from './announce.js';
@@ -200,6 +200,10 @@ export const WORDS = Object.freeze({
   // An Undo of an answer the site holds: being asked, and not yet answered.
   undoing: 'Undoing…',
   undoNotReached: 'Undo has not reached the site yet.',
+  // Added to the line above on the strip and in Your answers, and on the card for a kept Undo or once the wait is over.
+  stillTrying: 'Still trying.',
+  keepOpen: 'Keep this page open until it has.',
+  late: 'Sent: the Undo reached the site too late.',
   tryAgain: 'Try again',
   dismiss: 'Dismiss',
   arrived: 'Sent: it arrived before you cancelled',
@@ -225,22 +229,23 @@ export const WORDS = Object.freeze({
  * @typedef {{
  *   id: string, item: string, key: string | null, text: string, choice: 'proposed' | 'option',
  *   body: string | null, session: string | null, heldAt: number,
- *   undoBy?: 'strip' | 'line' | null, notReached?: boolean, finishing?: boolean, claimRun?: Promise<SendOutcome | null> | null,
+ *   undoBy: 'strip' | 'line' | null, notReached: boolean, finishing?: boolean, claimRun?: Promise<SendOutcome | null> | null,
  *   atSiteToken?: string | null,
  *   state: 'init' | 'writing' | 'held' | 'waiting' | 'sending' | 'atSite' | 'cancelling' | 'sent' | 'refused' | 'undone' | 'dropped' | 'gone',
  *   error: string | null, memoryOnly: boolean, committedSeq: number | null,
  *   timer: ReturnType<typeof setTimeout> | null, retryTimer: ReturnType<typeof setTimeout> | null,
  *   handle: HeldHandle | null, strip: HeldHandle | null,
  *   line: HTMLElement | null, lineAt: number, notice: string | null, sentNote: HTMLElement | null,
- *   undoneAt: number | null, undoneStrip: HTMLElement | null,
- *   sentAt: number | null, sentStrip: HTMLElement | null, undoneBy: 'strip' | 'line' | null, stripShownAt: number | null,
- *   dead: boolean, gen: number, ops: number, undoing: boolean, claiming: boolean,
+ *   told: { at: number, rank: number, node: HTMLElement | null } | null, asked?: HTMLElement | null,
+ *   sentAt: number | null, sentStrip: HTMLElement | null, stripShownAt: number | null,
+ *   dead: boolean, gen: number, ops: number, undoing: Promise<unknown> | null, claiming: boolean,
  *   token: string | null, claimAt: number | null, foreign: boolean, tries: number,
  *   trying: Promise<SendOutcome | null> | null, withdrawing: boolean, withdrawTries: number,
  *   base: number, perf0: number, ready: Promise<void>, wait: number,
  *   limit: { expire: () => void } | null, askLimit: { expire: () => void } | null,
  *   seenLive?: boolean, unplugged?: boolean, rowFive: 'armed' | 'decided' | null, sentBy?: 'send' | 'withdraw',
  *   undoneUnder?: unknown, verdictAt?: number,
+ *   kept?: boolean, tapped?: boolean, tooLate?: boolean, wentOut?: boolean, saidUnreached?: boolean,
  * }} HoldEntry
  */
 
@@ -366,8 +371,6 @@ let started = false;
 let drawnOn = false;
 /** The latest state drawn, as the hold's beforeDraw saw it: an answer taken back keeps its own line until a newer one. @type {unknown} */
 let drawnState = null;
-/** Takes W13 off the strip once STRIP_UNDONE_MS have passed. @type {ReturnType<typeof setTimeout> | null} */
-let stripTimer = null;
 
 /** The page's own fetch, as the hold calls it. @type {Fetcher} */
 const pageFetcher = (url, init) => pageFetch(url, /** @type {RequestInit | undefined} */ (init));
@@ -387,11 +390,33 @@ export function startHold(state) {
     const s = /** @type {any} */ (state);
     const vocab = isObj(s) && isObj(s.display) && isObj(s.display.vocab) ? s.display.vocab : null;
     if (vocab !== null && typeof vocab.coordinator === 'string' && vocab.coordinator !== '') setCoordinator(vocab.coordinator);
+    const wasOn = drawnOn;
+    const wasSendOnly = sendOnly;
     drawnOn = answersOn(/** @type {any} */ (state));
-    // A drawn state with answering on is an open lock: the outbox's locked calls may go out again.
-    if (drawnOn) sendOnly = false;
+    // The page is drawn, with a state or with none, so the lock is off it: what its resend brought may show, and the
+    // outbox's locked calls may go out again. Not where the lock has fallen and taken the page: its root has no id then.
+    if (!shows) {
+      shows = true;
+      restripLater();
+    }
+    if (document.getElementById('app') !== null) sendOnly = false;
+    for (const e of byId.values()) {
+      if (e.state !== 'cancelling') continue;
+      if (!drawnOn) keepUndo(e);
+      // An Undo is asked first, before anything else this draw leads to.
+      if ((drawnOn && !wasOn) || (wasSendOnly && !sendOnly)) void withdraw(e);
+    }
+    if (wasOn !== drawnOn) {
+      // The answer buttons under the strip go or come with this draw, and the strip moves: its Undo is guarded afresh.
+      const had = document.querySelector('#app .answer-rows') !== null;
+      queueMicrotask(() => {
+        if (shownHeld !== null && had !== (document.querySelector('#app .answer-rows') !== null)) shownHeld.stripShownAt = Date.now();
+      });
+    }
     decideRowFive(s);
     if (drawnOn) announceNeedsRise();
+    // With no state the error card takes the whole page: the strip is put back at once.
+    if (state === null) queueMicrotask(restrip);
     if (!drawnOn || started) return;
     started = true;
     // Calls already set (a test's own) are kept, and so is the card's plug that goes with them.
@@ -408,10 +433,102 @@ export function startHold(state) {
 }
 
 /**
- * True from the lock's resend until a state with answering on is drawn: only POST /api/answers goes out, so nothing
- * the lock refuses (the held check, a withdraw) is called before it opens.
+ * True from the lock's resend until the page is drawn: only POST /api/answers goes out, so nothing the lock refuses (the
+ * held check, a withdraw) is called before it opens.
  */
 let sendOnly = false;
+/** True from the page's first draw: never while the lock fills it on an opening. */
+let shows = false;
+
+/** Whether the page is drawn with answering not on, or with no state: no card says how an answer stands, so the strip does. */
+const offNow = () => shows && !drawnOn;
+
+/** Whether the page is another person's. */
+const notOwners = () => isObj(drawnState) && /** @type {any} */ (drawnState).me?.owner !== true;
+
+/**
+ * Whether the strip and its count are drawn: while answering is on, and otherwise while an answer of this load can still
+ * be undone, is being undone, or has just ended. Another person's page draws nothing of them.
+ * @returns {boolean}
+ */
+export function followsAnswers() {
+  if (drawnOn) return true;
+  if (!shows || notOwners()) return false;
+  for (const e of byId.values()) if (!e.dead && (drawsPill(e) || e.state === 'cancelling' || toldNow(e) !== null)) return true;
+  return false;
+}
+
+/**
+ * Keeps an Undo that the site cannot take now (answering off, the lock just opened, the page closed meanwhile): it says
+ * so until the site has answered, and its outcome goes on the strip.
+ * @param {HoldEntry} e
+ */
+function keepUndo(e) {
+  e.kept = true;
+  e.undoBy = 'strip';
+  e.notReached = true;
+}
+
+/** Whether an Undo has not reached the site and still waits for its answer. @param {HoldEntry} e @returns {boolean} */
+function unreached(e) {
+  return !e.dead && e.state === 'cancelling' && e.notReached;
+}
+
+/** What the strip, Your answers and, once the wait is over, the card say of an Undo that has not reached the site. @param {HoldEntry} e @returns {string} */
+function unreachedWords(e) {
+  return `${WORDS.undoNotReached} ${e.memoryOnly ? `${WORDS.stillTrying} ${WORDS.keepOpen}` : WORDS.stillTrying}`;
+}
+
+/** The words for an Undo that came too late. @returns {string} */
+const lateWords = () => (coordinator === null ? WORDS.late : `${WORDS.late} To change it, tell ${coordinator}.`);
+
+/** The words for an answer of this load whose Undo came too late, or null. @param {string} id @returns {string | null} */
+export function lateWordsOf(id) {
+  const e = byId.get(id);
+  return e !== undefined && cameLate(e) ? lateWords() : null;
+}
+
+/** Whether an answer was sent though its Undo was tapped in time (`markSent`). @param {HoldEntry} e @returns {boolean} */
+const cameLate = (e) => e.state === 'sent' && e.tooLate === true;
+
+/**
+ * Speaks, unless the lock fills the page, on an opening or once it has fallen (its root is then without the page's id),
+ * or the page is another person's.
+ * @param {string} words
+ */
+function speak(words) {
+  if (!sendOnly && !notOwners() && document.getElementById('app') !== null) announce(words);
+}
+
+/**
+ * Called once a card's new line stands. When it is the first to say, the wait over, that the Undo has not reached the
+ * site, it is spoken if that card is the one on the screen. Marked either way, so there is one moment for an answer.
+ * @param {HoldEntry} e
+ */
+function sayUnreached(e) {
+  if (e.saidUnreached === true || e.kept === true || e.state !== 'cancelling' || !e.notReached || entryLeft(e) > 0) return;
+  e.saidUnreached = true;
+  if (itemWithLine(hashParts(location.hash)) === e.item && cardDrawsHeldLine(e.item)) speak(unreachedWords(e));
+}
+
+/** Puts how an answer ended on the strip for STRIP_UNDONE_MS, latest hold or not. The greater `rank` is said first. @param {HoldEntry} e @param {string} words @param {number} [rank] */
+function tell(e, words, rank = 0) {
+  e.told = { at: Date.now(), rank, node: wordStripOrNull(words) };
+  restripLater();
+}
+
+/** What the strip still says of how an answer ended, or null. @param {HoldEntry} e */
+const toldNow = (e) => (e.told !== null && Date.now() - e.told.at < STRIP_UNDONE_MS ? e.told : null);
+
+/** Reads the strip again once a word on it has had its time. */
+function restripLater() {
+  if (!shows) return;
+  const t = setTimeout(() => {
+    sentTimers.delete(t);
+    restrip();
+  }, STRIP_UNDONE_MS);
+  sentTimers.add(t);
+}
 
 /**
  * The lock's resend: while the lock shows, the records already in the outbox are sent, unchanged, on the one open route
@@ -455,20 +572,21 @@ function decideRowFive(s) {
   }
 }
 
-/** The entry whose held strip stripNode gave last, or null: the one memo, so a strip's Undo guard starts when it shows. @type {HoldEntry | null} */
+/** The entry whose held strip, or whose Undo that did not reach the site, stripNode gave last, or null: a strip's Undo guard starts when it shows. @type {HoldEntry | null} */
 let shownHeld = null;
-/** Takes the Sent strips' expiry timers out of the page on a reset. @type {Set<ReturnType<typeof setTimeout>>} */
+/** Takes the timers of the strip's words out of the page on a reset. @type {Set<ReturnType<typeof setTimeout>>} */
 const sentTimers = new Set();
 
 /**
  * The strip, the first that applies: (0) when the item on screen is held and its card does not draw that item's held
- * line, that item's own held entry, whatever else is held, undone or sent; (1) else an entry undone from the strip takes
- * it for STRIP_UNDONE_MS with W13, latest or not (the most recently undone wins); (2) else the latest entry's (the
- * greatest `heldAt`) "Sent" for STRIP_UNDONE_MS after a known good send; (3) else the latest entry still held, its first
- * W12 sentence; (4) else nothing. W13 and Sent give nothing for the item on screen while its card draws its lines (that
- * card speaks); they are shown for it when its card hides that line. Likewise nothing for the held entry of the item on
- * screen while its card draws its held line. A read, but for one memo: when it gives an entry's held strip and the memo names
- * another entry or none, that entry's `stripShownAt` is now; when it gives anything else the memo is cleared.
+ * line, that item's own held entry, whatever else is held, undone or sent; (1) else how an answer ended, as `tell` put it
+ * there for STRIP_UNDONE_MS, latest or not: an Undo too late first, else the most recent; while answering is not on it
+ * stands over (0) too; (2) else the latest entry's (the greatest `heldAt`) "Sent" for STRIP_UNDONE_MS after a known good
+ * send; (3) else an Undo that has not reached the site; (4) else the latest entry still held, its first W12 sentence;
+ * (5) else nothing. (1) to (4) give nothing for the item on screen while its card draws its lines (that card
+ * speaks); they are shown for it when its card hides that line, and while answering is not on. A read, but for one memo:
+ * when it gives an entry's held strip and the memo names another entry or none, that entry's `stripShownAt` is now; when
+ * it gives neither that nor (3) the memo is cleared.
  * @returns {Node | null}
  */
 export function stripNode() {
@@ -480,20 +598,19 @@ export function stripNode() {
     if (last === null || e.heldAt >= last.heldAt) last = e;
     if (drawsPill(e) && (lastHeld === null || e.heldAt >= lastHeld.heldAt)) lastHeld = e;
   }
-  /** @type {Node | null} */
-  let word = null;
+  /** @type {HoldEntry['told']} */
+  let told = null;
   /** @type {HoldEntry | null} */
   let chosen = null;
-  const now = Date.now();
-  // An entry undone from the strip takes it for W13's time, latest or not; the most recently undone wins.
   for (const e of byId.values()) {
-    if (e.state !== 'undone' || e.undoneBy !== 'strip' || e.undoneAt === null || now - e.undoneAt >= STRIP_UNDONE_MS) continue;
-    if (chosen === null || e.undoneAt >= /** @type {number} */ (chosen.undoneAt)) chosen = e;
+    const t = toldNow(e);
+    if (t === null || (told !== null && (t.rank < told.rank || (t.rank === told.rank && t.at < told.at)))) continue;
+    told = t;
+    chosen = e;
   }
-  if (chosen !== null) {
-    word = chosen.undoneStrip;
-  } else if (last !== null) {
-    if (last.state === 'sent' && last.sentAt !== null && now - last.sentAt < STRIP_UNDONE_MS) {
+  let word = told === null ? null : told.node;
+  if (chosen === null && last !== null) {
+    if (last.state === 'sent' && last.sentAt !== null && Date.now() - last.sentAt < STRIP_UNDONE_MS) {
       word = last.sentStrip;
       chosen = last;
     }
@@ -501,16 +618,26 @@ export function stripNode() {
   // When the item on screen is held and its card does not draw that held line (the gate's line is over it), the strip
   // shows that item's own entry: over another entry's W13 or Sent, and over a newer hold elsewhere (A15, A23).
   const here = onScreenItem();
-  const hidden = here !== null && !cardDrawsHeldLine(here);
+  // With answering off no card draws a held line.
+  const speaks = here !== null && !offNow() && cardDrawsHeldLine(here);
+  const hidden = here !== null && !speaks;
   const mine = hidden ? latest.get(/** @type {string} */ (here)) : undefined;
   const own = mine !== undefined && drawsPill(mine) && mine.strip !== null ? mine : null;
-  if (chosen !== null && own === null) {
+  if (chosen !== null && (own === null || offNow())) {
     shownHeld = null;
     // A word for the item on screen is the card's to speak, unless its card hides that line too.
     return word !== null && (chosen.item !== here || hidden) ? word : null;
   }
+  if (own === null) {
+    for (const e of byId.values()) {
+      if (!unreached(e) || (speaks && e.item === here)) continue;
+      shownHeld = e;
+      // One node an answer, so the strip does not move at each try.
+      return (e.asked ??= wordStripOrNull(unreachedWords(e)));
+    }
+  }
   const pick = own ?? lastHeld;
-  if (pick === null || pick.strip === null || (here !== null && pick.item === here && cardDrawsHeldLine(here))) {
+  if (pick === null || pick.strip === null || (speaks && pick.item === here)) {
     shownHeld = null;
     return null;
   }
@@ -559,32 +686,33 @@ function itemWithLine(parts) {
 }
 
 /**
- * How many answers can still be undone and do not show their Undo: neither on the strip nor on the screen under it. 0 on
- * "Your answers", where each has its Undo, and while answering is off. It reads what `stripNode` last chose, so it is
- * called after it. Never throws.
+ * How many answers can still be undone, or have an Undo that has not reached the site, and do not show it: neither on the
+ * strip nor on the screen under it. 0 on "Your answers", where each has its row. It reads what `stripNode` last chose, so
+ * it is called after it. Never throws.
  * @returns {number}
  */
 export function moreToUndo() {
   try {
     const parts = hashParts(location.hash);
-    if (!drawnOn || (parts.length === 1 && parts[0] === 'answers')) return 0;
+    if (!followsAnswers() || (parts.length === 1 && parts[0] === 'answers')) return 0;
     const here = itemWithLine(parts);
     const onCard = here !== null && cardDrawsHeldLine(here) ? latest.get(here) : undefined;
     let n = 0;
-    for (const e of byId.values()) if (drawsPill(e) && e !== shownHeld && e !== onCard) n++;
+    for (const e of byId.values()) if ((drawsPill(e) || unreached(e)) && e !== shownHeld && e !== onCard) n++;
     return n;
   } catch {
     return 0;
   }
 }
 
-/** Puts the strip in its place, or takes it away, once answering has been on. Never throws. @returns {void} */
-function restrip() {
-  if (!started) return;
+/** Puts the strip in its place, or takes it away, once this load has had answers to show. Never throws. @returns {void} */
+export function restrip() {
+  if (!shows) return;
   try {
-    // With answering off the strip goes without stripNode being read: its memo goes too, so it is guarded afresh.
-    if (!drawnOn) shownHeld = null;
-    placeStrip(drawnOn ? stripNode() : null, moreToUndo());
+    const follows = followsAnswers();
+    // A strip that goes without stripNode being read loses its memo too, so it is guarded afresh.
+    if (!follows) shownHeld = null;
+    placeStrip(follows ? stripNode() : null, moreToUndo());
   } catch {
     // never throws
   }
@@ -597,11 +725,6 @@ function wordStripOrNull(text) {
   } catch {
     return null;
   }
-}
-
-/** W13 as the strip, or null if building it throws. @returns {HTMLElement | null} */
-function undoneStripOrNull() {
-  return wordStripOrNull(W13);
 }
 
 /** Tests only, until the slot records it: sets the coordinator's name for W31. @param {unknown} name @returns {void} */
@@ -916,10 +1039,9 @@ export function resetHoldState() {
   generation++;
   started = false;
   sendOnly = false;
+  shows = false;
   drawnOn = false;
   drawnState = null;
-  if (stripTimer !== null) clearTimeout(stripTimer);
-  stripTimer = null;
   for (const t of sentTimers) clearTimeout(t);
   sentTimers.clear();
   shownHeld = null;
@@ -953,7 +1075,7 @@ function announceNeedsRise() {
     const k = homeNeedsCount();
     const rose = k > lastNeedsCount;
     lastNeedsCount = k;
-    if (rose) announce(`${k} not delivered`);
+    if (rose) speak(`${k} not delivered`);
   } catch {
     // never throws
   }
@@ -1187,8 +1309,8 @@ function newEntry(o) {
   const e = {
     id: o.id, item: o.item, key: o.key, text: o.text, choice: o.choice, body: o.body, session: o.session, heldAt: o.heldAt,
     state: 'init', error: null, memoryOnly: false, committedSeq: null, timer: null, retryTimer: null, handle: null, strip: null,
-    line: null, lineAt: 0, notice: null, sentNote: null, undoneAt: null, undoneStrip: null, sentAt: null, sentStrip: null,
-    undoneBy: null, stripShownAt: null, dead: false, gen: generation, ops: 0, undoing: false, claiming: false,
+    line: null, lineAt: 0, notice: null, sentNote: null, told: null, sentAt: null, sentStrip: null,
+    stripShownAt: null, dead: false, gen: generation, ops: 0, undoing: null, claiming: false,
     token: null, claimAt: null, foreign: false, tries: 0, trying: null, withdrawing: false, withdrawTries: 0,
     base: o.base, perf0: perfNow(), ready: promise, wait: o.wait ?? UNDO_MS, limit: null, askLimit: null, rowFive: null, undoBy: null, notReached: false,
   };
@@ -1234,6 +1356,7 @@ function setState(e, to) {
   if (from !== to) {
     e.state = to;
     e.notice = null;
+    if (to === 'cancelling' && offNow()) keepUndo(e);
     // The minute's timer stays while the entry may still draw the pill, and through an Undo that is being asked.
     if (to !== 'held' && to !== 'atSite' && to !== 'sending' && to !== 'waiting' && to !== 'cancelling' && e.timer !== null) {
       clearTimeout(e.timer);
@@ -1262,6 +1385,8 @@ function setState(e, to) {
 /** Sets or clears the one-line notice of an entry and draws its line again. @param {HoldEntry} e @param {string | null} text @returns {void} */
 function setNotice(e, text) {
   e.notice = text;
+  // The page says that the Undo did not work: what comes later is not said to be too late for it.
+  e.tapped = false;
   if (drawsPill(e) && e.handle !== null) {
     // The held line is one node with a ticking clock: the notice sits in it, in a span of its own.
     e.handle.node.querySelector('.held-notice')?.remove();
@@ -1324,12 +1449,12 @@ function waitingLine(e, withCancel) {
 
 /**
  * The card's line for an Undo that has not reached the site: the words and Try again, which asks the site at once.
- * Only the card line has the button; Your answers draws the same words without it.
+ * Only the card line has the button; the strip and Your answers say it without.
  * @param {HoldEntry} e @returns {HTMLElement | null}
  */
 function undoNotReachedLine(e) {
   try {
-    const p = h('p', { class: 'held-line' }, WORDS.undoNotReached, ' ');
+    const p = h('p', { class: 'held-line' }, e.kept === true ? unreachedWords(e) : WORDS.undoNotReached, ' ');
     const button = h('button', { type: 'button', class: 'held-retry' }, WORDS.tryAgain);
     const built = Date.now();
     button.addEventListener('click', () => {
@@ -1442,9 +1567,11 @@ function buildLine(e) {
     case 'sending':
       return waitingLine(e, false);
     case 'cancelling':
-      // An Undo of an answer the site holds says so; a Cancel keeps its own word.
-      if (e.undoBy !== null && e.undoBy !== undefined) return e.notReached === true && entryLeft(e) > 0 ? undoNotReachedLine(e) : lineOrNull(WORDS.undoing, 'tone-neutral');
-      return lineOrNull(WORDS.cancelling, 'tone-neutral');
+      // An Undo of an answer the site holds says so, and that it has not reached the site until it has: with Try again
+      // while the minute lasts (a kept one however long it takes). A Cancel keeps its own word.
+      if (e.notReached && (e.kept === true || entryLeft(e) > 0)) return undoNotReachedLine(e);
+      if (e.notReached) return lineOrNull(unreachedWords(e), 'tone-neutral');
+      return lineOrNull(e.undoBy !== null ? WORDS.undoing : WORDS.cancelling, 'tone-neutral');
     case 'refused':
       return refusalLine(e);
     case 'undone':
@@ -1469,20 +1596,16 @@ function armHeld(e) {
   };
   const onStripUndo = async () => {
     if (Date.now() - (e.stripShownAt ?? e.heldAt) < TAP_GUARD_MS) return;
-    const wasHeld = drawsPill(e);
     const took = await undo(e.id, 'strip');
     // An answer the site holds is being withdrawn: the principal moves at the tap, as they do when a record is deleted, and the
     // withdraw's verdict is then drawn as the card line's Undo.
     const withdrawing = e.state === 'cancelling' && e.undoBy === 'strip';
     // From a run card or the end the principal goes back to that card, where the card's line speaks; anywhere else the strip
     // keeps W13 for its 3 s. So too on their own card with its held line hidden: the strip was that card's Undo, they
-    // stay, and the strip keeps W13 for its 3 s.
-    if (took && wasHeld && (e.state === 'undone' || withdrawing) && /^#\/run\//.test(location.hash) && e.item !== onScreenItem() && moveForStripUndo(e.item)) {
+    // stay, and the strip keeps W13 for its 3 s. With answering not on no card speaks, so they stay too.
+    if (took && !offNow() && (e.state === 'undone' || withdrawing) && /^#\/run\//.test(location.hash) && e.item !== onScreenItem() && moveForStripUndo(e.item)) {
       if (withdrawing) e.undoBy = 'line';
-      else {
-        e.undoneBy = 'line';
-        e.undoneStrip = null;
-      }
+      else e.told = null;
       restrip();
     }
   };
@@ -1517,9 +1640,12 @@ function scheduleDue(e, atLeast = 0) {
           scheduleDue(e);
           return;
         }
+        // From here on it is drawn with no Undo, and takes none.
+        if (e.state !== 'cancelling') e.handle = null;
         if (e.state !== 'cancelling' || e.undoBy !== null) {
           e.line = buildLine(e);
           e.lineAt = Date.now();
+          sayUnreached(e);
           changed();
         }
         return;
@@ -1633,6 +1759,11 @@ async function loadOutbox(force = false) {
         const wait = r.wait ?? UNDO_MS;
         e = newEntry({ id: r.id, item: r.item, choice: r.choice, text: r.text, body: r.body, session: sessionOf(r.body), heldAt: r.at, key: null, base: Math.min(wait, Math.max(0, Date.now() - r.at)), wait });
         e.committedSeq = 0;
+        // An Undo from before this load; with no wait there was only Cancel.
+        if (r.state === 'cancelling') {
+          keepUndo(e);
+          e.tapped = wait > 0;
+        }
         register(e);
         resolveReady(e);
       }
@@ -1738,6 +1869,8 @@ function syncEntry(e, r, force, revive = false) {
       e.body = null;
       e.token = null;
       e.foreign = false;
+      // Another tab took it back while it offered Undo.
+      if (drawsPill(e)) e.tapped = true;
       setState(e, 'cancelling');
       armWake(e);
       break;
@@ -1793,6 +1926,7 @@ async function flush() {
       if (gen === generation) readFailed();
     }
     if (gen !== generation || !pageVisibleNow()) return;
+    // An Undo is asked in this same step, and a send only after its claim is stored: every Undo goes out first.
     for (const e of [...byId.values()]) {
       if (e.dead || (!readOk && !e.memoryOnly)) continue;
       if (e.state === 'held') {
@@ -1824,17 +1958,27 @@ function newToken() {
   return 'p' + generation + '-' + tokenSeq.toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-/** @param {HoldEntry} e @param {string} token @param {(rec: { id: string, at: number }) => boolean} isDue @returns {Promise<{ body: string, tries: number, claimAt: number } | null>} */
+/** @param {HoldEntry} e @param {string} token @param {(rec: { id: string, at: number }) => boolean} isDue @returns {Promise<{ body: string, tries: number, claimAt: number, left: boolean } | null>} `left`: a send another page left under way was taken over */
 async function claimStore(e, token, isDue) {
   if (e.memoryOnly) {
     const ok = e.body !== null && ((e.state === 'held' && isDue({ id: e.id, at: e.heldAt })) || e.state === 'waiting');
-    return ok ? { body: /** @type {string} */ (e.body), tries: e.tries, claimAt: Date.now() } : null;
+    return ok ? { body: /** @type {string} */ (e.body), tries: e.tries, claimAt: Date.now(), left: false } : null;
   }
+  let left = false;
   // A claim the store does not answer in WRITE_TIMEOUT_MS counts as failed (a claim that lands later goes stale).
-  const rec = await within(outboxClaim(e.id, token, Date.now(), isDue));
+  const rec = await within(outboxClaim(e.id, token, Date.now(), isDue, (was) => (left = was === 'sending')));
   if (rec === null || rec.body === null) return null;
   commitSeq += 1;
-  return { body: rec.body, tries: rec.tries, claimAt: rec.claimAt ?? Date.now() };
+  return { body: rec.body, tries: rec.tries, claimAt: rec.claimAt ?? Date.now(), left };
+}
+
+/**
+ * Whether the answer has ended or been taken back; an Undo that is being stored is waited for first. A send, and the
+ * end of the wait, then change nothing more of it. @param {HoldEntry} e @returns {Promise<boolean>}
+ */
+async function takenBack(e) {
+  if (e.undoing !== null) await e.undoing;
+  return e.state === 'cancelling' || stateEnds(e);
 }
 
 /** @param {HoldEntry} e @param {string} token @param {'waiting' | 'sent' | 'refused' | 'gone'} to @param {string} [reason] @param {boolean} [noTry] @returns {Promise<boolean>} */
@@ -1871,18 +2015,21 @@ async function claimAndSendOnce(e, isDue) {
     const d = deps;
     if (d === null || e.dead || e.gen !== generation) return null;
     if (e.trying !== null) return e.trying;
-    if (e.claiming || e.undoing) return null;
+    if (e.claiming || e.undoing !== null) return null;
     if (e.state !== 'held' && e.state !== 'waiting' && !(e.state === 'sending' && e.foreign)) return null;
     const token = newToken();
     e.claiming = true;
-    /** @type {{ body: string, tries: number, claimAt: number } | null} */
+    /** @type {{ body: string, tries: number, claimAt: number, left: boolean } | null} */
     let got = null;
+    let taken = false;
     try {
       got = await withOp(e, () => claimStore(e, token, isDue));
+      // An Undo tapped while the claim was being stored has taken the answer: nothing is fetched.
+      taken = await takenBack(e);
     } finally {
       e.claiming = false;
     }
-    if (e.dead || e.gen !== generation) return null;
+    if (taken || e.dead || e.gen !== generation) return null;
     if (got === null) {
       await resync();
       // Not yet due (the timer can fire a hair early), or a memory-only hold the store never speaks for: set again. A
@@ -1892,9 +2039,10 @@ async function claimAndSendOnce(e, isDue) {
       return null;
     }
     if (!pageVisibleNow()) {
-      // The page was hidden while the claim was committing: nothing is fetched. The claim is given back, with no try
-      // counted, and the next show sends it.
-      const back = await withOp(e, () => settleStore(e, token, 'waiting', undefined, true));
+      // The page was hidden while the claim was committing: nothing is fetched. The claim is given back, and the next show
+      // sends it. No try is counted, but for a send another page left under way: that one may have reached the site.
+      const { left } = got;
+      const back = await withOp(e, () => settleStore(e, token, 'waiting', undefined, !left));
       if (e.dead || e.gen !== generation) return null;
       if (!back) {
         await resync();
@@ -1903,7 +2051,7 @@ async function claimAndSendOnce(e, isDue) {
       e.token = null;
       e.foreign = false;
       e.claimAt = null;
-      e.tries = got.tries;
+      e.tries = left ? got.tries + 1 : got.tries;
       e.body = got.body;
       setState(e, 'waiting');
       changed();
@@ -1918,6 +2066,7 @@ async function claimAndSendOnce(e, isDue) {
     setState(e, 'sending');
     changed();
     const body = got.body;
+    e.wentOut = true;
     const call = startFetch(d.fetcher, '/api/answers', () => requestInit(body, keepaliveFor(body)));
     const trying = settleSend(e, d, token, call);
     e.trying = trying;
@@ -1934,27 +2083,36 @@ function keepaliveFor(body) {
 
 /**
  * Marks an entry sent, as after a 201 or a held answer to the ask: its body goes, Sent is shown on the strip for
- * STRIP_UNDONE_MS when it is the latest entry, and spoken.
+ * STRIP_UNDONE_MS when it is the latest entry, and spoken. An Undo the page took in time is never followed by Sent alone:
+ * the strip says in its place, latest or not, that it came too late, and so does the card when no withdraw was answered
+ * or the Undo was kept. A Cancel, or an Undo with answering on, that a withdraw found too late has the arrived line there.
  * @param {HoldEntry} e
  * @returns {void}
  */
 function markSent(e) {
+  const asked = e.sentBy === 'withdraw';
+  const tapped = e.tapped === true;
   e.body = null;
   e.token = null;
   e.sentAt = Date.now();
   e.sentStrip = wordStripOrNull(W14.sent);
+  // A site that ended the wait before the page did keeps the arrived line everywhere but on the strip.
+  e.tooLate = tapped && (e.notReached || entryLeft(e) <= 0);
+  if (asked || tapped) e.sentNote = lineOrNull(tapped && (!asked || e.kept === true) ? lateWords() : WORDS.arrived, 'tone-neutral');
   setState(e, 'sent');
   try {
     let newest = true;
     for (const o of byId.values()) if (o !== e && o.heldAt > e.heldAt) newest = false;
-    if (newest) announce(W14.sent);
-    if (started) {
-      const t = setTimeout(() => {
-        sentTimers.delete(t);
-        restrip();
-      }, STRIP_UNDONE_MS);
-      sentTimers.add(t);
+    // A kept Cancel was said not to have reached the site, so its end is said too.
+    const late = tapped ? lateWords() : asked && e.notReached ? WORDS.arrived : null;
+    if (late !== null) {
+      tell(e, late, 1);
+      speak(late);
+      return;
     }
+    if (newest) speak(W14.sent);
+    if (offNow()) tell(e, W14.sent);
+    else restripLater();
   } catch {
     // never throws
   }
@@ -2018,7 +2176,6 @@ async function settleSend(e, d, token, call) {
     if (to === 'ask' && sendOnly) to = 'waiting';
     if (to === 'ask') {
       const held = await askHeld(d, [e.id], e, 'askLimit');
-      if (e.dead || e.gen !== generation) return null;
       if (held === null) to = 'waiting';
       else if (held.has(e.id)) to = 'sent';
       else {
@@ -2026,6 +2183,8 @@ async function settleSend(e, d, token, call) {
         word = 'unstored';
       }
     }
+    // An answer taken back meanwhile is the site's to say.
+    if ((await takenBack(e)) || e.dead || e.gen !== generation) return null;
     /** @param {'sent' | 'refused' | 'failed'} outcome @param {string | null} error @returns {SendOutcome} */
     const result = (outcome, error) => ({ id: e.id, item: e.item, outcome, error });
     if (to === 'sent' && entryLeft(e) > 0) {
@@ -2097,6 +2256,7 @@ async function settleSend(e, d, token, call) {
       e.token = null;
       e.error = reason;
       setState(e, 'refused');
+      if (offNow()) tell(e, refusalWords.get(e) ?? W14.notRecorded);
       if (reason === 'rev') e.rowFive = 'armed';
       changed();
       return result('refused', reason);
@@ -2136,7 +2296,7 @@ async function finishAtSite(e) {
     e.finishing = true;
     try {
       const ok = await withOp(e, async () => (e.memoryOnly ? true : (await within(outboxAtSiteDone(e.id, e.atSiteToken ?? undefined))) === true));
-      if (e.dead || e.gen !== generation || stateOf(e) !== 'atSite') return;
+      if ((await takenBack(e)) || e.dead || e.gen !== generation || stateOf(e) !== 'atSite') return;
       if (!ok) {
         await resync();
         if (!e.dead && stateOf(e) === 'atSite') scheduleDue(e, RETRY_GAPS_MS[0]);
@@ -2359,8 +2519,8 @@ export async function holdAnswer(signed, waitMs) {
     setState(entry, 'held');
     // Under Off there is no Undo to announce: only the warning of an answer held in memory alone is said.
     if (entry.wait === 0) {
-      if (entry.memoryOnly) announce(WORDS.lose);
-    } else announce(entry.memoryOnly ? `${w12First(secondsLeft(entry))} ${WORDS.lose}` : w12First(secondsLeft(entry)));
+      if (entry.memoryOnly) speak(WORDS.lose);
+    } else speak(entry.memoryOnly ? `${w12First(secondsLeft(entry))} ${WORDS.lose}` : w12First(secondsLeft(entry)));
     resolveReady(entry);
     changed();
     // Confirm sends at once, claimed first like every send; a hidden page sends nothing, and the next show does.
@@ -2420,9 +2580,14 @@ function moveForStripUndo(item) {
   }
 }
 
+/** Whether an entry is one an Undo can take back. @param {HoldEntry} e @returns {boolean} */
+const undoable = (e) => ['held', 'waiting', 'sending', 'atSite'].includes(stateOf(e));
+
 /**
- * Takes a held answer back: nothing is sent, and its record is deleted in one transaction that finds it held. W13 is
- * drawn only after that commit. False, with a line that says so, when the answer is already being sent.
+ * Takes an answer back, whatever a send of it is doing: `outboxTakeBack`'s one transaction, after which no page sends
+ * it. One that never went out is deleted, and W13 is drawn; of any other the site is asked at once, with "Undoing…"
+ * drawn until it has answered. The site takes no send that comes behind the Undo. False, with a line that says so, when
+ * the store did not take it.
  * @param {string} id
  * @param {'strip' | 'line'} [by] where the Undo was pressed: only an Undo on the strip puts W13 on it
  * @returns {Promise<boolean>}
@@ -2430,65 +2595,55 @@ function moveForStripUndo(item) {
 export async function undo(id, by = 'strip') {
   try {
     const e = byId.get(id);
-    if (e === undefined || e.dead) return false;
-    // A claim of this page in progress (and the send it makes) settles first; Undo then acts on what it settled to.
-    if (e.state === 'held' && e.claiming && e.claimRun !== undefined && e.claimRun !== null) {
-      await within(e.claimRun);
-      if (e.dead) return false;
-    }
-    // A send of this page that is in flight settles first (no second send is made); Undo then acts on what it settled to.
-    if (e.state === 'sending' && !e.foreign && e.trying !== null && drawsPill(e)) {
-      await within(e.trying);
-      if (e.dead) return false;
-    }
-    if (e.state === 'atSite' || ((e.state === 'sending' || e.state === 'waiting') && drawsPill(e))) return await undoSent(e, by);
-    if (e.state !== 'held') {
-      // Taken by a send already: said once, and the card draws what the store has.
-      if (e.state === 'waiting' || e.state === 'sending' || e.state === 'cancelling') {
-        await resync();
-        // Said only when the store, read again, has it being sent; a cancelling answer draws no notice.
-        if (!e.dead && stateOf(e) === 'sending') setNotice(e, WORDS.undoFailed);
-        changed();
+    // In time is what the page let the principal tap, whatever the clock says: a phone that slept past the wait still
+    // shows the Undo as it wakes.
+    if (e === undefined || e.dead || e.undoing !== null || !undoable(e) || e.handle === null) return false;
+    e.tapped = true;
+    // Kept if the store does not answer: one it takes after all is found, and ends, as an Undo.
+    e.undoBy = by;
+    const taking = withOp(e, async () => {
+      if (e.memoryOnly) {
+        // A late write of it may have landed: deleted now, and again at the retry gaps until it goes.
+        purge(id);
+        return e.wentOut === true ? 'cancelling' : 'deleted';
       }
-      return false;
-    }
-    if (e.undoing) return false;
-    e.undoing = true;
-    let ok = false;
-    let hung = false;
-    try {
       // A store that does not answer in WRITE_TIMEOUT_MS counts as an Undo that did not work.
-      ok = await withOp(e, async () => {
-        if (e.memoryOnly) {
-          // A late write of it may have landed: deleted now, and again at the retry gaps until it goes.
-          purge(id);
-          return true;
-        }
-        const done = await within(outboxUndo(id));
-        hung = done === null;
-        return done === true;
-      });
-    } finally {
-      e.undoing = false;
-    }
+      return within(outboxTakeBack({
+        id, item: e.item, choice: e.choice, text: e.text, at: e.heldAt, state: 'cancelling', body: null, tries: e.tries,
+        claim: null, claimAt: null, reason: null, ...(e.wait === UNDO_MS ? {} : { wait: /** @type {10000 | 30000} */ (e.wait) }),
+      }));
+    });
+    e.undoing = taking;
+    const took = await taking;
+    e.undoing = null;
     if (e.dead) return false;
-    if (!ok) {
-      // Another tab took it (or undid it): this page reads the store again and says so; never drawn Sent. When the
-      // store did not answer at all, the answer stays as it is drawn (its Undo may still land) and only says so.
-      if (hung) await withOp(e, () => resync());
-      else await resync();
-      const now = stateOf(e);
-      // "Already being sent" only when the re-read finds it sending; when the write failed or hung and it is still held
-      // or waiting, the line says to try again (Undo is still offered). A cancelling answer draws no notice.
-      if (!e.dead && now === 'sending') setNotice(e, WORDS.undoFailed);
-      else if (!e.dead && (now === 'held' || now === 'waiting')) setNotice(e, WORDS.undoRetry);
-      if (now === 'held' && e.timer === null) scheduleDue(e);
+    if (took === 'deleted' || took === 'cancelling') {
+      commitSeq += 1;
+      if (took === 'deleted') {
+        drawUndone(e, by);
+        return true;
+      }
+      e.body = null;
+      e.withdrawTries = 0;
+      e.notReached = false;
+      setState(e, 'cancelling');
       changed();
-      return false;
+      void withdraw(e);
+      return true;
     }
-    commitSeq += 1;
-    drawUndone(e, by);
-    return true;
+    // Nothing was asked, so nothing comes too late. A store that did not answer at all is not read either: the answer
+    // stays as it is drawn (its Undo may still land).
+    e.tapped = false;
+    if (took === false) await resync();
+    if (!e.dead && undoable(e)) {
+      setNotice(e, WORDS.undoRetry);
+      // Past the wait the strip draws the answer no more: the words are put on it.
+      if (!drawsPill(e)) tell(e, WORDS.undoRetry, 1);
+      scheduleDue(e, RETRY_GAPS_MS[0]);
+      armWake(e, RETRY_GAPS_MS[0]);
+    }
+    changed();
+    return false;
   } catch {
     return false;
   }
@@ -2500,9 +2655,9 @@ export async function undo(id, by = 'strip') {
  */
 function drawUndone(e, by) {
   e.body = null;
-  e.undoneAt = Date.now();
-  e.undoneBy = by;
-  e.undoneStrip = by === 'strip' ? undoneStripOrNull() : null;
+  // An Undo on the strip puts W13 on it for STRIP_UNDONE_MS, whether or not this is the latest hold. An Undo on the
+  // card's line puts nothing on the strip, unless no card is there to say it.
+  if (by === 'strip' || offNow()) tell(e, W13);
   // W13 wins over W30 only while the state drawn was fetched before this verdict, and only for an answer that may have
   // reached the site (at the site, being withdrawn, or tried). Any other, or a state with no fetch time, keeps W13
   // only while the state drawn is the one drawn then.
@@ -2512,72 +2667,9 @@ function drawUndone(e, by) {
   e.line = toned(textLine(W13), 'tone-neutral');
   // W13 is spoken once per answer taken back, here where it is taken back, whichever Undo was pressed: the strip's
   // and the card line's W13 for the same Undo are one announcement.
-  announce(W13);
-  // An Undo on the strip puts W13 on it for STRIP_UNDONE_MS, whether or not this is the latest hold; then the strip
-  // is read again. An Undo on the card's line puts nothing on the strip.
-  if (started && by === 'strip') {
-    if (stripTimer !== null) clearTimeout(stripTimer);
-    stripTimer = setTimeout(() => {
-      stripTimer = null;
-      restrip();
-    }, STRIP_UNDONE_MS);
-  }
+  speak(W13);
   restrip();
   changed();
-}
-
-/**
- * Undo of an answer that has been sent or is held at the site (or is sending or waiting inside the minute): one that
- * never had a try is deleted and W13 shows; any other goes to cancelling and the site is asked to withdraw it, with
- * "Undoing…" drawn meanwhile. The stored move is `outboxCancel`'s one transaction, so a tab that finishes the minute
- * at the same moment cannot also win.
- * @param {HoldEntry} e @param {'strip' | 'line'} by @returns {Promise<boolean>}
- */
-async function undoSent(e, by) {
-  if (e.undoing) return false;
-  e.undoing = true;
-  /** @type {'deleted' | 'cancelling' | 'failed' | false} */
-  let res = false;
-  try {
-    res = await withOp(e, async () => {
-      if (e.memoryOnly) {
-        // A late write of it may have landed: deleted now, and again at the retry gaps until it goes.
-        purge(e.id);
-        return e.state === 'atSite' || e.tries > 0 ? 'cancelling' : 'deleted';
-      }
-      // Waiting only in memory (never claimed): its record is still held, so Undo takes it back as before.
-      if (e.unplugged) return (await within(outboxUndo(e.id))) === true ? 'deleted' : 'failed';
-      // Held at the site with its atSite write not landed: the record is still sending under that claim.
-      const done = await within(outboxCancel(e.id, e.state === 'atSite' ? (e.atSiteToken ?? undefined) : undefined));
-      return done === null ? false : done;
-    });
-  } finally {
-    e.undoing = false;
-  }
-  if (e.dead) return false;
-  if (res === 'cancelling' || res === 'deleted') e.atSiteToken = null;
-  if (res === 'deleted') {
-    commitSeq += 1;
-    drawUndone(e, by);
-    return true;
-  }
-  if (res === 'cancelling') {
-    commitSeq += 1;
-    e.body = null;
-    e.withdrawTries = 0;
-    e.undoBy = by;
-    e.notReached = false;
-    setState(e, 'cancelling');
-    changed();
-    void withdraw(e);
-    return true;
-  }
-  await resync();
-  const now = stateOf(e);
-  if (!e.dead && now === 'sending') setNotice(e, WORDS.undoFailed);
-  else if (!e.dead && (now === 'waiting' || now === 'atSite')) setNotice(e, WORDS.undoRetry);
-  changed();
-  return false;
 }
 
 /**
@@ -2596,7 +2688,7 @@ export async function cancel(id) {
       if (e.memoryOnly) {
         // A late write of it may have landed: deleted now, and again at the retry gaps until it goes.
         purge(id);
-        return e.tries === 0 ? 'deleted' : 'cancelling';
+        return e.wentOut === true ? 'cancelling' : 'deleted';
       }
       // Waiting only in memory (never claimed): its record is still held, so Cancel takes it back as Undo does.
       if (e.unplugged || heldOff) return (await within(outboxUndo(id))) === true ? 'deleted' : 'failed';
@@ -2642,7 +2734,9 @@ export async function cancel(id) {
 async function withdraw(e) {
   try {
     const d = deps;
-    if (d === null || sendOnly || e.dead || e.gen !== generation || e.withdrawing || e.state !== 'cancelling') return;
+    if (d === null || e.dead || e.gen !== generation || e.withdrawing || e.state !== 'cancelling') return;
+    // Nothing may be asked yet: it was kept as it was read or pressed, and the first state drawn asks.
+    if (sendOnly) return;
     // A hidden page withdraws nothing: the next show asks.
     if (!pageVisibleNow()) return;
     e.withdrawing = true;
@@ -2654,6 +2748,8 @@ async function withdraw(e) {
       try {
         const call = startFetch(d.fetcher, '/api/answers/withdraw', () => requestInit(JSON.stringify({ id: e.id })));
         const res = await limit.race(call);
+        // Answering is switched off at the site, whatever the page has read: the Undo is kept.
+        if (isObj(res) && res.status === 404) keepUndo(e);
         if (isObj(res) && res.status === 200) {
           const body = await limit.race(jsonOf(res));
           const said = isObj(body) ? body.state : undefined;
@@ -2671,15 +2767,15 @@ async function withdraw(e) {
     if (e.dead || e.gen !== generation) return;
     if (verdict === null) {
       e.withdrawTries += 1;
-      // An Undo says it has not reached the site while the minute lasts; after it, "Undoing…" stays until a verdict.
-      if (e.undoBy !== null && e.undoBy !== undefined) {
-        const now = entryLeft(e) > 0;
-        if (e.notReached !== now || e.line === null) {
-          e.notReached = now;
-          e.line = buildLine(e);
-          e.lineAt = Date.now();
-          changed();
-        }
+      // An Undo that has not reached the site says so, on the strip wherever its card is not on the screen.
+      const said = e.notReached;
+      e.notReached = e.undoBy !== null;
+      const line = buildLine(e);
+      if (line?.textContent !== e.line?.textContent || said !== e.notReached) {
+        e.line = line;
+        e.lineAt = Date.now();
+        sayUnreached(e);
+        changed();
       }
       armWake(e);
       return;
@@ -2688,20 +2784,19 @@ async function withdraw(e) {
     const ok = await withOp(e, async () => (e.memoryOnly ? true : (await within(outboxCancelDone(e.id, verdict === 'withdrawn' ? Date.now() : undefined))) === true));
     if (e.dead || e.gen !== generation) return;
     if (!ok) {
-      // Another page settled it first: this one reads the store again.
+      // Another page settled it first: this one reads the store again. A record that is gone does not say how the answer
+      // ended, but the site has told this page too: it is said as below.
       await resync();
-      return;
+      if (stateOf(e) !== 'gone') return;
     }
     commitSeq += 1;
     if (verdict === 'held') {
-      e.sentNote = lineOrNull(WORDS.arrived, 'tone-neutral');
       e.sentBy = 'withdraw';
       markSent(e);
-      // The note stays as the card's line, after markSent's own state change drew none.
-      e.line = e.sentNote;
-    } else if (e.undoBy !== null && e.undoBy !== undefined) {
-      // Withdrawn after an Undo: W13, drawn as that Undo was (strip or card line), not "gone".
-      drawUndone(e, e.undoBy);
+    } else if (e.undoBy !== null) {
+      // Withdrawn after an Undo: W13, drawn as that Undo was (strip or card line), not "gone". One the strip said had
+      // not reached the site ends there too, wherever it was pressed.
+      drawUndone(e, e.notReached ? 'strip' : e.undoBy);
     } else {
       setState(e, 'gone');
     }
@@ -2819,6 +2914,8 @@ export function lineFor(item) {
     case 'undone':
       return e.line === null ? null : carry(e.line, !withheld.has(e));
     case 'sent':
+      // "Too late" gives way to a receipt that says this answer was not delivered.
+      if (cameLate(e) && yourAnswersOfState(/** @type {any} */ (kept)).some((a) => a.id === e.id && a.receipt?.state === 'not-recorded')) return null;
       return e.sentNote === null ? null : carry(e.sentNote, false);
     default:
       return null;
@@ -2930,7 +3027,7 @@ export function outboxRowsOfLoad() {
         if (e.sentBy === undefined) continue;
         out.push({
           id: String(e.id), item: String(e.item), text: String(e.text), at: Number(e.heldAt), state: 'sent',
-          words: e.sentBy === 'withdraw' ? WORDS.arrived : null, notice: null, lose: false,
+          words: lateWordsOf(e.id) ?? (e.sentBy === 'withdraw' ? WORDS.arrived : null), notice: null, lose: false,
           sentAt: typeof e.sentAt === 'number' && Number.isFinite(e.sentAt) ? e.sentAt : null,
         });
         continue;
@@ -2941,10 +3038,10 @@ export function outboxRowsOfLoad() {
       // An Off answer that has not been sent (wait 0) reads as the waiting row with Cancel, never as Undo.
       const shown = s === 'held' && e.wait === 0 ? 'waiting' : s === 'atSite' || drawsPill(e) ? 'held' : s;
       // An Undo being asked says so in the row too; the row has the words and no Try again (the card line has it).
-      const undoing = s === 'cancelling' && e.undoBy !== null && e.undoBy !== undefined;
+      const undoing = unreached(e) ? unreachedWords(e) : s === 'cancelling' && e.undoBy !== null ? WORDS.undoing : null;
       out.push({
         id: String(e.id), item: String(e.item), text: String(e.text), at: Number(e.heldAt), state: shown,
-        words: s === 'refused' ? (refusalWords.get(e) ?? null) : undoing ? (e.notReached === true && entryLeft(e) > 0 ? WORDS.undoNotReached : WORDS.undoing) : null, notice: e.notice,
+        words: s === 'refused' ? (refusalWords.get(e) ?? null) : undoing, notice: e.notice,
         // Held at the site in this page's memory alone draws the card's own lose line, so its row does too.
         lose: e.memoryOnly === true && (s === 'held' || s === 'atSite' || s === 'waiting' || s === 'sending'),
         sentAt: null,
@@ -2989,6 +3086,8 @@ export function heldInMinute() {
 function ownWins(e) {
   if (e.dead) return false;
   if (e.state === 'cancelling') return true;
+  // An Undo that came too late stays said on the card.
+  if (e.state === 'sent') return cameLate(e);
   if (e.state === 'atSite' || e.state === 'sending' || (e.state === 'waiting' && e.tries > 0)) return entryLeft(e) > 0;
   if (e.state !== 'undone') return false;
   const fetched = fetchedAtOf(drawnState);

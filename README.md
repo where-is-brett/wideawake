@@ -108,7 +108,7 @@ The core's own tests need nothing more either:
 node --import ./core/scripts/test/isolated-home.mjs --test core/scripts/test/
 ```
 
-Where your own account can write Node or a folder it sits in, as with Homebrew, or a version manager you installed yourself, the tests that install with that Node are skipped, each naming the folder; that run then does not show that the system form's installer, its hand-over scripts and its upgrade work.
+Where your own account can write Node or a folder it sits in, as with Homebrew, or a version manager you installed yourself, the tests that install with that Node are skipped, each naming the folder; that run then does not show that the system form's hand-over scripts and its upgrade work.
 
 [The worked first piece](docs/guide/first-piece.md) shows each step and what it printed, and [the set-up guide](docs/guide/set-up.md) walks putting your own project on the method.
 

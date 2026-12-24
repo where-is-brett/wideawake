@@ -1,16 +1,24 @@
 // The Mac's own record for the chat: which messages it has acted on, which replies it sent and which
 // cards it offered. The site is not trusted to say any of it. Ids, hashes and fixed words only.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { ANSWER_ID_RE } from '../../format/contract.js';
-import { syncDir } from '../spool.ts';
+import { readUpTo, syncDir } from '../spool.ts';
+import { Fixed } from './fixed.ts';
 import type { Offer } from './offer.ts';
+
+/** A file above this counts as one that cannot be read. At 200 replies a day it is years until a record is as long. */
+export const RECORD_MAX = 64 * 1024 * 1024;
 
 export type Entry =
   | { t: 'done'; id: string; again: string | null; how: 'answered' | 'stopped' }
   | { t: 'reply'; id: string; hash: string; day: string }
-  | { t: 'offer'; card: string; hash: string };
+  | { t: 'offer'; card: string; hash: string }
+  /** A reply that a copy was told to write and that was not stored: stopped, out of time, or its copy died. */
+  | { t: 'cut'; day: string }
+  | { t: 'cold'; day: string }
+  | { t: 'warm'; day: string };
 
 interface Reply { id: string; chat: string; answers: string[]; text: string }
 
@@ -18,7 +26,10 @@ export interface OwnRecord {
   isNew(message: string, again: string | null): boolean;
   knowsReply(r: Reply): boolean;
   offered(card: string, hash: string): boolean;
+  /** The day's replies, stored or not. */
   repliesOn(day: string): number;
+  /** The day's cold starts: its `cold` lines less its `warm` ones. */
+  coldOn(day: string): number;
   begun: number;
   add(...e: Entry[]): void;
   close(): void;
@@ -40,13 +51,16 @@ const SHAPES: Record<Line['t'], Record<string, Check>> = {
   done: { id: isId, again: (v) => v === null || isId(v), how: (v) => v === 'answered' || v === 'stopped' },
   reply: { id: isId, hash: isHash, day: isDay },
   offer: { card: isId, hash: isHash },
+  cut: { day: isDay },
+  cold: { day: isDay },
+  warm: { day: isDay },
   begun: { at: isTime },
 };
 
 function isLine(v: unknown): v is Line {
   if (typeof v !== 'object' || v === null) return false;
   const { t, ...rest } = v as Record<string, unknown>;
-  if (t !== 'done' && t !== 'reply' && t !== 'offer' && t !== 'begun') return false;
+  if (t !== 'done' && t !== 'reply' && t !== 'offer' && t !== 'cut' && t !== 'cold' && t !== 'warm' && t !== 'begun') return false;
   const shape = Object.entries(SHAPES[t]);
   return Object.keys(rest).length === shape.length && shape.every(([key, ok]) => ok(rest[key]));
 }
@@ -81,17 +95,20 @@ export function openRecord(file: string, now: number): OwnRecord {
   const replies = new Set<string>();
   const days = new Map<string, number>();
   const offers = new Set<string>();
+  const colds = new Map<string, number>();
 
   const take = (e: Entry): void => {
     if (e.t === 'done') {
       ended.add(e.id);
       if (e.how === 'answered') answered.add(e.id);
       if (e.again !== null) endedUnder.add(`${e.id} ${e.again}`);
-    } else if (e.t === 'reply') {
-      replies.add(`${e.id} ${e.hash}`);
+    } else if (e.t === 'reply' || e.t === 'cut') {
+      if (e.t === 'reply') replies.add(`${e.id} ${e.hash}`);
       days.set(e.day, (days.get(e.day) ?? 0) + 1);
-    } else {
+    } else if (e.t === 'offer') {
       offers.add(`${e.card} ${e.hash}`);
+    } else {
+      colds.set(e.day, (colds.get(e.day) ?? 0) + (e.t === 'cold' ? 1 : -1));
     }
   };
 
@@ -99,7 +116,7 @@ export function openRecord(file: string, now: number): OwnRecord {
   try {
     opened = openSync(file, FLAGS, 0o600);
   } catch {
-    throw new Error('record cannot be held');
+    throw new Fixed('record cannot be held');
   }
   let fd: number | null = opened;
   // Before anything is changed: a file with another name is left as it is.
@@ -107,7 +124,7 @@ export function openRecord(file: string, now: number): OwnRecord {
     sizeHeld(opened, file);
   } catch {
     closeSync(opened);
-    throw new Error('record cannot be held');
+    throw new Fixed('record cannot be held');
   }
 
   let size: number;
@@ -116,7 +133,8 @@ export function openRecord(file: string, now: number): OwnRecord {
     fchmodSync(opened, 0o600);
     // Every time: a program may have died between making the file and this.
     syncDir(dirname(file));
-    const bytes = readFileSync(opened);
+    const bytes = readUpTo(opened, RECORD_MAX);
+    if (bytes === null) throw new Error('too long');
     size = bytes.lastIndexOf('\n') + 1;
     for (const written of bytes.toString('utf8', 0, size).split('\n').slice(0, -1)) {
       const line: unknown = JSON.parse(written);
@@ -132,7 +150,7 @@ export function openRecord(file: string, now: number): OwnRecord {
     fsyncSync(opened);
   } catch {
     closeSync(opened);
-    throw new Error('record cannot be read');
+    throw new Fixed('record cannot be read');
   }
 
   // Set when the file may no longer be what this program left: nothing more is written.
@@ -140,12 +158,12 @@ export function openRecord(file: string, now: number): OwnRecord {
 
   // All the lines in one write, on the disk when it returns.
   const write = (lines: Line[]): void => {
-    if (fd === null || spoiled) throw new Error('record takes no more');
+    if (fd === null || spoiled) throw new Fixed('record takes no more');
     try {
       if (sizeHeld(fd, file) !== size) throw new Error('another size');
     } catch {
       spoiled = true;
-      throw new Error('record was changed by another hand');
+      throw new Fixed('record was changed by another hand');
     }
     const bytes = Buffer.from(lines.map(text).join(''));
     try {
@@ -158,7 +176,7 @@ export function openRecord(file: string, now: number): OwnRecord {
       } catch {
         spoiled = true;
       }
-      throw new Error('record cannot be written');
+      throw new Fixed('record cannot be written');
     }
     size += bytes.length;
   };
@@ -170,7 +188,7 @@ export function openRecord(file: string, now: number): OwnRecord {
       write([{ t: 'begun', at: now }]);
     } catch {
       closeSync(opened);
-      throw new Error('record cannot be written');
+      throw new Fixed('record cannot be written');
     }
     begun = now;
   }
@@ -181,6 +199,7 @@ export function openRecord(file: string, now: number): OwnRecord {
     knowsReply: (r) => replies.has(`${r.id} ${replyHash(r)}`),
     offered: (card, hash) => offers.has(`${card} ${hash}`),
     repliesOn: (day) => days.get(day) ?? 0,
+    coldOn: (day) => colds.get(day) ?? 0,
     add(...entries) {
       if (entries.length === 0 || !entries.every(isEntry)) throw new Error('not an entry');
       write(entries);

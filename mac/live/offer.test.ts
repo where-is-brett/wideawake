@@ -11,7 +11,7 @@ const id = (last: string): string => '0'.repeat(26 - last.length) + last;
 const line = (state: CardLine['state'], last: string): CardLine => ({ id: id(last), is: { words: 'x' }, state, item: null, line: null });
 const cards = [line('offered', 'A'), line('sent', 'B'), line('had', 'C'), line('asked', 'D'), line('turned-down', 'E'), line('replaced', 'F')];
 const said = ['Paint the shed green, please.\nAnd the fence too.', 'Then fix the gate.'];
-const world = { waiting: ['item-shed', 'item-gate'], said, cards };
+const world = { waiting: ['item-shed', 'item-gate'], said, cards, own: [] };
 
 const fence = (body: string, marks = '```'): string => `${marks}card\n${body}\n${marks}`;
 const words = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ words: 'Paint the shed green', settles: ['The colour of the shed'], reason: 'It hides moss', replaces: null, ...over });
@@ -177,6 +177,13 @@ describe('an offer that does not count', () => {
     refused(words({ settles: ['fine', `Use ${what}`] }), 'screened');
   });
 
+  it('that holds a value of the Mac\'s own, which nothing else would tell from any hash', () => {
+    const own = 'c3d2e1f08796a5b4'.repeat(4);
+    const w = { ...world, said: [`Keep ${own} at hand.`], own: [own] };
+    expect(offerOf(offer(words({ words: own })), w).why).toBe('screened');
+    expect(offerOf(offer(words({ words: own })), { ...w, own: [] }).why).toBeNull();
+  });
+
   it('says why in a fixed word that holds nothing of the reply', () => {
     for (const body of ['SECRET', '{"SECRET":1}', '{"item":"SECRET"}', JSON.stringify(words({ words: 'SECRET' }))]) {
       const { why } = read(fence(body));
@@ -318,7 +325,7 @@ describe('a first line with what nobody can see', () => {
   ];
   const starts = (x: string): string[] => [`${x}\`\`\`card`, `\`\`${x}\`card`, `\`\`\`${x}card`, `\`\`\`ca${x}rd`, `\`\`\`card${x}`, `${x}   ~~~ card`];
   const screened = (text: string): string => {
-    const s = screener();
+    const s = screener([]);
     return s.add(text) + s.end();
   };
 

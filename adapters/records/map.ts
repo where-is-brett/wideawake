@@ -58,7 +58,7 @@ export function splitId(id: string): { brief: string; n: number } {
   return { brief: id.slice(0, at), n: Number(id.slice(at + 2)) };
 }
 
-const BRIEF_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 // Whether the core names a problem in this brief's own file.
 export const hasProblem = (b: CoreBrief, problems: string[]): boolean => problems.some((p) => p.startsWith(`${b.file}:`));
@@ -67,18 +67,25 @@ const marginsOf = (tree: CoreTree, b: CoreBrief): CoreMargins => briefMargins(tr
 
 const lineCount = (text: string): number => text.split('\n').filter(Boolean).length;
 
-// The brief's title, and whether the brief is bare: nothing stands outside its turns but what the card shows, which is
-// the title line, the two headings and the lines of those two sections. Other text there belongs to no question, is
-// shown nowhere and can redefine every one of them.
+// Whether a title line is the brief's name and nothing more, as in "# rope-test" or "# Rope test".
+const isName = (title: string, name: string): boolean =>
+  /^# [A-Za-z0-9 -]+$/.test(title) && title.slice(2).toLowerCase().replaceAll(' ', '-') === name;
+
+// The brief's title, and whether the brief is bare: outside its turns stand only its name as the title, the two headings
+// and the lines of those two sections, which the card shows. Other text there, in the title too, belongs to no question,
+// is shown nowhere and can redefine every one of them.
 export function outsideTurns(tree: CoreTree, b: CoreBrief): { title: string; bare: boolean } {
   const { above, lead } = marginsOf(tree, b);
   const shown = 3 + lineCount(b.whereThisSits) + lineCount(b.whatItIsFor);
-  return { title: above.find((line) => line.startsWith('# ')) ?? '', bare: lead.length === 0 && above.length === shown };
+  const title = above.find((line) => line.startsWith('# ')) ?? '';
+  return { title, bare: lead.length === 0 && above.length === shown && isName(title, b.brief) };
 }
 
 // Who may answer: a tap only for a sound question of an open piece brief that guards nothing. A closed brief takes no
-// change and an unsound one does not land, so a tap there would be lost. Nor where text stands that the card does not
-// show; and under an Asked that is no day, no answer ever counts.
+// change and an unsound one does not land, so a tap there would be lost. Nor where text stands outside
+// the brief's questions that the card does not show: the stream and the feature are not on it, so each must be a name;
+// that they are there is for the core's check. Its other questions and other pages are not looked at. And under an Asked
+// that is no day, no answer ever counts.
 function byOf(b: CoreBrief, t: CoreTurn, problems: string[], bare: boolean): 'tap' | 'session' {
   const tap =
     b.kind === 'piece' &&
@@ -86,7 +93,7 @@ function byOf(b: CoreBrief, t: CoreTurn, problems: string[], bare: boolean): 'ta
     t.protectedPaths === null &&
     t.settles === null &&
     b.turns.filter((x) => x.n === t.n).length === 1 &&
-    BRIEF_NAME.test(b.brief) &&
+    [b.brief, b.stream, b.feature].every((name) => NAME.test(name)) &&
     bare &&
     realDate(t.asked) &&
     !hasProblem(b, problems);

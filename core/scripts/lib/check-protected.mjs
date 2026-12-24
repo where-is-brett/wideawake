@@ -36,6 +36,8 @@ function modeChanges(v, a, b) {
 }
 
 const NOT_CLEAN = 'main and this branch do not merge cleanly; bring main into the branch first';
+// in a shallow clone the common commit may be below the cut, so the merge says nothing sure of the branch
+const SHALLOW_MERGE = 'the repository is shallow, so the merge with main cannot be judged; run git fetch --unshallow first';
 
 // The landing's filter refusal (attrs.mjs, called) for the status files it writes (landing.mjs
 // finishMerge), over the merged tree. That tree lives only in the view's object store, so the call is
@@ -67,8 +69,11 @@ function protectedIn(root, v) {
   const hooks = merged ?? present;
 
   const problems = [];
-  if (merged === null) problems.push(NOT_CLEAN);
-  else if (merged.lines.length > 0) problems.push(...merged.lines);
+  // what the merge still tells is printed under the shallow line
+  if (v.cutHides) problems.push(SHALLOW_MERGE);
+  if (merged === null) {
+    if (!v.cutHides) problems.push(NOT_CLEAN);
+  } else if (merged.lines.length > 0) problems.push(...merged.lines);
   else if (merged.refusal !== null) problems.push(bare(merged.refusal));
 
   // The protected lines read derived paths and attribute changes against the merge base.

@@ -414,9 +414,10 @@ export async function outboxHold(rec) {
  * @param {string} token
  * @param {number} now
  * @param {(rec: OutboxRecord) => boolean} isDue
+ * @param {(state: OutboxRecord['state']) => void} [was] told the state the record is read from
  * @returns {Promise<OutboxRecord | null>}
  */
-export async function outboxClaim(id, token, now, isDue) {
+export async function outboxClaim(id, token, now, isDue, was) {
   if (!idOk(id) || !textOf(token, CLAIM_MAX) || typeof now !== 'number' || !Number.isSafeInteger(now)) return null;
   /** @type {OutboxRecord | null} */
   let claimed = null;
@@ -440,6 +441,7 @@ export async function outboxClaim(id, token, now, isDue) {
       const next = { ...r, state: /** @type {'sending'} */ ('sending'), claim: token, claimAt: now };
       store.put(next);
       claimed = next;
+      was?.(r.state);
     });
   }, () => claimed, null);
 }
@@ -576,6 +578,38 @@ export async function outboxCancel(id, claim) {
           did = 'deleted';
         } else {
           store.put({ ...r, state: 'cancelling', body: null, claim: null, claimAt: null });
+          did = 'cancelling';
+        }
+      });
+    }, () => /** @type {'deleted' | 'cancelling' | 'no' | 'failed'} */ (did), /** @type {'deleted' | 'cancelling' | 'no' | 'failed'} */ ('failed'));
+  });
+  return res === 'deleted' || res === 'cancelling' ? res : false;
+}
+
+/**
+ * Takes an answer back, whatever its record says: one that no send has taken is deleted, and any other becomes
+ * cancelling, its body and claim gone, so no page can send it again. With no record any more, the answer ended a moment
+ * ago, here or in another tab: `whole` is put in its place, so the Undo outlives the page. One that a withdraw has
+ * taken back already counts as deleted.
+ * @param {OutboxRecord} whole the answer as a cancelling record
+ * @returns {Promise<'deleted' | 'cancelling' | false>}
+ */
+export async function outboxTakeBack(whole) {
+  if (!isOutbox(whole) || whole.state !== 'cancelling') return false;
+  const res = await twice(() => {
+    /** @type {'deleted' | 'cancelling' | 'no'} */
+    let did = 'no';
+    return transact('readwrite', (store) => {
+      store.get(whole.id).addEventListener('success', (/** @type {any} */ e) => {
+        const found = e.target.result;
+        const r = found === undefined ? whole : asOutbox(found);
+        if (isWithdrawn(found)) did = 'deleted';
+        else if (r === null) return;
+        else if (r.state === 'held' || (r.state === 'waiting' && r.tries === 0)) {
+          store.delete(whole.id);
+          did = 'deleted';
+        } else {
+          store.put({ ...r, state: 'cancelling', body: null, claim: null, claimAt: null, reason: null });
           did = 'cancelling';
         }
       });

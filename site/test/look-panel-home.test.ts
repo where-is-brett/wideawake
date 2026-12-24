@@ -363,6 +363,19 @@ describe('Undo at the foot', () => {
     for (const [, size] of SIZES) expect([valueOf(bar(), 'position', size, rules), room(size)]).toEqual(['static', []]);
   });
 
+  it('answering off with no answer on its way: no strip, no line, and no bar at the foot', async () => {
+    await open();
+    await refresh(again(onState({ answering: null })));
+    const nothing = () => {
+      expect(app().querySelector('.hold-strip, .hold-more')).toBeNull();
+      for (const [, size] of SIZES) expect([valueOf(bar(), 'position', size, rules), room(size)]).toEqual(['static', []]);
+    };
+    nothing();
+    window.dispatchEvent(new Event('resize'));
+    await advance(2_000);
+    nothing();
+  });
+
   describe('on a small phone, 320 by 568, with long questions', () => {
     const SMALL: Size = { width: 320, height: 568 };
     const asking = (item: typeof TAP, text: string) => ({ ...item, fields: item.fields.map((f) => (f.name === 'question' ? { ...f, text } : f)) });
@@ -545,13 +558,23 @@ describe('Undo at the foot', () => {
       atFoot('look-home');
     });
 
-    it('answering goes off: no strip and no line', async () => {
+    it('answering goes off: the strip and the line stay, and its Undo is taken', async () => {
       await open(onState({ display: displayOf([TAP, TAP2, TAP3, SESSION]) }));
       await twoGiven();
+      // With answering off the site takes no withdraw.
+      net.withdraw.push(...Array(20).fill({ status: 404 }));
       await refresh(again(onState({ display: displayOf([TAP, TAP2, TAP3, SESSION]), answering: null })));
-      expect(strips()).toEqual([]);
+      const stands = () => {
+        expect(strips()).toHaveLength(1);
+        expect(strips()[0]!.querySelector('p')!.textContent).toContain(SECOND);
+        expect(stripUndo()).toBeTruthy();
+        expect(more()?.textContent).toBe(ONE);
+      };
+      stands();
       await advance(2_000);
-      expect(strips()).toEqual([]);
+      stands();
+      await press(stripUndo());
+      expect(states()).toEqual([['v2-tap', 'atSite'], ['v2-tap2', 'cancelling']]);
     });
   });
 });

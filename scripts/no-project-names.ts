@@ -48,7 +48,7 @@ export function loadPrivateWords(root: string, env: NodeJS.ProcessEnv, home: str
 }
 
 const WORDS = new Set(['stream', 'streams', 'brief', 'briefs', 'turn', 'turns', 'trailer', 'trailers']);
-const ALLOWED_IDENTIFIERS = /\b(?:ReadableStream|WritableStream|TransformStream)\b|(?<![A-Za-z0-9_-])stream-json(?![A-Za-z0-9_-])/g;
+const ALLOWED_IDENTIFIERS = /\b(?:ReadableStream|WritableStream|TransformStream)\b|(?<![A-Za-z0-9_-])(?:stream-json|stream_event|end_turn|text\/event-stream)(?![A-Za-z0-9_-])/g;
 
 function wordsOf(line: string): string[] {
   return line
@@ -60,6 +60,10 @@ function wordsOf(line: string): string[] {
 }
 const SKIPPED_PREFIXES = ['adapters/', 'docs/', 'node_modules/', 'shadow/'];
 const SKIPPED_FILES = ['CLAUDE.md', 'NOTICE', 'package-lock.json', 'scripts/no-project-names.ts', 'scripts/no-project-names.test.ts'];
+
+// The installer's one line with the published address holds the owner's name: that file, that whole line.
+const PAGE_FILE = 'core/install/wideawake-installer';
+const PAGE_LINE = /^PAGE=https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
 function isSkipped(path: string): boolean {
   return SKIPPED_FILES.includes(path) || SKIPPED_PREFIXES.some((p) => path.startsWith(p));
@@ -77,6 +81,7 @@ export function findProjectNames(files: { path: string; text: string }[], words?
   for (const { path, text } of files) {
     if (isSkipped(path)) continue;
     text.split('\n').forEach((lineText, i) => {
+      if (path === PAGE_FILE && PAGE_LINE.test(lineText)) return;
       if (substrings) {
         for (const m of lineText.matchAll(substrings)) {
           findings.push({ path, line: i + 1, word: m[0].toLowerCase() });

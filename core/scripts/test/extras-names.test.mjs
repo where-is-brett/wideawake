@@ -121,10 +121,9 @@ test('no file under core/ other than kinds.mjs and test files names setExtrasFor
 });
 
 // A long option such as --session-user is not a trailer suffix;
-// a single-dash word still is. The hand-over's line is read from the shipped script.
+// a single-dash word still is. The line is the one the hand-over of 0.1.0 printed; no script prints it now.
 test('the trailer-suffix term lets a long option through and still catches single-dash words', () => {
-  const line = fs.readFileSync(path.join(CORE, 'scripts/handover/check'), 'utf8').split('\n').find((l) => l.includes('--session-user'));
-  assert.ok(line, 'the hand-over line with --session-user');
+  const line = 'install it at the admin login: wideawake-install-version $ver $want --from <folder> --session-user <name> --node <path>';
   assert.deepEqual(scan('scripts/handover/check', line), []);
   assert.deepEqual(scan('x', 'run it with --session-user <name>'), []);
   for (const w of ['Turn-session', 'x-confirmed-off', 'y-tap']) assert.deepEqual(scan('x', w).map((h) => h.term), ['trailer suffix'], w);

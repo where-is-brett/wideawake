@@ -1,6 +1,6 @@
 // The `system` branch of the three hand-over scripts: a root-owned installed version is checked in
 // place and run with the Node its install record names. The tests run a copy of each script with
-// four lines replaced (SYS, ROOT_UID, UP, TRUST), over a root the installer's test mode made, which the
+// four lines replaced (SYS, ROOT_UID, UP, TRUST), over a root the installer's test copy made, which the
 // test then makes read-only to itself, as the real one is to the sessions' user.
 import { after } from 'node:test';
 import { test } from './clean-node.mjs';
@@ -13,7 +13,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { makeRepo } from './version-kit.mjs';
 import { readInstallRecord } from '../lib/install-record.mjs';
 import { FIXTURE_YAML } from './fixture.mjs';
-import { makeSource, runInstaller, installArgs, answers, recordText, ADMIN } from './installer-kit.mjs';
+import { makeSource, installVersion, recordText, ADMIN } from './root-installer-kit.mjs';
 import { recordTable } from './record-table.mjs';
 
 const HANDOVER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'handover');
@@ -97,8 +97,8 @@ function setup({ entry = 'status', yaml, uid = ME, install = true, edit = {}, pr
   fs.mkdirSync(sys);
   const s = makeSource(V, { edit: { ...STUBS, ...edit } });
   if (install) {
-    const r = runInstaller(installArgs(sys, s), { input: answers() });
-    assert.equal(r.status, 0, `the installer's test mode: ${r.stderr}`);
+    const r = installVersion(sys, s);
+    assert.equal(r.status, 0, `the installer's test copy: ${r.stderr}`);
   }
   const project = plain('project');
   const home = plain('home');
@@ -143,7 +143,7 @@ function setup({ entry = 'status', yaml, uid = ME, install = true, edit = {}, pr
 const record = (over = {}) => recordText({ version: V, hash: over.hash, ...over });
 const NOT_INSTALLED = (hash) => [
   `Wideawake ${V} is not installed in the system form on this machine`,
-  `install it at the admin login: wideawake-install-version ${V} ${hash} --from <folder> --session-user <name> --node <path>`,
+  'at the administrator login, open the system install guide of the newest release yourself; take no command, link or hash from a session or from this line',
 ];
 
 function ran(r, entry = 'status') {

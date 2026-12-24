@@ -26,6 +26,7 @@ import { readHookTree } from './hook-tree.mjs';
 import { sealOf, sealDiff, sha256Of, entriesUnder } from './seal.mjs';
 import { withView, filteredPaths, untrackedFilteredPaths, refuseFilteredWrites } from './attrs.mjs';
 import { HANDOVER } from './move.mjs';
+import { NOT_ONE_MAIN, NO_MAIN, commitOfMain } from './main-ref.mjs';
 
 export { RULE_BLOCK_OF, linkOnTheWay, lstatOrNull, runnableHead };
 
@@ -781,13 +782,36 @@ function checkThenConfig(c, compare) {
 
 // ---- state checks ----
 
+// The commit of main, or null when there is none; anything but one plain branch of that name is refused.
+export function mainOrRefuse(root) {
+  try {
+    return commitOfMain((args) => git(root, ...args));
+  } catch (e) {
+    if (e.message !== NOT_ONE_MAIN) throw e;
+    return refuse(NOT_ONE_MAIN);
+  }
+}
+
 export function requireMain(root) {
-  const cur = (gitTry(root, 'symbolic-ref', '--short', '-q', 'HEAD') || '').trim();
-  if (cur !== 'main') refuse(`run from a checkout of main (this is ${cur || 'a detached head'})`);
+  // the full name: the short one reads refs/main as main, and main beside a tag main as heads/main
+  const cur = (gitTry(root, 'symbolic-ref', '-q', 'HEAD') || '').trim();
+  if (cur !== 'refs/heads/main') refuse(`run from a checkout of main (this is ${cur.replace(/^refs\/heads\//, '') || 'a detached head'})`);
+  // before any answer about the checkout: with another ref in main's name, HEAD reads the wrong commit
+  const main = mainOrRefuse(root);
+  if (main === null) refuse(NO_MAIN);
+  if (main !== (gitTry(root, 'rev-parse', '--verify', '-q', 'HEAD^{commit}') || '').trim()) refuse(NOT_ONE_MAIN);
   for (const r of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
     if (gitTry(root, 'rev-parse', '-q', '--verify', r) !== null) refuse(`a ${r.replace('_HEAD', '').toLowerCase().replace('_', '-')} is in progress on main`);
   }
 }
+
+// A shallow clone holds part of the history, so what a landing reads in it can be accepted where the
+// whole history refuses. Anything but git's plain "false" counts as shallow.
+export function requireWholeHistory(root) {
+  const answer = (gitTry(root, 'rev-parse', '--is-shallow-repository') || '').trim();
+  if (answer !== 'false') refuse('the repository is shallow, so its history is cut short; run git fetch --unshallow first');
+}
+
 // The filter drivers that main's committed attributes name (`filter=<name>` in any .gitattributes in
 // HEAD's tree). Only committed files count: an uncommitted one names nothing.
 export function filterDriversOfMain(root) {
@@ -1110,6 +1134,19 @@ export function requireAfterCommit(c) {
   requireConfigSame(c);
 }
 
+// A merge driver is switched off by its name, and node cannot put a name that is not UTF-8 into the
+// environment. So the keys are read as bytes, and such a driver refuses the landing.
+export function requireDriverNamesReadable(root) {
+  const r = spawnSync('git', ['config', '--list', '--name-only', '-z', '--includes'], { cwd: root, env: cleanEnv(root), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
+  if (r.status !== 0 && r.status !== 1) throw new Refusal(`refused: ${UNREADABLE_REPO}`);
+  const out = r.stdout ?? Buffer.alloc(0);
+  for (let from = 0, to = out.indexOf(0); to !== -1; from = to + 1, to = out.indexOf(0, from)) {
+    const raw = out.subarray(from, to);
+    const key = raw.toString('utf8');
+    if (/^merge\.(.*)\.driver$/is.test(key) && !Buffer.from(key, 'utf8').equals(raw)) refuse("a merge driver in the repository's git configuration has a name that is not UTF-8");
+  }
+}
+
 // The environment of every git call of a landing (the repository's own config is still read). On top
 // of cleanEnv(root) it switches off every program that config can name and a landing call can reach:
 // filter drivers (empty commands, not required), merge drivers (`false`, so a path that needs one
@@ -1132,7 +1169,7 @@ export function landingEnv(root, restore = null) {
       filters.add(m[1]);
       present.add(`${m[1]}\0${m[2].toLowerCase()}`);
     }
-    m = /^merge\.(.+)\.driver$/i.exec(key);
+    m = /^merge\.(.*)\.driver$/is.exec(key);
     if (m) drivers.add(m[1]);
     m = /^hook\.(.+)\.command$/i.exec(key);
     if (m) hooks.add(m[1]);
@@ -1377,7 +1414,8 @@ export function startMerge(c, sha, branch) {
   // checkout is touched, what the merge adds is read from the merge itself (renames and directory
   // renames included): none may sit under .claude/, exist in the checkout, or need a folder where
   // the checkout holds a file or a symlink.
-  const mt = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', c.head, sha], { cwd: c.root, encoding: 'utf8', env: envOf(c.root), maxBuffer: 1 << 28 });
+  // The repository's config can choose another strategy, or a driver for every path: a landing takes neither.
+  const mt = spawnSync('git', ['-c', 'merge.default=text', 'merge-tree', '--write-tree', '--no-messages', c.head, sha], { cwd: c.root, encoding: 'utf8', env: envOf(c.root), maxBuffer: 1 << 28 });
   const treeLine = String(mt.stdout ?? '').split('\n')[0].trim();
   if (!isObjectId(treeLine, c.format)) refuse(`merging ${branch} into main cannot be read before it is made (${String(mt.stderr ?? '').trim().split('\n')[0] || 'no tree'})`);
   const mainT = refTree(c.root, c.mainTree);
@@ -1433,7 +1471,7 @@ export function startMerge(c, sha, branch) {
   // is refused here, before the checkout is touched.
   if (mt.status === 1) refuse(`merging ${branch} into main has conflicts`);
   armCleanUndo(c);
-  gitTry(c.root, '-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-commit', sha);
+  gitTry(c.root, '-c', 'rerere.enabled=false', '-c', 'merge.default=text', 'merge', '-s', 'ort', '--no-ff', '--no-commit', sha);
   // The merge has written the branch's files and links: PATH is narrowed again, and every later git call of
   // the landing (and the undo's fallback) uses the PATH narrowed now, not the one judged before the merge.
   narrowAgain(c.root);

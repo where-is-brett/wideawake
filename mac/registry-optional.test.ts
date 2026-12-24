@@ -81,7 +81,7 @@ function partLines(spool = '/made-up/spool'): Record<Part, string> {
     certificates: 'export const certificates = () => null;',
   };
 }
-const allBut = (name: string, part: Part | null, spool?: string): string[] => {
+const allBut = (part: Part | null, spool?: string): string[] => {
   const lines = partLines(spool);
   return PARTS.filter((p) => p !== part).map((p) => lines[p]);
 };
@@ -186,7 +186,7 @@ describe('what an adapter may leave out', () => {
 
 describe('no mix of parts approves', () => {
   it('with every part there, a well-made approval is approved', async () => {
-    const r = await judge('every-part', allBut('every-part', null));
+    const r = await judge('every-part', allBut(null));
     expect(r.out).toEqual({ lines: [LINE], code: 0 });
     expect(r.recorded).toBe(true);
   });
@@ -197,12 +197,12 @@ describe('no mix of parts approves', () => {
 
   it.each(APPROVAL_PARTS)('without %s, all the others there, nothing is approved', async (part) => {
     const name = folderName('without', part);
-    expectNothingApproved(await judge(name, allBut(name, part)));
+    expectNothingApproved(await judge(name, allBut(part)));
   });
 
   it.each(OTHER_PARTS)('without %s, all the others there, the approval is judged as with it', async (part) => {
     const name = folderName('without', part);
-    const r = await judge(name, allBut(name, part));
+    const r = await judge(name, allBut(part));
     expect(r.out).toEqual({ lines: [LINE], code: 0 });
     expect(r.recorded).toBe(true);
   });
@@ -214,7 +214,7 @@ const buildArgs = (name: string) => ({ project: name, repo: '/made/up/repo', now
 
 describe('what the build does with the parts', () => {
   it('without heavy, all the others there, the display offers nothing to approve', async () => {
-    write('no-offer', allBut('no-offer', 'heavy', temp('registry-optional-spool-')), buildText(''));
+    write('no-offer', allBut('heavy', temp('registry-optional-spool-')), buildText(''));
     const built = await buildDisplay(buildArgs('no-offer'));
     expect(built).toHaveProperty('prepared');
     if (!('prepared' in built)) return;
@@ -223,7 +223,7 @@ describe('what the build does with the parts', () => {
 
   it('a build that gives no news keeps the news it was given', async () => {
     const spool = temp('registry-optional-spool-');
-    write('quiet', allBut('quiet', null, spool), buildText(''));
+    write('quiet', allBut(null, spool), buildText(''));
     writeFileSync(join(spool, 'news.json'), JSON.stringify(OLD_NEWS));
     for (let run = 0; run < 2; run++) {
       expect(await runBuild(buildArgs('quiet'))).toHaveProperty('sha256');
@@ -233,7 +233,7 @@ describe('what the build does with the parts', () => {
 
   it('a build that gives news writes that, and the next build reads it', async () => {
     const spool = temp('registry-optional-spool-');
-    write('gives-news', allBut('gives-news', null, spool), buildText(`, news: ${JSON.stringify(NEW_NEWS)}`));
+    write('gives-news', allBut(null, spool), buildText(`, news: ${JSON.stringify(NEW_NEWS)}`));
     writeFileSync(join(spool, 'news.json'), JSON.stringify(OLD_NEWS));
     for (let run = 0; run < 2; run++) {
       expect(await runBuild(buildArgs('gives-news'))).toHaveProperty('sha256');
@@ -251,14 +251,14 @@ describe('what the build does with the parts', () => {
   ])('a build that gives news %s is an error, and nothing is written', async (label, source) => {
     const name = `bad-${label.replaceAll(' ', '-')}`;
     const spool = temp('registry-optional-spool-');
-    write(name, allBut(name, null, spool), buildText(`, news: ${source}`));
+    write(name, allBut(null, spool), buildText(`, news: ${source}`));
     const before = JSON.stringify(OLD_NEWS, null, 2);
     writeFileSync(join(spool, 'news.json'), before);
     expect(await runBuild(buildArgs(name))).toEqual({ error: "the adapter's news is not in the expected shape; nothing was written" });
     expect(readFileSync(join(spool, 'news.json'), 'utf8')).toBe(before);
     expect(existsSync(join(spool, 'display.json'))).toBe(false);
     if (source !== 'null') return;
-    write('good-after', allBut('good-after', null, spool), buildText(''));
+    write('good-after', allBut(null, spool), buildText(''));
     expect(await runBuild(buildArgs('good-after'))).toHaveProperty('sha256');
   });
 });

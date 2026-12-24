@@ -6,6 +6,7 @@
 //   Approved: <text>                 one, for a minor or major
 import fs from 'node:fs';
 import { hardGit } from './version.mjs';
+import { mainOf } from './main-ref.mjs';
 
 // No leading zero in any part of a version.
 const HEADING = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)) \((\d{4})-(\d{2})-(\d{2})\)$/;
@@ -100,7 +101,8 @@ export function entryOn(repo, version) {
     // A folder inside some other repository is not itself a repository.
     const top = hardGit(repo, ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
     if (fs.realpathSync.native(top) !== fs.realpathSync.native(repo)) return missing;
-    text = hardGit(repo, ['show', `refs/heads/main:${FILE}`]);
+    const commit = mainOf((args) => hardGit(repo, args));
+    text = hardGit(repo, ['show', `${commit}:${FILE}`]);
   } catch {
     return missing;
   }

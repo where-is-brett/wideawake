@@ -27,7 +27,15 @@ To replace it:
 1. At the host's sign-in gate, make a new service token for the Mac.
 2. Add the new token to the gate's rule for the Mac.
 3. At your next deploy of the site, set the Mac's key id setting to the new token's id, and switch the Mac's routes back on if you switched them off. Until step 4 is done, the courier's runs are refused, so do it straight after.
-4. On the Mac, run `mac/keychain-prompt` and type the new key id and secret at its two prompts. It deletes the old keychain items before it stores the new ones. This covers a single-project set-up: with several projects, the items are named per project, and `keychain-prompt` does not write those yet.
+4. On the Mac, run `mac/keychain-prompt` and type the new key id and secret at its two prompts. It deletes the old keychain items before it stores the new ones.
+
+   That is the command where the courier's settings file has a `host=` line, also where the project stands in a machine list for another reason. Where the settings file has a `list=` line, the courier reads two items of each project's own. Run the command with the project's id and the path that the `list=` line names instead, here `shop` and `/usr/local/etc/wideawake/machine`:
+
+   ```bash
+   mac/keychain-prompt --project shop --list /usr/local/etc/wideawake/machine
+   ```
+
+   **The list decides where the key is sent.** The programs send it to the site the list names. So a list that sessions can write lets a session send the key to another site; a list owned by root, in a folder sessions cannot write, and neither can they write any folder above it, does not. Any program of your user can read the keychain item itself anyway, as [the threat model](../design/threat-model.md) says. Before it asks, the command names the project's page. If that is not your page, type nothing.
 5. Check that the courier's next run reaches the site.
 6. For a planned change, revoke the old token at the host now.
 
@@ -45,7 +53,7 @@ To replace it:
 
 1. At a deploy, switch the site to registration. Answers are off while it is in registration.
 2. Register a new passkey from the page on your phone.
-3. On the Mac, once the courier has run, `node mac/wideawake.ts answer-key` checks the pending key's fingerprint and prints the new key's one-line setting and its key file entry. Compare the fingerprint with the one the phone shows.
+3. On the Mac, once the courier has run, `node mac/wideawake.ts answer-key` checks the pending key's fingerprint and prints the new key's one-line setting and its key file entry. Compare the fingerprint with the one the phone shows. The phone also speaks of a code to type in: no installer asks for it here.
 4. In a landing with your words, add the new entry to the project's key file and give the old entry an end day (`until`) equal to the new entry's first day (`from`), unless you already ended it. If any two entries overlap, the whole key file counts as no key, and every answer is refused until that is put right.
 5. At the next deploy, set the site's answer key to the printed line, switch registration off and switch answers back on. Do this after the landing: the Mac reads the key file from `main`, so an answer given before the landing is refused.
 6. Remove the old passkey from the phone or its password manager.

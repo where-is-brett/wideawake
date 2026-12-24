@@ -249,6 +249,17 @@ describe('what is added is read back after a new start', () => {
     expect(r.repliesOn('2026-12-24')).toBe(1);
     expect(r.repliesOn('2026-12-25')).toBe(0);
   });
+
+  test('one that was told and not stored counts among them, on its own day, and among no cold starts', () => {
+    const file = fresh();
+    let r = open(file);
+    const cut = (day = DAY): Entry => ({ t: 'cut', day });
+    r.add(reply(1), cut());
+    r.add(cut(), cut('2026-12-24'));
+    for (const entry of [{ t: 'cut' }, { ...cut(), id: id(1) }, { t: 'cut', day: '2026-12-3' }]) expect(() => r.add(entry as unknown as Entry)).toThrow();
+    r = reopen(r, file);
+    expect([r.repliesOn(DAY), r.repliesOn('2026-12-24'), r.coldOn(DAY)]).toEqual([3, 1, 0]);
+  });
 });
 
 describe('isNew', () => {
@@ -281,6 +292,62 @@ describe('isNew', () => {
       }
     });
   }
+});
+
+describe('cold starts and warm ones', () => {
+  const NEXT = '2026-12-24';
+  const cold = (day = DAY): Entry => ({ t: 'cold', day });
+  const warm = (day = DAY): Entry => ({ t: 'warm', day });
+
+  test('the day\'s number is its `cold` lines less its `warm` ones', () => {
+    const r = open(fresh());
+    expect(r.coldOn(DAY)).toBe(0);
+    r.add(cold());
+    r.add(cold());
+    r.add(cold());
+    expect(r.coldOn(DAY)).toBe(3);
+    r.add(warm());
+    expect(r.coldOn(DAY)).toBe(2);
+  });
+
+  test('each day counts its own', () => {
+    const r = open(fresh());
+    r.add(cold(), cold(), cold(NEXT), cold(NEXT), cold(NEXT), warm(NEXT));
+    expect([r.coldOn(DAY), r.coldOn(NEXT), r.coldOn('2026-12-25')]).toEqual([2, 2, 0]);
+  });
+
+  test('they are lines of the record, and are counted on after a new start', () => {
+    const file = fresh();
+    let r = open(file);
+    r.add(cold());
+    r.add(cold(), warm());
+    r = reopen(r, file);
+    expect(lines(file)).toEqual([cold(), cold(), warm()]);
+    expect(r.coldOn(DAY)).toBe(1);
+  });
+
+  test('they count among no replies', () => {
+    const r = open(fresh());
+    r.add(cold(), reply(1));
+    expect([r.coldOn(DAY), r.repliesOn(DAY)]).toEqual([1, 1]);
+  });
+
+  test('a line of another shape is not added, and stops the opening', () => {
+    const file = fresh();
+    const r = open(file);
+    r.add(cold(), warm(), cold());
+    const before = read(file);
+    for (const t of ['cold', 'warm']) {
+      for (const [name, entry] of [['without a day', { t }], ['with a key more', { t, day: DAY, id: id(1) }], ['with a short day', { t, day: '2026-12-3' }], ['with a number for a day', { t, day: 20261223 }]] as const) {
+        expect(() => r.add(entry as unknown as Entry), `${t} ${name}`).toThrow();
+        const other = fresh();
+        writeFileSync(other, FIRST + line(entry), { mode: 0o600 });
+        expect(() => open(other), `${t} ${name}`).toThrow();
+      }
+    }
+    expect(read(file)).toBe(before);
+    expect(r.coldOn(DAY)).toBe(1);
+  });
 });
 
 describe('an entry of the wrong shape', () => {

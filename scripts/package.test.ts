@@ -56,7 +56,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 const RECORDS = ['clean', 'core', 'map', 'plan', 'project', 'read', 'reasons'].flatMap((n) => [`adapters/records/${n}.d.ts`, `adapters/records/${n}.js`]);
 const CORE = [
   ...['kinds', 'project', 'protected', 'records', 'refusal', 'report', 'settings', 'tree', 'words', 'yaml'].map((n) => `core/scripts/lib/${n}.mjs`),
-  // The folders are listed, not named, as the packer does it: one is named with a word this file may not hold.
+  // The extras' folders are read from the tree, as the packer does it.
   ...fs.readdirSync(path.resolve(import.meta.dirname, '../core/extras'), { withFileTypes: true })
     .filter((e) => e.isDirectory()).map((e) => e.name).sort().map((n) => `core/extras/${n}/index.mjs`),
   'core/schema/wideawake.schema.json',
@@ -213,11 +213,11 @@ describe('the package of this repository', () => {
   // The files whose places are promised: their places, not what is in them.
   const PROMISED = [
     'site/index.js', 'site/public/', 'site/schema*.sql', 'mac/install/wideawake-install', 'mac/install/first-run.txt',
-    'mac/keychain-prompt', 'mac/courier/courier', 'mac/courier/wake',
+    'mac/keychain-prompt', 'mac/courier/courier', 'mac/courier/wake', 'package/bin.js',
   ];
 
   it('README.md names every promised place and no other, and each is in the package', async () => {
-    const named = [...read('README.md').matchAll(/`((?:site|mac|deploy)\/[^`\s]*)`/g)].map((m) => m[1]!);
+    const named = [...read('README.md').matchAll(/`((?:site|mac|deploy|package)\/[^`\s]*)`/g)].map((m) => m[1]!);
     expect(named.sort()).toEqual([...PROMISED].sort());
     // A place may be a folder, ending in a slash, or hold one `*` within a name.
     const there = (place: string) => {

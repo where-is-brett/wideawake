@@ -1,9 +1,10 @@
 # The `wideawake` package
 
-A private page that shows what is waiting on you across your projects, lets you answer it there once its keys are set up, and follows the work.
+A private page that shows what is waiting on you across your projects, and follows the work.
+Answering there needs keys and jobs on your Mac, and is not offered yet.
 This package is the dashboard, to run in a project of your own with an adapter of your own.
 
-No release has the package yet. Once one does, install it only from its release file, at that file's own address, never by name from the npm registry: that name is not ours.
+The first version with the package is 0.2.0. Install it only from its release file, at that file's own address, never by name from the npm registry: this version is not there, and what you may find under that name can be somebody else's.
 
 A project may import `wideawake/adapter`, `wideawake/certificate`, `wideawake/contract`, `wideawake/proof`, `wideawake/guard-client`, `wideawake/testing`, `wideawake/records` and `wideawake/answers`.
 The command is `wideawake`. It works for the folder it is run in.
@@ -15,7 +16,7 @@ The form is explained in `docs/guide/records.md` in the repository.
 Most projects need only the adapter's part `answers`, not `wideawake/answers`.
 `wideawake/answers` may change with any second-number version.
 
-These files keep their places in the package: `site/index.js`, `site/public/`, `site/schema*.sql`, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier` and `mac/courier/wake`.
+These files keep their places in the package: `site/index.js`, `site/public/`, `site/schema*.sql`, `mac/install/wideawake-install`, `mac/install/first-run.txt`, `mac/keychain-prompt`, `mac/courier/courier`, `mac/courier/wake` and `package/bin.js`.
 Their places are promised, not what is in them. No other file is promised.
 
 The name of an adapter's folder, `adapters/<name>/`, is the project's name on this Mac.

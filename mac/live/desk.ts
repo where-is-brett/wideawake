@@ -8,7 +8,7 @@ import { NAMES_MAX } from '../../format/live-message.js';
 import { dayIn } from '../ledger/collect.ts';
 import { checkedOf } from './checked.ts';
 import type { CheckedChat, Fetched, Told } from './checked.ts';
-import type { Box, Desk, DeskParts, MacSays, Mark, ModelState, Msg, Seat, Sent, SitePort, State } from './desk-ports.ts';
+import type { Box, Desk, DeskParts, MacSays, Mark, ModelState, Msg, Ready, Seat, Sent, SitePort, State } from './desk-ports.ts';
 import { endCopy, replies, sendWords } from './desk-reply.ts';
 import type { Entry } from './record.ts';
 
@@ -27,6 +27,8 @@ const DAILY = 200;
 const IN_HAND = 10;
 /** Fetches in a row out of one signal: a site that says `more` for ever is then left until the next. */
 const FETCHES = 20;
+/** How long `close` waits for the processes that were ended: enough for one to be killed. */
+export const CLOSE_WAIT_MS = 5 * SECOND;
 
 const IDLE: State = { t: 'idle', seat: null };
 const rest = (seat: Seat | null): State => (seat?.copy ? { t: 'quiet', seat } : IDLE);
@@ -42,12 +44,16 @@ export function desk(p: DeskParts): Desk {
   /** What the last fetch showed as waiting. */
   let waits = new Map<string, Msg[]>();
   const pending = new Set<Promise<void>>();
+  /** For each seat given up whose process is not yet gone. */
+  const leaving = new Set<Promise<void>>();
   const since = Math.min(p.record.begun, p.now());
   const today = (): string => dayIn(new Date(p.now()), p.timeZone);
   let day = today();
   let dead = false;
   let closed = false;
   let fetching = false;
+  /** The `records` that has not settled, since `from`, and what stops the wait for it. */
+  let overdue: null | { from: number; give(): void } = null;
   let more = false;
   let fetchedAt = p.ticks();
   /** Since when each fetch has failed; null after a good one. */
@@ -60,6 +66,8 @@ export function desk(p: DeskParts): Desk {
   let blind = false;
   /** Signed out, or the allowance used up. It lasts `wait` of `ticks`, or to `until`. `probe` is the one try under way. */
   let pause: null | { why: 'signed-out' | 'used-up'; until: string | null; from: number; wait: number; probe: Seat | null; asked: boolean } = null;
+  /** A message stands in line because no copy could be started; the next look that finds one can asks the site. */
+  let unready = false;
 
   if (p.record.begun > p.now()) p.log('the record says it was begun later than now');
 
@@ -69,8 +77,30 @@ export function desk(p: DeskParts): Desk {
     new Set([...chats.values()].flatMap((s) => (s.t === 'reading' ? s.msgs : s.t === 'answering' ? s.run.msgs : s.t === 'sending' ? s.box.msgs : s.t === 'marking' ? s.mark.msgs : [])).map(key));
   const open = (): boolean => !closed && !dead;
 
-  const { begin, flush } = replies({
-    parts: p, stateOf, to, drop, mark, post, write, open, today, tell,
+  /** That whether a copy can be started could not be asked, which is said once. */
+  let unasked = false;
+  const ready = (look = false): Ready => {
+    try {
+      return p.copies.ready(look);
+    } catch {
+      if (!unasked) p.log('whether a copy can be started could not be asked');
+      unasked = true;
+      return 'no';
+    }
+  };
+
+  /** What is thrown in a step the desk itself waits for reaches nobody else: the chat could stand still for good. */
+  function failed(error: unknown): void {
+    p.log('a step of the desk failed');
+    p.failed(error);
+  }
+
+  const { begin, flush, rests, held } = replies({
+    parts: p, stateOf, to, drop, mark, post, write, open, today, tell, ready, failed,
+    unready: () => void (unready = true),
+    untried(seat) {
+      if (pause !== null && pause.probe === seat) pause.probe = null;
+    },
     said: (chat) => said.get(chat) ?? [],
     wrote(seat) {
       // A copy that was running before the pause says nothing about it.
@@ -88,7 +118,7 @@ export function desk(p: DeskParts): Desk {
   });
 
   function track(work: Promise<void>): void {
-    const done: Promise<void> = work.catch(() => p.log('a step of the desk failed')).finally(() => pending.delete(done));
+    const done: Promise<void> = work.catch(failed).finally(() => pending.delete(done));
     pending.add(done);
   }
 
@@ -99,13 +129,17 @@ export function desk(p: DeskParts): Desk {
     if (next.t === 'idle') chats.delete(chat);
     else chats.set(chat, next);
     // The one try after a pause ended without a word: another pause begins.
-    if (pause !== null && was.seat !== null && pause.probe === was.seat && next.t !== 'answering' && next.t !== 'reading') {
+    if (pause !== null && pause.probe === was.seat && next.t !== 'answering' && next.t !== 'reading') {
       if (was.t === 'answering') pause = { ...pause, until: null, from: p.ticks(), wait: PAUSE_MS, asked: false };
       pause.probe = null;
     }
     if (was.seat === null || was.seat === next.seat) return;
-    endCopy(was.seat, p);
-    p.slots.free();
+    const gone = endCopy(was.seat, p);
+    p.slots.free(gone);
+    if (gone) {
+      leaving.add(gone);
+      void gone.then(() => leaving.delete(gone));
+    }
     if (!blind && count('line') > 0) fetch();
   }
 
@@ -149,7 +183,9 @@ export function desk(p: DeskParts): Desk {
     if (dead) return { ok: false, why: 'other', until: null };
     if (pause !== null) return { ok: false, why: pause.why, until: pause.until };
     const long = (unable !== null && unableWaits && p.ticks() - unable.since >= SILENT_MS) || (failing !== null && p.ticks() - failing >= SILENT_MS);
-    return long || p.record.repliesOn(today()) >= DAILY ? { ok: false, why: 'other', until: null } : { ok: true };
+    // Asked at every telling, so a program that is new is checked from the first look on.
+    const no = ready() === 'no';
+    return no || long || p.record.repliesOn(today()) >= DAILY ? { ok: false, why: 'other', until: null } : { ok: true };
   }
 
   /** `state`, where it is another than the last sent. */
@@ -222,7 +258,7 @@ export function desk(p: DeskParts): Desk {
     failing = null;
     let checked: Awaited<ReturnType<typeof checkedOf>> | null = null;
     try {
-      const records = await p.records();
+      const records = await recordsInTime();
       if (!open()) return;
       if (records !== null) checked = await checkedOf(f, { project: p.project, records, record: p.record, since, now: p.now() });
     } catch {
@@ -246,11 +282,25 @@ export function desk(p: DeskParts): Desk {
     let acted = await refuse(checked.chats);
     if (!open()) return;
     for (const [chat, s] of [...chats]) if (s.t === 'line' && !waits.has(chat)) to(chat, rest(s.seat));
-    for (const c of answer) {
+    // A chat with a seat goes first, so that no other chat ends its copy while its message waits.
+    const seated = (c: CheckedChat): number => (stateOf(c.chat).seat === null ? 1 : 0);
+    for (const c of [...answer].sort((a, b) => seated(a) - seated(b))) {
       acted = (await consider(c, checked.others)) || acted;
       if (!open()) return;
     }
     if (f.more && acted) more = true;
+  }
+
+  /** `records`, or null where the desk stopped waiting for it: what it says after that is not used. */
+  async function recordsInTime(): ReturnType<DeskParts['records']> {
+    try {
+      return await new Promise((resolve, reject) => {
+        overdue = { from: p.ticks(), give: () => resolve(null) };
+        p.records().then(resolve, reject);
+      });
+    } finally {
+      overdue = null;
+    }
   }
 
   /** What did not pass is marked at the site and not recorded. One the site does not take comes again with a fetch. */
@@ -313,13 +363,17 @@ export function desk(p: DeskParts): Desk {
       return false;
     }
     let { seat } = s;
-    if (seat === null) {
+    // Before a slot is taken and `read` counts a try. The fixed reply needs no copy.
+    if (!rests(seat, say) && held(seat, say, true)) return wait();
+    // A message that gets the fixed reply needs no slot.
+    if (seat === null && !rests(seat, say)) {
       // `take` may have this desk give way, in another chat.
       if (!p.slots.take()) return wait();
-      seat = { copy: null, life: null, choice: { model: null, effort: null }, leadModel: null, stale: false, quietAt: 0, mark: '', told: new Map() };
+      seat = { copy: null, life: null, gone: null, cold: null, choice: { model: null, effort: null }, leadModel: null, stale: false, quietAt: 0, mark: '', told: new Map() };
     }
     to(chat, { t: 'reading', seat, msgs });
-    if (pause !== null) pause.probe = seat;
+    const mine = stateOf(chat);
+    if (pause !== null && seat !== null) pause.probe = seat;
 
     let got: Awaited<ReturnType<SitePort['read']>>;
     try {
@@ -327,12 +381,12 @@ export function desk(p: DeskParts): Desk {
       if (!isIds(got?.read) || !isIds(got.stopped)) throw new Error('not two lists of ids');
     } catch {
       p.log('the site could not be asked to mark as read');
-      if (stateOf(chat).seat === seat) to(chat, { t: 'failed', seat: null });
+      if (stateOf(chat) === mine) to(chat, { t: 'failed', seat: null });
       return false;
     }
     const changed = got.read.length > 0 || got.stopped.length > 0;
     // Stopped or closed meanwhile.
-    if (stateOf(chat).t !== 'reading' || stateOf(chat).seat !== seat) return changed;
+    if (stateOf(chat) !== mine) return changed;
     const answer = say.filter((m) => got.read.includes(m.id));
     // With the lead unset meanwhile the message waits, as after a copy's death.
     if (p.lead() === null) to(chat, { t: 'failed', seat: null });
@@ -341,9 +395,12 @@ export function desk(p: DeskParts): Desk {
     return changed;
   }
 
+  /** The line for a reply that a copy was told to write, where the chat is about to give it up. */
+  const cutOf = (s: State): Entry[] => (s.t === 'answering' && s.run.said ? [{ t: 'cut', day: today() }] : []);
+
   /** Stopped, or out of time: the record first, then the phones, then the site. */
   function mark(chat: string, msgs: Msg[], reason: 'stop' | 'time', seat: Seat | null, running: { reply: string; why: 'stop' | 'time' | 'error' } | null): void {
-    if (!write(...msgs.map(({ id, again }): Entry => ({ t: 'done', id, again, how: 'stopped' })))) return;
+    if (!write(...msgs.map(({ id, again }): Entry => ({ t: 'done', id, again, how: 'stopped' })), ...cutOf(stateOf(chat)))) return;
     if (running !== null) p.line.send({ t: 'stopped', chat, ...running });
     to(chat, { t: 'marking', seat, mark: { msgs, reason, tries: 0, due: 0, busy: false } });
     post(chat);
@@ -421,7 +478,7 @@ export function desk(p: DeskParts): Desk {
         if (reply === m.reply) resend(m.chat);
       } else if (m.t === 'stop') {
         // A finished reply that waits for the site is past stopping.
-        if (s.t === 'answering') mark(m.chat, s.run.msgs, 'stop', null, { reply: s.run.id, why: 'stop' });
+        if (s.t === 'answering') mark(m.chat, s.run.msgs, 'stop', null, s.run.said ? { reply: s.run.id, why: 'stop' } : null);
         else if (s.t === 'reading') mark(m.chat, s.msgs, 'stop', null, null);
         else if (s.t === 'line') mark(m.chat, s.msgs, 'stop', s.seat, null);
       }
@@ -439,12 +496,13 @@ export function desk(p: DeskParts): Desk {
     look() {
       if (closed) return;
       const now = p.ticks();
+      if (overdue !== null && now - overdue.from >= MINUTE) overdue.give();
       for (const chat of [...chats.keys()]) {
         if (dead) break;
         let s = stateOf(chat);
         if (s.t === 'answering') {
           const { run } = s;
-          if (now - run.wordAt >= SILENT_MS || now - run.began >= LONGEST_MS) mark(chat, run.msgs, 'time', null, { reply: run.id, why: 'time' });
+          if (now - run.wordAt >= SILENT_MS || now - run.began >= LONGEST_MS) mark(chat, run.msgs, 'time', null, run.said ? { reply: run.id, why: 'time' } : null);
           else flush(chat, run);
           continue;
         }
@@ -453,12 +511,15 @@ export function desk(p: DeskParts): Desk {
         s = stateOf(chat);
         if ((s.t === 'sending' && now >= s.box.due) || (s.t === 'marking' && now >= s.mark.due)) post(chat);
       }
-      // A slot another project frees is not told: it is tried, and only where a chat waits for one.
+      // A slot another project frees is not told: it is asked after, and only where a chat waits for one. The asking
+      // also keeps this desk's place in line.
       const needsSlot = [...chats.values()].some((s) => s.t === 'line' && s.seat === null);
-      if (needsSlot && !blind && p.record.repliesOn(today()) + count('reading', 'answering') < DAILY && count('reading', 'answering', 'sending') < IN_HAND && p.slots.take()) {
-        p.slots.free();
+      // A slot is of no use while no copy can be started.
+      const startable = ready() === 'yes';
+      if (unready && startable) {
+        unready = false;
         fetch();
-      }
+      } else if (needsSlot && startable && !blind && p.record.repliesOn(today()) + count('reading', 'answering') < DAILY && count('reading', 'answering', 'sending') < IN_HAND && p.slots.could()) fetch();
       if (day !== today()) {
         day = today();
         signal();
@@ -474,7 +535,7 @@ export function desk(p: DeskParts): Desk {
     leadChanged() {
       if (!open()) return;
       for (const [chat, s] of [...chats]) {
-        if (s.t === 'reading' || s.t === 'answering') s.seat.stale = true;
+        if ((s.t === 'reading' || s.t === 'answering') && s.seat !== null) s.seat.stale = true;
         else drop(chat);
       }
       fetch();
@@ -482,6 +543,8 @@ export function desk(p: DeskParts): Desk {
     },
 
     quietFor() {
+      // A project at its most could start no other in its place: it offers none.
+      if (rests(null, [])) return null;
       const quiet = [...chats.values()].flatMap((s) => quietSeat(s) ?? []);
       return quiet.length === 0 ? null : p.ticks() - Math.min(...quiet.map((seat) => seat.quietAt));
     },
@@ -495,14 +558,22 @@ export function desk(p: DeskParts): Desk {
       if (longest !== null) drop(longest[0]);
     },
 
+    busy: () => !closed && [...chats.values()].some((s) => s.t === 'reading' || s.t === 'answering' || (s.t === 'sending' && p.ticks() - s.box.from < MINUTE)),
+
     async close() {
       closed = true;
+      overdue?.give();
       for (const [chat, s] of [...chats]) {
         // What is on its way to the site stays, so that its answer can still be recorded.
         if ((s.t === 'sending' && s.box.busy) || (s.t === 'marking' && s.mark.busy)) drop(chat);
         else to(chat, IDLE);
+        const cut = cutOf(s);
+        if (cut.length > 0) write(...cut);
       }
+      // A process that is still there gets its kill before the program ends.
+      const gone = leaving.size === 0 ? null : Promise.race([Promise.all(leaving), p.sleep(CLOSE_WAIT_MS)]);
       while (pending.size > 0) await Promise.all(pending);
+      await gone;
     },
   };
 }

@@ -203,13 +203,13 @@ export function runDemo(opts: DemoOptions): DemoResult {
   buffer = [];
   if (git(folder, ['clone', '-q', '--no-local', opts.from, clone]) === null) return stop();
   const cloneHasMain =
-    spawnSync(GIT, ['-C', clone, 'rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], { env, timeout: 60_000 }).status === 0;
+    spawnSync(GIT, ['-C', clone, 'show-ref', '--verify', '--quiet', 'refs/heads/main'], { env, timeout: 60_000 }).status === 0;
   if (!cloneHasMain) {
     const haveOrigin =
-      spawnSync(GIT, ['-C', clone, 'rev-parse', '--verify', '-q', 'origin/main'], { env, timeout: 60_000 }).status === 0;
+      spawnSync(GIT, ['-C', clone, 'show-ref', '--verify', '--quiet', 'refs/remotes/origin/main'], { env, timeout: 60_000 }).status === 0;
     const ok =
       haveOrigin && trunk === 'refs/heads/main'
-        ? git(clone, ['branch', '-f', 'main', 'origin/main'])
+        ? git(clone, ['branch', '-f', 'main', 'refs/remotes/origin/main'])
         : git(clone, ['fetch', '-q', 'origin', `+${trunk}:refs/heads/main`]);
     if (ok === null) return stop();
   }

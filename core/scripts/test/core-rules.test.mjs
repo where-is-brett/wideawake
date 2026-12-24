@@ -207,6 +207,25 @@ test('core imports only node: modules and its own files', () => {
   assert.deepEqual(bad, []);
 });
 
+// A version's tests are not part of what runs, so nothing that runs may need them.
+test('no shipped core file loads from core/scripts/test/', () => {
+  const loadsFromTests = (files) => {
+    const statics = staticSpecifiers(files);
+    return files.flatMap(({ path, text }) => {
+      const dynamic = [...text.matchAll(DYNAMIC_FORM)].flatMap((m) => PLAIN_LITERAL.exec(m[1])?.[2] ?? []);
+      return [...(statics.get(path) ?? []), ...dynamic]
+        .filter((spec) => spec.startsWith('.') && posix.join(posix.dirname(path), spec).startsWith('core/scripts/test/'))
+        .map((spec) => `${path}: ${spec}`);
+    });
+  };
+  const made = 'core/scripts/main.mjs';
+  for (const text of [`${IMP} { t } from './test/a.test.mjs';`, `await ${IMP}('./test/a.test.mjs');`]) {
+    assert.deepEqual(loadsFromTests([{ path: made, text }]), [`${made}: ./test/a.test.mjs`]);
+  }
+  const shipped = coreFiles().filter((p) => p.endsWith('.mjs') && !p.startsWith('core/scripts/test/'));
+  assert.deepEqual(loadsFromTests(shipped.map((path) => ({ path, text: readFileSync(`${root}/${path}`, 'utf8') }))), []);
+});
+
 test('core names no project, person or machine', () => {
   const bad = [];
   for (const path of coreFiles()) bad.push(...findNames(path, readFileSync(`${root}/${path}`, 'utf8')));

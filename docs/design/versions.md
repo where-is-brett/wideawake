@@ -91,7 +91,7 @@ Tests: `core/scripts/test/install.test.mjs` ("install refuses unless three hashe
 | | `user` (built) | `system` (built; no landing moves a project onto it yet) |
 |---|---|---|
 | Where | `~/.wideawake/versions/<v>/`, written by `fetch` | `/usr/local/lib/wideawake/<v>/`, owned by root, with its install record at `records/<v>` |
-| Who installs | Any session can run `fetch` | The principal, at the admin login, with `core/install/wideawake-install-version` and the version's hash |
+| Who installs | Any session can run `fetch` | The principal, at the admin login, with the root-owned installer and the version's hash |
 | What the hash proves | That the copy did not drift or half-write. A process running as the sessions' own user could replace the folder and the clone together | That the code run is the code the principal installed. Not that the code is good: see "What the hash does not prove" |
 | Upgrades | Every one, patches included, needs the principal's words | Every one needs the principal's words too: no lead may move a project on its own |
 
@@ -99,12 +99,31 @@ The `user` form is a drift check, not a gate, and the design does not lean on it
 
 ## The `system` form
 
-**The installer** (`core/install/wideawake-install-version`) runs as root through `sudo` and refuses anything it cannot vouch for:
+**The installer** (`core/install/wideawake-installer`) is one fixed program. The principal puts it in place once, at the admin login, as `/usr/local/lib/wideawake/installer`, owned by root. From then on it takes each version as data and runs nothing of it as root. It runs through `sudo` and refuses anything it cannot vouch for:
 - It re-runs itself under an emptied environment.
-- It walks every level from `/` down: each must be owned by root, have no group or other write bit, be not writable by the sessions' account, and carry no access-list entry that allows.
-- It refuses a version whose `.mjs` files import by a path outside the version's own folder, by `require(`, `createRequire` or a computed `import(` (test files under `core/scripts/test/` are not read; nothing installed runs them). This is a lint, not a boundary: it does not see a worker, a spawned process, `vm` or a file that is not `.mjs`.
-- It copies the version through a partial folder, checks the copy's hash, and only then writes the record.
-- Its read-only pass, `--print`, shows the hash and, for each project already installed, the paths changed since that project's version.
+- Every level from `/` down to its own file and the records must be owned by root, have no group or other write bit, be not writable by the sessions' account, and carry no access-list entry that allows.
+- It refuses a sessions' account that can act as root: one in the `admin` group, or one that `sudo` lets run something.
+- It walks every level to the recorded Node, and the sessions' account starts that Node once.
+- As the sessions' account it lists the plain files of the fetched version and reads each one. Root writes what comes through the pipe into new files of its own, in a folder only root can open. Only a name under `core/`, or `VERSION`, is taken. So the copy holds nothing but plain files.
+- It hashes that copy and compares it with the hash the principal pasted. It never shows the hash it worked out. It asks all its questions before it copies.
+- A version may name, in `core/install/installer-format`, the oldest installer that can install it.
+- It moves the version folder into place, hashes it there once more, and only then writes the record. A folder without a record is not installed.
+
+Its commands are `adopt`, which puts it in place, `install <version> --node <path>`, `remove <version>` and `check <project folder>`. No version can replace it: another installer comes only by the principal pasting block 1 of another release's guide.
+
+**`check <project folder>`** says whether a project really uses the installed version, from outside the sessions' account. A project's own `scripts/check` runs in that account, whose settings the sessions can write.
+- It asks for the sessions' account and passes the same ground and account checks as an install. It takes no lock and writes nothing.
+- The sessions' account does every read of the project, each 1 MB at most. It uses Apple's own `git`, found by `xcode-select -p` and walked like Node, with the hand-over's own options.
+- It asks that `git` for the top of the repository, in the hand-over's own words, and refuses unless it is the very folder given: `core.worktree` or `core.bare` would send the hand-over scripts elsewhere, or nowhere.
+- It finds the commit `main` is on once, and reads `wideawake.yaml`, by the hand-over's strict rules, and the three scripts from that commit.
+- It refuses, as the hand-over does, when the version's folder or its record is not as an install left it, when the record names the sessions' account as its administrator, or when the recorded Node is gone, can be changed by the sessions' account, or does not start. Like the hand-over it judges that Node for the record's administrator, not for the one who runs `check`.
+- It does not look at everything the scripts start. They run `/usr/bin/git`, which keeps a cache that a session can write; `check` runs the real `git` and does not look at that cache.
+- It says one line for each difference: `core_from` is not `system`; `main` names another hash than the installed version; the version's record does not name the project; one of `scripts/land`, `check` and `status`, on `main` or in the folder, is not the version's copy at mode 755.
+- Its yes names the folder as the principal typed it, since a session writes the project's id. What it says is true at that moment only. It does not compare the rule block: the version's own `check` does that.
+
+Tests: `core/scripts/test/installer-check.test.mjs`.
+
+0.1.0 had no such installer: its `core/install/wideawake-install-version` ran as root from inside the version being installed. The hand-over scripts still print that name for a missing version, with the hash from `main`; use neither.
 
 **The install record** names, one per line:
 - the version and its hash;
@@ -112,14 +131,14 @@ The `user` form is a drift check, not a gate, and the design does not lean on it
 - the principal's administrator account;
 - one line per project: `project <id> guard_pins <folder|none> hostname <name|none>`. Until the guard ships, the installer writes only `none` for the pins.
 
-The record has three readers, which read the same text the same way: `readInstallRecord` in `core/scripts/lib/install-record.mjs` (its walk is `systemVersion`), the hand-over's shell, by position, and the installer's own `read_record`, when a re-run carries over the other projects' lines.
+The record has three readers, which read the same text the same way: `readInstallRecord` in `core/scripts/lib/install-record.mjs` (its walk is `systemVersion`), the hand-over's shell, by position, and the installer's own `read_record`, by pattern, when it installs a version that is there already, removes one, or checks a project. The installer writes `none` for a new project's guard folder and hostname. A version's other projects keep their lines; its Node and administrator become those of the last run, for all of them.
 
 **The hand-over** reads the record and walks the version's chain, where a link is refused, and the recorded Node's chain, where links are followed as the kernel resolves them:
 - Each level of the Node's chain must be owned by root or the administrator, and not be writable by the sessions' account.
 - The Node must be a plain executable file outside the project folder.
 - A record that names the account running the hand-over as its administrator is refused.
 
-It then hashes the installed tree and runs it in place, with `--disable-sigusr1`, so that a signal does not open Node's inspector. A missing version stops with one line and the install command.
+It then hashes the installed tree and runs it in place, with `--disable-sigusr1`, so that a signal does not open Node's inspector. A missing version stops with a line that says so and a line that gives an install command; that command still names 0.1.0's installer (above).
 
 **`land upgrade`** in this form:
 - reads the version only through the record and the walk;
@@ -135,11 +154,13 @@ It then hashes the installed tree and runs it in place, with `--disable-sigusr1`
 - It does not carry the guard or signed answers. The record holds a project's guard pin folder and hostname, but nothing reads them yet. Wiring them in waits for the release that brings `signed_answers` and `guard`.
 - The Node binary's shared libraries are not walked, nor the OpenSSL configuration Node reads at start (which can load providers); on a Homebrew machine both sit under the administrator's `/opt/homebrew`.
 - There is no lead move: a version the principal installs does not move any project by itself.
-- `check` does not compare the project's hand-over scripts on `main` with the installed version's copies. A script that has fallen behind, or was changed, goes unreported by `check` until a `land upgrade` carries the version's copy again.
+- The version's own `check` does not compare the project's hand-over scripts on `main` with the installed version's copies. A script that has fallen behind, or was changed, goes unreported by it until a `land upgrade` carries the version's copy again. The installer's `check` (above) does compare them.
 
-**What the hash does not prove.** The installer that runs as root is the one inside the version being installed, and the version's hash is the one its change log entry names. Both are written by sessions: `main`, the clone and `~/.wideawake` are writable by the sessions' account. The install guide therefore has the principal read the hash and the installer at the published release's tag, never at `main`, and its block compares that installer with the copy root runs. That shows that what runs is what was read, not that it is honest. So the hash proves the principal installed the version the change log names, not that the version is honest. A hostile version would run its own installer as root during the install. Until the installer is a fixed, root-owned tool the principal adopts in their own words, and the hash comes from somewhere the sessions cannot write, the install is only as safe as the principal's review of that version's installer.
+**What the hash does not prove.** It proves that the principal installed the version that was published under that number, not that the version is honest. Sessions write most of the code, and a bad release that the principal approves is installed, though it runs as the sessions' account and not as root. The hash is the one in the version's change log entry at the release's tag, which the principal opens by its full address, with `refs/tags`; `main`, the clone and `~/.wideawake` are writable by the sessions' account, so none of them is used. That holds only if nobody but the repository's owner can make or move a tag, or make a branch, whose name starts with `v`, and no session or workflow holds an administrator's token for the repository. The published repository has two rules on GitHub, read from its public list on 24 December 2026: `branches`, active, on every branch but `main` and `piece/*`, and `release tags`, active, on every tag; each forbids creating, changing and deleting. Who may bypass them is not shown to an anonymous reader. The hash in block 1 of the guide stands on the same page as the program's address, so it is no second witness: it stops a broken download.
 
-The principal's steps for the install are in [the system install guide](../guide/system-install.md).
+**The first installer is trusted as published.** No earlier program can vouch for it. Whoever publishes it, or controls the publisher's account on GitHub, gets root on every Mac that adopts it. Nor can any program see where a paste came from: a principal who takes the block, the link or the hash from a session is not protected.
+
+The system form is optional and for developers only until a first real install has passed. The principal's steps are in [the system install guide](../guide/system-install.md).
 
 ## Releases in the SHA-256 world
 
@@ -147,4 +168,4 @@ Every temporary git folder the core makes uses the repository's own object forma
 
 ## Checked against
 
-`core/scripts/handover/land`, `check`, `status`; `core/install/wideawake-install-version`; `core/scripts/lib/install-record.mjs`, `pages.mjs`; `core/scripts/fetch.mjs`; `core/scripts/init.mjs`; `core/scripts/lib/version.mjs`, `own.mjs`, `changelog.mjs`, `land-install.mjs`, `land-upgrade.mjs`, `move.mjs`, `trial.mjs`, `object-format.mjs`, `landing.mjs` (`versionLinesRefusal`); `core/schema/wideawake.schema.json`; `VERSION`; `CHANGELOG.md`. Tests as named above, and `version.test.mjs`, `release.test.mjs`, `sha256.test.mjs`.
+`core/scripts/handover/land`, `check`, `status`; `core/install/wideawake-installer`; `core/scripts/lib/install-record.mjs`, `pages.mjs`; `core/scripts/fetch.mjs`; `core/scripts/init.mjs`; `core/scripts/lib/version.mjs`, `own.mjs`, `changelog.mjs`, `land-install.mjs`, `land-upgrade.mjs`, `move.mjs`, `trial.mjs`, `object-format.mjs`, `landing.mjs` (`versionLinesRefusal`); `core/schema/wideawake.schema.json`; `VERSION`; `CHANGELOG.md`. Tests as named above, and `version.test.mjs`, `release.test.mjs`, `sha256.test.mjs`, `installer-text.test.mjs`, `installer-ground.test.mjs`, `installer-accounts.test.mjs`, `installer-source.test.mjs`, `installer-install.test.mjs`, `installer-remove.test.mjs`, `installer-check.test.mjs`.

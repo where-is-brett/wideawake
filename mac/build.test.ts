@@ -174,6 +174,68 @@ test('of the notes, the entries that are texts are kept, each made visible on on
   expect(notesOf(out)).toEqual(['plain', 'a\\u{1b}[2Jb\\u{a}c\\u{2028}d\\u{202e}e']);
 });
 
+// What a build gives may be anything: its adapter is another project's code.
+const NO_DISPLAY = "the adapter's build must return { display }, and not a promise; nothing was written";
+const NOT_JSON = "the adapter's display holds a value that JSON cannot hold; nothing was written";
+const NO_NEWS = "the adapter's news is not in the expected shape; nothing was written";
+async function withBuild<T>(source: string, run: (o: Parameters<typeof runBuild>[0]) => Promise<T>): Promise<T> {
+  const folder = mkdtempSync(join(tmpdir(), 'wideawake-adapters-'));
+  mkdirSync(join(folder, 'made-up'));
+  writeFileSync(join(folder, 'made-up', 'index.ts'), `export const timeZone = 'UTC';\n${source}\n`);
+  process.env['WIDEAWAKE_ADAPTERS'] = folder;
+  try {
+    return await run({ ...opts('/made/up/repo'), project: 'made-up' });
+  } finally {
+    process.env['WIDEAWAKE_ADAPTERS'] = adaptersDir;
+  }
+}
+test.each<[string, string, string]>([
+  ['null', '() => null', NO_DISPLAY],
+  ['nothing', '() => {}', NO_DISPLAY],
+  ['a text', "() => 'made up'", NO_DISPLAY],
+  ['a promise', 'async () => ({ display: {} })', NO_DISPLAY],
+  ['a promise that fails', "async () => { throw new Error('made up'); }", NO_DISPLAY],
+  ['no display', '() => ({})', NO_DISPLAY],
+  ['a promise as its display', "() => ({ display: Promise.reject(new Error('made up')) })", NO_DISPLAY],
+  ['a function as its display', '() => ({ display: () => 1 })', NO_DISPLAY],
+  ['a number JSON does not have', '() => ({ display: { format: 2n } })', NOT_JSON],
+  ['a display that holds itself', '() => { const display = {}; display.display = display; return { display }; }', NOT_JSON],
+  ['a display that throws as it is written', "() => ({ display: { toJSON() { throw new Error('made up'); } } })", NOT_JSON],
+])('a build that gives %s is refused in one line, and nothing is written', async (_name, source, error) => {
+  writeFileSync(join(spool, 'display.json'), 'before');
+  expect(await withBuild(`export const build = ${source};`, buildDisplay)).toEqual({ error });
+  expect(await withBuild(`export const build = ${source};`, runBuild)).toEqual({ error });
+  expect(readFileSync(join(spool, 'display.json'), 'utf8')).toBe('before');
+  expect(existsSync(join(spool, 'news.json'))).toBe(false);
+});
+
+// A rejection that nobody takes ends the process, with the adapter's own words. Vitest fails a run that has one.
+const FAILS = "Promise.reject(new Error('made up'))";
+const GOOD = `const good = ${JSON.stringify(exampleDisplay)};`;
+test.each<[string, string, string | RegExp]>([
+  ['a promise that fails among its items', `() => ({ display: { ...good, items: [${FAILS}] } })`, /^display refused \(422\): /],
+  ['a promise that fails as its items', `() => ({ display: { ...good, items: ${FAILS} } })`, /^display refused \(422\): /],
+  ['a promise that fails as its news', `() => ({ display: good, news: ${FAILS} })`, NO_NEWS],
+  ['a promise that fails inside its news', `() => ({ display: good, news: { snapshot: null, lines: [${FAILS}] } })`, NO_NEWS],
+  ['news that throws as it is read', "() => ({ display: good, get news() { throw new Error('made up'); } })", "could not read the project's records: Error"],
+])('a build that gives %s ends in one line, and nothing is written', async (_name, source, says) => {
+  writeFileSync(join(spool, 'display.json'), 'before');
+  const out = (await withBuild(`${GOOD}\nexport const build = ${source};`, runBuild)) as { error: string };
+  expect(out).toEqual({ error: typeof says === 'string' ? says : (expect.stringMatching(says) as string) });
+  expect(JSON.stringify(await withBuild(`${GOOD}\nexport const build = ${source};`, buildDisplay))).not.toContain('made up');
+  expect(readFileSync(join(spool, 'display.json'), 'utf8')).toBe('before');
+  expect(existsSync(join(spool, 'news.json'))).toBe(false);
+});
+
+test.each(['null', 'undefined', "'made up'"])('a build that throws %s and no error ends in one line', async (thrown) => {
+  expect(await withBuild(`export const build = () => { throw ${thrown}; };`, runBuild)).toEqual({ error: "could not read the project's records: unknown" });
+});
+
+test('approvals without a list of them are a fault of the adapter, and the display is not blamed', async () => {
+  const source = `${GOOD}\nexport const build = () => ({ display: good });\nexport const HEAVY_ACTIONS = [];\nexport const heavy = async () => ({ leaveOut: new Set() });`;
+  expect(await withBuild(source, runBuild)).toEqual({ error: "could not read the project's records: TypeError" });
+});
+
 // The courier is stricter than the site at three numbers, and its reader drops one U+FEFF from the start of a text.
 // A made-up adapter gives the display these rows need.
 async function buildOf(display: Display, notes?: string[]) {

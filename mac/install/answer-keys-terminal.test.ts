@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach } from 'vitest';
+import { DEV_TOOLS } from '../../core/scripts/test/dev-tools.mjs';
 import { base64urlEncode, fingerprint } from '../../format/contract.js';
 import { madeUpKey } from '../../format/test-p256.ts';
 
@@ -38,6 +39,7 @@ const CR = String.fromCharCode(13);
 const INTERRUPT = String.fromCharCode(3);
 const END_OF_INPUT = String.fromCharCode(4);
 const SUSPEND = String.fromCharCode(26);
+const STOP_OUTPUT = String.fromCharCode(19);
 const BACKSPACE = String.fromCharCode(127);
 const ESCAPE = String.fromCharCode(27);
 const BELL = String.fromCharCode(7);
@@ -129,14 +131,14 @@ beforeEach(() => {
 
 const written = () => JSON.parse(readFileSync(file, 'utf8')) as (Key & { from: string; until: string | null })[];
 
-/** One run in a terminal. Gives what the terminal showed, the code, the settings and what was left. */
-function terminal(steps: string[], hold = 0, o: { start?: string; end?: boolean } = {}) {
+/** One run in a terminal, of this installer or of the command given. Gives what the terminal showed, the code, the settings and what was left. */
+function terminal(steps: string[], hold = 0, o: { start?: string; end?: boolean; command?: string[] } = {}) {
   const script = join(work, 'steps.exp');
   const driver = join(work, 'driver.sh');
   writeFileSync(script, `${[...TCL, ...steps, TAIL].join('\n')}\n`);
   writeFileSync(driver, `${DRIVER.join('\n')}\n`);
   const installer = join(prefix, 'dist', 'mac', 'install', 'answer-keys-install');
-  const args = [driver, installer, '--as-is', '--prefix', prefix, '--project', 'shop', '--zone', 'Pacific/Auckland', '--sessions-user', 'daemon', ...(o.end ? ['--end'] : [])];
+  const args = [driver, ...(o.command ?? [installer, '--as-is', '--prefix', prefix, '--project', 'shop', '--zone', 'Pacific/Auckland', '--sessions-user', 'daemon', ...(o.end ? ['--end'] : [])])];
   const r = spawnSync(EXPECT, ['-f', script, '--', ...args], { encoding: 'utf8', timeout: 60_000, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: work, TERM: 'dumb', HOLD: String(hold), START: o.start ?? '' } });
   const out = (r.stdout ?? '').replaceAll(CR, '');
   expect({ error: r.error, status: r.status }, out + r.stderr).toEqual({ error: undefined, status: 0 });
@@ -299,5 +301,254 @@ describe.skipIf(HERE.kind === 'skip')(`at a terminal${SKIPPED}`, () => {
       send(`echo after-the-signal${CR}`),
     ]);
     stopped(r, 143);
+  });
+});
+
+// The guard's installer (guard-install), which takes a private key at a hidden prompt as root. Only its dry run
+// under a made-up folder is started here. The key is made up, of the size of a real one, and says so in every line.
+// In parts, so that no check takes the made-up key for a real one.
+const KEY_LINE = (word: string) => ['-----', word, ' RSA PRIVATE KEY-----'].join('');
+const GUARD_KEY = `${KEY_LINE('BEGIN')}\n${Array.from({ length: 49 }, (_, i) => `MADEUP${String(i).padStart(2, '0')}`.repeat(8)).join('\n')}\n${KEY_LINE('END')}\n`;
+const GUARD_MAIN = 'a'.repeat(40);
+const GUARD_DOWNLOAD = '/Users/owner/Downloads/made-up-app.pem';
+const RAN = 'echo ran-in-the-shell';
+const HELD = 'held-in-a-step';
+const TWICE = `${END_OF_INPUT}${END_OF_INPUT}`;
+// What a terminal sends for a pasted text: Return for every line end.
+const pasted = (text: string) => text.replaceAll('\n', CR);
+
+/**
+ * The guard's code staged under a made-up prefix, with a made-up repository, node and download in it. With seconds to
+ * hold, the staged copy makes its first folder, at the start of step 3, only after them, and says HELD before.
+ */
+function guardBox(hold = 0): { install: string[]; recover: string[] } {
+  const root = temp();
+  const top = join(import.meta.dirname, '..', '..');
+  const stage = folders(root, 'private/var/db/wideawake-guard-stage/c0ffee');
+  const names = [...readdirSync(join(top, 'guard')).filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts') && n !== 'test-tmp.ts').map((n) => `guard/${n}`), 'guard/guard.plist', 'mac/install/guard-install'].sort();
+  for (const n of names) {
+    const to = join(folders(stage, join(n, '..')), n.split('/').at(-1)!);
+    copyFileSync(join(top, n), to);
+    chmodSync(to, n.endsWith('guard-install') ? 0o755 : 0o644);
+  }
+  if (hold > 0) {
+    const [slow, installer] = [join(root, 'slow-mkdir'), join(stage, 'mac/install/guard-install')];
+    writeFileSync(slow, `#!/bin/sh\nif [ ! -e "$0-done" ]; then : > "$0-done"; echo ${HELD}; /bin/sleep ${hold}; fi\nexec /bin/mkdir "$@"\n`, { mode: 0o755 });
+    const parts = readFileSync(installer, 'utf8').split(' MKDIR=/bin/mkdir ');
+    expect(parts).toHaveLength(2);
+    writeFileSync(installer, parts.join(` MKDIR=${slow} `));
+  }
+  const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+  const manifest = sha(names.map((n) => `${n} ${sha(readFileSync(join(stage, n)))}\n`).join(''));
+  const git = folders(root, 'Users/owner/Projects/shop/.git');
+  folders(git, 'refs/heads');
+  writeFileSync(join(git, 'config'), '[core]\n\tbare = false\n');
+  writeFileSync(join(folders(root, 'Users/owner/Downloads'), 'made-up-app.pem'), GUARD_KEY);
+  writeFileSync(join(folders(root, 'opt/homebrew/bin'), 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  symlinkSync(folders(root, 'Library/Developer/CommandLineTools'), join(root, 'private/var/db/xcode_select_link'));
+  const inputs = folders(stage, 'inputs');
+  for (const n of ['check-runner', 'dashboard-keys.pem']) writeFileSync(join(inputs, n), 'made up\n', { mode: 0o644 });
+  const both = [join(stage, 'mac/install/guard-install'), '--dry-run', '--prefix', root, '--project', 'shop', '--session-user', 'owner', '--node', '/opt/homebrew/bin/node', '--expect', manifest];
+  return {
+    install: [...both, '--session-group', 'staff', '--repo', '/Users/owner/Projects/shop', '--inbox-root', '/Users/owner/Shared/guard', '--target-url', 'https://example.test/acme/shop.git', '--app-id', '12345', '--installation-id', '67890',
+      '--check-runner', join(inputs, 'check-runner'), '--dashboard-keys', join(inputs, 'dashboard-keys.pem')],
+    recover: [...both, '--recover'],
+  };
+}
+/** The installer closes some folders (555): they are opened so that the clean-up can take them away. */
+function open(dir: string): void {
+  chmodSync(dir, 0o755);
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) open(join(dir, e.name));
+}
+/** A dry run from a pipe: with these answers a whole install, which a row on a recovery begins with. */
+function guardFromPipe(command: string[], input = `yes\n${GUARD_DOWNLOAD}\n${GUARD_KEY}${GUARD_MAIN}\n`) {
+  return spawnSync(command[0]!, command.slice(1), { encoding: 'utf8', input, timeout: 60_000, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: work, ...DEV_TOOLS } });
+}
+
+describe("the guard's installer", () => {
+  const Q_YES = "Is the guard's exception line in the Mac's rules page? Type yes: ";
+  const Q_PATH = 'Path of the downloaded App key file (what you type here is not shown): ';
+  const Q_APP_KEY = 'App key (hidden; paste it whole, then press return): ';
+  const Q_HASH = 'Type the hash of main you accept as line 0: ';
+  const upToKey = [await_(Q_YES), send(`yes${CR}`), await_(Q_PATH), send(`${GUARD_DOWNLOAD}${CR}`), await_(Q_APP_KEY)];
+  const upToHash = [...upToKey, send(pasted(GUARD_KEY)), await_(Q_HASH)];
+
+  afterEach(() => {
+    for (const d of made) if (existsSync(d)) open(d);
+  });
+
+  test('the made-up Mac of these rows takes a whole dry run, then a recovery, from a pipe', () => {
+    const { install, recover } = guardBox(1);
+    const r = guardFromPipe(install);
+    expect({ status: r.status, err: r.stderr }, r.stdout).toEqual({ status: 0, err: '' });
+    expect(r.stdout.indexOf(HELD)).toBeGreaterThan(r.stdout.indexOf('== step 3'));
+    expect(r.stdout).toContain('== step 10');
+    const again = guardFromPipe(recover, '\n7\nno\n');
+    expect({ status: again.status, err: again.stderr }, again.stdout).toEqual({ status: 1, err: 'guard-install: refused: the new key is not pinned\n' });
+  });
+
+  /** The terminal is as it was, nothing is left for the shell, and nothing of the key was shown. */
+  function clean(r: ReturnType<typeof terminal>, code: number): void {
+    expect({ code: r.code, settings: r.settings, left: r.left }, r.out).toEqual({ code, settings: 'same', left: '' });
+    expect(r.out).not.toMatch(/MADEUP|PRIVATE KEY/);
+  }
+
+  describe.skipIf(HERE.kind === 'skip')(`at a terminal${SKIPPED}`, () => {
+    test('a good run by hand, with one backspace in the path; what is pasted while the last step works does not reach the shell', () => {
+      const r = terminal([
+        await_(Q_YES),
+        send(`yes${CR}`),
+        await_(Q_PATH),
+        send(`${GUARD_DOWNLOAD.replace('made', `madx${BACKSPACE}e`)}${CR}`),
+        await_(Q_APP_KEY),
+        send(pasted(GUARD_KEY)),
+        await_(Q_HASH),
+        send(`${GUARD_MAIN}${CR}`),
+        await_('== step 10'),
+        send(`echo pasted-after${CR}echo and-a-part`),
+      ], 0, { command: guardBox().install });
+      clean(r, 0);
+      expect(r.shown).toContain(`${Q_YES}yes\n`);
+      expect(r.shown).toContain(`${Q_HASH}${GUARD_MAIN}\n`);
+      expect(r.shown).not.toContain('Downloads');
+      expect(r.shown).not.toContain('try again');
+    });
+
+    test('the key with ^D twice and a command in the middle: refused, and nothing of it runs', () => {
+      const half = GUARD_KEY.length / 2;
+      const r = terminal([...upToKey, send(pasted(`${GUARD_KEY.slice(0, half)}${TWICE}${RAN}\n${GUARD_KEY.slice(half)}`))], 0, { command: guardBox().install });
+      clean(r, 1);
+      expect(r.shown).toContain('the pasted key does not match the downloaded file; nothing was done');
+      expect(r.out).not.toMatch(/ran-in-the-shell|== step 2/);
+    });
+
+    test('^D twice and a command after the END line are dropped before step 2; a paste with line feeds is taken too', () => {
+      const r = terminal([...upToKey, send(`${GUARD_KEY}${TWICE}${RAN}${CR}echo and-a-part`), await_(Q_HASH), send(`${GUARD_MAIN}${CR}`)], 0, { command: guardBox().install });
+      clean(r, 0);
+      expect(r.out).not.toMatch(/ran-in-the-shell|and-a-part|try again/);
+    });
+
+    test('^D twice and a command at the path, then the whole key there', () => {
+      const r = terminal([await_(Q_YES), send(`yes${CR}`), await_(Q_PATH), send(`${TWICE}${RAN}${CR}${pasted(GUARD_KEY)}${TWICE}${RAN}${CR}`)], 0, { command: guardBox().install });
+      clean(r, 1);
+      expect(r.shown).toContain('refused: too many tries');
+      expect(r.out).not.toMatch(/ran-in-the-shell|== step 2/);
+    });
+
+    test('^D twice and a command after the hash of line 0', () => {
+      const r = terminal([...upToHash, send(`${GUARD_MAIN}${CR}${TWICE}${RAN}${CR}`)], 0, { command: guardBox().install });
+      clean(r, 0);
+      expect(r.out).not.toContain('ran-in-the-shell');
+    });
+
+    test('^C in the key gives 130 and no undo list, and the rest of the paste does not reach the shell', () => {
+      const r = terminal([...upToKey, send(`${pasted(GUARD_KEY.slice(0, 500))}${INTERRUPT}${pasted(GUARD_KEY.slice(500))}${RAN}${CR}`)], 0, { command: guardBox().install });
+      clean(r, 130);
+      expect(r.shown).toContain('guard-install: interrupted');
+      expect(r.out).not.toMatch(/ran-in-the-shell|undo:/);
+    });
+
+    test('^C at the hash of line 0 gives 130 and the undo list', () => {
+      const r = terminal([...upToHash, send(`aaa${INTERRUPT}${RAN}${CR}`)], 0, { command: guardBox().install });
+      clean(r, 130);
+      expect(r.shown).toContain('guard-install: interrupted');
+      expect(r.shown.match(/^undo: the install stopped part way/gm)).toHaveLength(1);
+      expect(r.out).not.toContain('ran-in-the-shell');
+    });
+
+    test('SIGTERM while the key is asked says so and gives the settings back', () => {
+      const r = terminal([
+        'expect -re {pid=([0-9]+)\\r} {set pid $expect_out(1,string)} timeout {puts TIMEOUT; exit 99} eof {puts ENDED-EARLY; exit 98}',
+        ...upToKey,
+        send(pasted(GUARD_KEY.slice(0, 500))),
+        'exec /bin/kill -TERM $pid',
+        'after 200',
+        send(pasted(`${GUARD_KEY.slice(500)}${RAN}\n`)),
+      ], 0, { command: guardBox().install });
+      clean(r, 143);
+      expect(r.shown).toContain('guard-install: terminated');
+      expect(r.out).not.toContain('ran-in-the-shell');
+    });
+
+    test('a recovery: ^D twice and a command after the floor and after the yes', () => {
+      const { install, recover } = guardBox();
+      expect(guardFromPipe(install).status).toBe(0);
+      const r = terminal([
+        await_("press return for GitHub's guard/ledger as it stands: "),
+        send(CR),
+        await_('read in your admin account: '),
+        send(`7${CR}${TWICE}${RAN}${CR}`),
+        await_('Type yes: '),
+        send(`no${CR}${TWICE}${RAN}${CR}`),
+      ], 0, { command: recover });
+      clean(r, 1);
+      expect(r.shown).toContain('refused: the new key is not pinned');
+      expect(r.shown).toContain('undo: the recovery stopped part way');
+      expect(r.out).not.toContain('ran-in-the-shell');
+    });
+
+    test('the key pasted again while a step works is not shown and does not answer the question of the hash', () => {
+      // Under a thousand characters: a terminal in line mode takes no more until they are read, and this side would wait for it.
+      const again = pasted(GUARD_KEY.slice(0, 900));
+      const r = terminal([...upToKey, send(pasted(GUARD_KEY)), await_('== step 2'), await_(HELD), send(again), await_(Q_HASH), send(`${GUARD_MAIN}${CR}`)], 0, { command: guardBox(3).install });
+      clean(r, 0);
+      expect(r.out).not.toContain('try again');
+    });
+
+    test('^S while a step works does nothing: the run goes on to the question of the hash, and ^C ends it there', () => {
+      const r = terminal([...upToKey, send(pasted(GUARD_KEY)), await_('== step 2'), await_(HELD), send(STOP_OUTPUT), await_(Q_HASH), send(INTERRUPT)], 0, { command: guardBox(3).install });
+      clean(r, 130);
+    });
+
+    test('^D twice, a command and Return while the last step works do not reach the shell', () => {
+      const r = terminal([...upToHash, send(`${GUARD_MAIN}${CR}`), await_('== step 10'), send(`${TWICE}${RAN}${CR}`)], 0, { command: guardBox().install });
+      clean(r, 0);
+      expect(r.out).not.toContain('ran-in-the-shell');
+    });
+
+    test('a recovery: yes pasted at its first step does not pin the new key, the question still waits', () => {
+      const { install, recover } = guardBox();
+      expect(guardFromPipe(install).status).toBe(0);
+      const r = terminal([
+        await_("press return for GitHub's guard/ledger as it stands: "),
+        send(CR),
+        await_('read in your admin account: '),
+        send(`7${CR}`),
+        await_('== recover step 1'),
+        send(`yes${CR}`),
+        await_('Type yes: '),
+        stillThere(4),
+        send(`no${CR}`),
+      ], 0, { command: recover });
+      clean(r, 1);
+      expect(r.shown).toContain('refused: the new key is not pinned');
+    });
+
+    test('^C in the middle of a step gives 130 and one undo list', () => {
+      const r = terminal([...upToKey, send(pasted(GUARD_KEY)), await_(HELD), send(INTERRUPT)], 0, { command: guardBox(10).install });
+      clean(r, 130);
+      expect(r.shown.match(/^undo: the install stopped part way/gm)).toHaveLength(1);
+      expect(r.shown).toContain('guard-install: interrupted');
+      expect(r.shown).not.toMatch(/failed unexpectedly|== step 4/);
+    });
+
+    test('an output that closes in a step gives 141, says nothing of it, and the terminal is as before', () => {
+      // Only whole lines come through here, so the first question is waited out, not waited for.
+      const through = ['/bin/bash', '-c', 'set -o pipefail; "$@" | /usr/bin/sed "/^== step 3/q"', 'bash'];
+      const r = terminal([
+        await_('== step 1'),
+        'after 5000',
+        send(`yes${CR}`),
+        await_('the daemon will run node at'),
+        'after 1000',
+        send(`${GUARD_DOWNLOAD}${CR}`),
+        await_('found that file'),
+        send(pasted(GUARD_KEY)),
+        await_('== step 3'),
+        send(`${RAN}${CR}`),
+      ], 0, { command: [...through, ...guardBox().install] });
+      clean(r, 141);
+      expect(r.out).not.toMatch(/ran-in-the-shell|[Bb]roken pipe|guard-install: /);
+    });
   });
 });

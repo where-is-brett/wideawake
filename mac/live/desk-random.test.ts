@@ -156,6 +156,7 @@ const STEPS: [number, (r: Run) => Promise<string>][] = [
     r.h.site.down = false;
     r.h.key = 'ok';
     r.h.slots.others = 0;
+    r.h.ready = 'yes';
     if (r.h.lead === null) {
       r.h.lead = { model: null };
       r.h.desk.leadChanged();
@@ -198,6 +199,11 @@ const STEPS: [number, (r: Run) => Promise<string>][] = [
   [2, async (r) => {
     r.h.slots.others = pick(r, [0, 0, 1, 3]);
     return `others hold ${r.h.slots.others}`;
+  }],
+  // A check of the program under way now and then, and now and then none that passes, for a while.
+  [2, async (r) => {
+    r.h.ready = pick(r, ['yes', 'yes', 'soon', 'soon', 'no'] as const);
+    return `copies ready ${r.h.ready}`;
   }],
   [7, async (r) => {
     const name = pick(r, ['waiting', 'read', 'read', 'reply', 'reply', 'stopped', 'records'] as const);
@@ -242,6 +248,7 @@ async function drain(r: Run): Promise<void> {
   h.key = 'ok';
   h.lead = { model: null };
   h.slots.others = 0;
+  h.ready = 'yes';
   await h.open();
   h.desk.leadChanged();
   for (let i = 0; i < 40; i++) {

@@ -90,6 +90,36 @@ function run(b: Box, input: string, args: string[] = b.args, env: string[] = [])
   const r = spawnSync('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', ...env, `TMPDIR=${b.scratch}`, `HOME=${b.root}`, ...DEV_LINES, '/bin/zsh', '-f', b.installer, ...args], { encoding: 'utf8', input, timeout: 60_000 });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
 }
+// Rows that start more than one program give them a group of their own. What is left of it is ended after the row, also
+// when the row failed or ran out of time: ending the shell alone leaves the rest running.
+const groups = new Set<number>();
+function startGroup(file: string, args: string[], env?: NodeJS.ProcessEnv) {
+  const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true, env });
+  if (child.pid !== undefined) groups.add(child.pid);
+  return child;
+}
+afterEach(() => {
+  for (const pid of groups) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Nothing of it is left.
+    }
+  }
+  groups.clear();
+});
+/** Runs a line of bash with the installer and its arguments as "$@", with nothing on the input, for `ms` at most. */
+async function bash(b: Box, line: string, ms = 40_000) {
+  const child = startGroup('/bin/bash', ['-c', line, 'bash', b.installer, ...b.args], { PATH: '/usr/bin:/bin', TMPDIR: b.scratch });
+  let [out, err] = ['', ''];
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (err += d));
+  child.stdin.end();
+  const stop = setTimeout(() => process.kill(-child.pid!, 'SIGKILL'), ms);
+  const status = await new Promise<number | null>((res) => child.on('close', res));
+  clearTimeout(stop);
+  return { status, stdout: out, stderr: err };
+}
 const ANSWERS = `yes\n${DOWNLOAD}\n${APP_KEY}${MAIN}\n`;
 const lines = (out: string) => out.split('\n');
 const cmds = (out: string) => lines(out).filter((l) => l.startsWith('+ '));
@@ -1476,4 +1506,350 @@ describe('fix wave A: staged code, the inbox, recovery', () => {
     expect(body).toMatch(/GIT_CONFIG_KEY_0="?http\.\$url\.extraHeader/);
     expect(body).not.toMatch(/GIT_CONFIG_KEY_\d=http\.extraHeader/);
   });
+});
+
+// What a terminal does can only be shown at one (answer-keys-terminal.test.ts). Here a copy of the installer takes
+// its input for a terminal, and a stand-in for stty says when the settings are changed and when they are given back.
+describe('the questions at a terminal, with a stand-in for it', () => {
+  const [INTERRUPT, END_OF_INPUT, BACKSPACE, ESCAPE, KILL_LINE] = [3, 4, 127, 27, 21].map((n) => String.fromCharCode(n)) as [string, string, string, string, string];
+  const KEYS = '[stand-in: key by key]';
+  const BACK = '[stand-in: as before]';
+  const WAS = 'made-up:settings=1:before=2';
+  const SET = '-icanon -isig -iexten -ixon -echo icrnl -inlcr -igncr min 1 time 0';
+  // While a step works: with ^S at work, an output stopped in a step would stay stopped at the next question, where ^Q and ^C are only characters.
+  const QUIET = `${WAS} -echo -ixon`;
+  /** A stand-in for stty that says nothing itself. */
+  const SILENT = `[ "$1" != -g ] || echo '${WAS}'`;
+  const RAN = 'echo ran-in-the-shell';
+  const [Q_YES, Q_PATH, Q_KEY, Q_HASH] = ['Type yes: ', 'Path of the downloaded App key file', 'App key (hidden', 'Type the hash of main'] as const;
+  // In parts, so that no check takes the made-up key for a real one.
+  const KEY_LINE = (word: string) => ['-----', word, ' RSA PRIVATE KEY-----'].join('');
+  /** A made-up key of the size of a real one: 49 lines of 64 characters. */
+  const LONG_KEY = `${KEY_LINE('BEGIN')}\n${Array.from({ length: 49 }, (_, i) => `MADEUP${String(i).padStart(2, '0')}`.repeat(8)).join('\n')}\n${KEY_LINE('END')}\n`;
+  type Steps = [wait: string, send: string | NodeJS.Signals][];
+
+  /** The staged installer, made to take its input for a terminal, with the stand-in for stty, and with one for mkdir where a script for it is given. */
+  function standIn(b: Box, stty = `case "$1" in -g) echo '${WAS}' ;; -icanon) echo '${KEYS}' ;; *) echo '${BACK}' ;; esac`, mkdir?: string): { b: Box; calls: () => string[] } {
+    const [tool, log] = [join(b.root, 'stty'), join(b.root, 'stty-calls')];
+    writeFileSync(tool, `#!/bin/sh\necho "$*" >> '${log}'\n${stty}\n`, { mode: 0o755 });
+    let src = readFileSync(b.installer, 'utf8');
+    const swaps = [['STTY=/bin/stty ', `STTY=${tool} `], ['[[ -t 0 ]]', 'true']];
+    if (mkdir !== undefined) {
+      writeFileSync(join(b.root, 'mkdir'), `#!/bin/sh\necho x >> '${b.root}/mkdirs'\nn=$(($(/usr/bin/wc -l < '${b.root}/mkdirs')))\n${mkdir}\nexec /bin/mkdir "$@"\n`, { mode: 0o755 });
+      swaps.push([' MKDIR=/bin/mkdir ', ` MKDIR=${b.root}/mkdir `]);
+    }
+    for (const [from, to] of swaps as [string, string][]) {
+      expect(src.split(from), from).toHaveLength(2);
+      src = src.replace(from, to);
+    }
+    writeFileSync(b.installer, src);
+    writeFileSync(join(b.prefix, DOWNLOAD), LONG_KEY);
+    const expected = manifestOf(b.stage);
+    b.args = b.args.map((a, i) => (b.args[i - 1] === '--expect' ? expected : a));
+    return { b, calls: () => (existsSync(log) ? lines(readFileSync(log, 'utf8').trimEnd()) : []) };
+  }
+
+  /** Runs it with the input held open, as a terminal's is; each text is sent, or each signal, once the words before it are out. Then `cat` prints what was left. */
+  async function talk(b: Box, steps: Steps, args = b.args, env: string[] = []) {
+    const child = startGroup('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', ...env, `TMPDIR=${b.scratch}`, `HOME=${b.root}`, ...DEV_LINES, '/bin/sh', '-c',
+      '/bin/sh -c \'echo "pid=$$"; exec "$0" "$@"\' "$@"; echo "code=$?"; echo left-begin; /bin/cat', 'sh', '/bin/zsh', '-f', b.installer, ...args]);
+    const todo = [...steps];
+    let [out, err, from] = ['', '', 0];
+    child.stdout.on('data', (d) => {
+      out += d;
+      for (let next = todo[0]; next !== undefined && out.indexOf(next[0], from) >= 0; next = todo[0]) {
+        todo.shift();
+        from = out.indexOf(next[0], from) + next[0].length;
+        if (/^SIG[A-Z]+$/.test(next[1])) process.kill(Number(/^pid=(\d+)$/m.exec(out)![1]), next[1] as NodeJS.Signals);
+        else child.stdin.write(next[1]);
+      }
+      if (out.includes('left-begin\n')) child.stdin.end();
+    });
+    child.stderr.on('data', (d) => (err += d));
+    const stop = setTimeout(() => child.stdin.end(), 45_000);
+    await new Promise((res) => child.on('close', res));
+    clearTimeout(stop);
+    const [said, left] = out.split('left-begin\n') as [string, string | undefined];
+    return { out: said, err, left, sent: todo.length === 0, code: Number(/^code=(\d+)$/m.exec(said)?.[1] ?? -1), marks: said.match(/\[stand-in: [a-z ]+\]/g) ?? [] };
+  }
+  type Talk = Awaited<ReturnType<typeof talk>>;
+
+  /** Nothing is left for the shell, nothing of the key is shown, and the last word on the settings is that they are back. */
+  function clean(r: Talk, code: number): void {
+    expect({ code: r.code, left: r.left, sent: r.sent, last: r.marks.at(-1) }, r.out + r.err).toEqual({ code, left: '', sent: true, last: BACK });
+    expect(r.out + r.err).not.toMatch(/MADEUP|PRIVATE KEY/);
+    expect(r.marks.filter((m) => m === KEYS)).toHaveLength(r.marks.filter((m) => m === BACK).length);
+  }
+  const upToKey: Steps = [[Q_YES, 'yes\n'], [Q_PATH, `${DOWNLOAD}\n`]];
+  const good: Steps = [...upToKey, [Q_KEY, LONG_KEY], [Q_HASH, `${MAIN}\n`]];
+
+  test('a good run: read key by key while it asks, with no echo while a step works; the settings are read once', async () => {
+    const { b, calls } = standIn(box());
+    const r = await talk(b, good);
+    clean(r, 0);
+    expect(r.err).toBe('');
+    const order = [KEYS, Q_YES, Q_PATH, Q_KEY, BACK, '== step 2', '== step 9', KEYS, Q_HASH, MAIN, BACK, '<line 0 writer>', '== step 10', 'done\n', KEYS, BACK];
+    let at = 0;
+    for (const word of order) {
+      const found = r.out.indexOf(word, at);
+      expect(found, `${word} after ${at}\n${r.out}`).toBeGreaterThan(-1);
+      at = found + word.length;
+    }
+    expect(r.marks).toEqual([KEYS, BACK, KEYS, BACK, KEYS, BACK]);
+    expect(calls()).toEqual(['-g', SET, QUIET, SET, QUIET, SET, WAS]);
+    // the path is hidden as before, and the typed hash and yes are shown
+    expect(r.out + r.err).not.toContain('Downloads');
+    expect(r.out).toContain(`${Q_YES}yes\n`);
+    expect(r.out).toContain(`as line 0: ${MAIN}\n`);
+  });
+
+  test('^D twice and a command in the middle of the pasted key: refused, and nothing reaches the shell', async () => {
+    const { b } = standIn(box());
+    const half = LONG_KEY.length / 2;
+    const r = await talk(b, [...upToKey, [Q_KEY, `${LONG_KEY.slice(0, half)}${END_OF_INPUT}${END_OF_INPUT}${RAN}\n${LONG_KEY.slice(half)}`]]);
+    clean(r, 1);
+    expect(r.err).toContain('does not match the downloaded file; nothing was done');
+    expect(r.out + r.err).not.toMatch(/ran-in-the-shell|== step 2|undo:/);
+  });
+
+  test('^D twice and a command after the END line are dropped before step 2, and do not answer the next question', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [...upToKey, [Q_KEY, `${LONG_KEY}${END_OF_INPUT}${END_OF_INPUT}${RAN}\nand-a-part`], [Q_HASH, `${MAIN}\n`]]);
+    clean(r, 0);
+    expect(r.out).not.toContain('try again');
+    expect(r.out + r.err).not.toMatch(/ran-in-the-shell|and-a-part/);
+  });
+
+  test('^D twice and a command at the path: neither a path nor a command', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [[Q_YES, 'yes\n'], [Q_PATH, `${END_OF_INPUT}${END_OF_INPUT}${RAN}\n`], ['not a usable path', INTERRUPT]]);
+    clean(r, 130);
+    expect(r.out + r.err).not.toContain('ran-in-the-shell');
+  });
+
+  test('the whole key at the path: refused after five lines, and the rest reaches nobody', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [[Q_YES, 'yes\n'], [Q_PATH, LONG_KEY]]);
+    clean(r, 1);
+    expect(r.err).toContain('too many tries');
+  });
+
+  test('^D twice and a command after the hash of line 0, and after a step has begun, reach nobody', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [...good.slice(0, 3), [Q_HASH, `${MAIN}\n${END_OF_INPUT}${END_OF_INPUT}${RAN}\n`], ['== step 10', `${END_OF_INPUT}${END_OF_INPUT}${RAN}\nand-a-part`]]);
+    clean(r, 0);
+    expect(r.out + r.err).not.toContain('ran-in-the-shell');
+  });
+
+  test('five wrong hashes end it with the undo list, and what follows them is dropped', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [...good.slice(0, 3), [Q_HASH, `${'b'.repeat(40)}\n`.repeat(6) + RAN]]);
+    clean(r, 1);
+    expect(r.err).toContain('too many tries');
+    expect(r.out).toContain('undo: the install stopped part way');
+  });
+
+  test('^C ends it with 130: with no undo list at the key, with one at the hash of line 0', async () => {
+    const { b } = standIn(box());
+    const early = await talk(b, [...upToKey, [Q_KEY, `${LONG_KEY.slice(0, 500)}${INTERRUPT}${LONG_KEY.slice(500)}${RAN}\n`]]);
+    clean(early, 130);
+    expect(early.err).toBe('guard-install: interrupted\n');
+    expect(early.out).not.toContain('undo:');
+    const late = await talk(b, [...good.slice(0, 3), [Q_HASH, `aaa${INTERRUPT}${RAN}\n`]]);
+    clean(late, 130);
+    expect(late.err).toBe('guard-install: interrupted\n');
+    expect(late.out).toContain('make a new App key at GitHub');
+    expect(late.out.match(/^undo: the install stopped/gm)).toHaveLength(1);
+  });
+
+  test.each([['SIGHUP', 129, 'hung up'], ['SIGINT', 130, 'interrupted'], ['SIGQUIT', 131, 'quit'], ['SIGTERM', 143, 'terminated']] as const)('%s at the key and at the hash of line 0 says so, and gives the settings back once', async (signal, code, word) => {
+    const { b } = standIn(box());
+    const early = await talk(b, [...upToKey, [Q_KEY, signal]]);
+    clean(early, code);
+    expect(early.err).toBe(`guard-install: ${word}\n`);
+    expect(early.marks).toEqual([KEYS, BACK]);
+    expect(early.out).not.toContain('undo:');
+    const late = await talk(b, [...good.slice(0, 3), [Q_HASH, signal]]);
+    clean(late, code);
+    expect(late.err).toBe(`guard-install: ${word}\n`);
+    expect(late.out).toContain('undo: the install stopped part way');
+    expect(late.marks).toEqual([KEYS, BACK, KEYS, BACK]);
+  });
+
+  test('a step that fails still empties the input on the way out, after the undo list', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [...good.slice(0, 3), ['== step 3', `${RAN}\n`]], b.args, ['WIDEAWAKE_GUARD_DRYRUN_FAIL_AT=5']);
+    clean(r, 1);
+    expect(r.marks).toEqual([KEYS, BACK, KEYS, BACK]);
+    expect(r.out.lastIndexOf('undo')).toBeLessThan(r.out.lastIndexOf(KEYS));
+  });
+
+  test('a backspace takes one character back, and only printable characters are shown', async () => {
+    const { b } = standIn(box());
+    const typed = DOWNLOAD.replace('Downloads', `Downlx${BACKSPACE}oads`);
+    const r = await talk(b, [[Q_YES, `yes${ESCAPE}[31m\n`]]);
+    clean(r, 1);
+    expect(r.out).toContain('yes[31m\n');
+    expect(r.out).not.toContain(ESCAPE);
+    const path = await talk(b, [[Q_YES, ` yex${BACKSPACE}s \t\n`], [Q_PATH, `${typed}\n`], ['found that file', INTERRUPT]]);
+    clean(path, 130);
+  });
+
+  test('a recovery: the same at the candidate, the floor and the yes', async () => {
+    const { b } = standIn(box());
+    expect((await talk(b, good)).code).toBe(0);
+    const args = ['--dry-run', '--prefix', b.prefix, '--recover', '--project', PROJECT, '--session-user', OWNER, '--node', NODE_PINNED, '--expect', manifestOf(b.stage)];
+    const [cand, floor, pin] = ['Candidate ledger: ', 'Floor: ', 'Pin it as guard-pub-2.pem?'] as const;
+    const none = await talk(b, [[cand, `${END_OF_INPUT}${END_OF_INPUT}${RAN}\n`], ['try again', `${INTERRUPT}${RAN}\n`]], args);
+    clean(none, 130);
+    expect(none.out).not.toMatch(/undo:|recover step 1/);
+    const no = await talk(b, [[cand, 'local\n'], [floor, `7\n${END_OF_INPUT}${END_OF_INPUT}yes\n`], [pin, `no\n${END_OF_INPUT}${END_OF_INPUT}${RAN}\n`]], args);
+    clean(no, 1);
+    expect(no.err).toContain('the new key is not pinned');
+    expect(no.out).toContain('undo: the recovery stopped part way');
+    expect(no.out).not.toMatch(/ran-in-the-shell/);
+    expect(no.marks).toEqual([KEYS, BACK, KEYS, BACK]);
+  });
+
+  test('settings that cannot be read or set: refused before the first question', async () => {
+    for (const stty of ['exit 1', 'echo "two words"', `case "$1" in -g) echo '${WAS}' ;; -icanon) exit 1 ;; *) echo '${BACK}' ;; esac`]) {
+      const { b } = standIn(box(), stty);
+      const r = await talk(b, []);
+      expect({ code: r.code, left: r.left }, stty).toEqual({ code: 1, left: '' });
+      expect(r.err, stty).toBe("guard-install: refused: the terminal's settings could not be read or set\n");
+      expect(r.out, stty).not.toContain(Q_YES);
+    }
+  });
+
+  test('an output that closes while it asks: the settings are given back all the same', async () => {
+    // This stand-in says nothing when it sets: it would meet the closed output itself.
+    const { b, calls } = standIn(box(), SILENT);
+    const r = await bash(b, '{ /bin/sleep 4; echo yes; /bin/sleep 4; } | /bin/zsh -f "$@" | /usr/bin/sed "/^== step 1/q"; echo "code=${PIPESTATUS[1]}"');
+    expect(r.stdout, r.stderr).toMatch(/== step 1: [^\n]*\ncode=1\n$/);
+    expect(r.stderr).toContain('a command failed unexpectedly');
+    expect(calls().map((c) => c.split(' ')[0])).toEqual(['-g', '-icanon', WAS]);
+  });
+
+  // The step is held at a folder it makes: there the stand-in for mkdir sends ^C as a terminal does, to the shell and to itself, or to the shell alone.
+  test.each([['the first folder of step 3', 1, 'kill -INT $$'], ['the first folder of step 3, which is still made', 1, ':'], ["a folder on the sessions' side", 11, 'kill -INT $$'], ['the inbox', 14, 'kill -INT $$']] as const)('^C in a step, at %s: 130, one word and one undo list', async (_, nth, itself) => {
+    const { b } = standIn(box(), undefined, `[ "$n" != ${nth} ] || { kill -INT $PPID; ${itself}; }`);
+    const r = await talk(b, good.slice(0, 3));
+    clean(r, 130);
+    expect(r.err).toBe('guard-install: interrupted\n');
+    expect(r.out.match(/^undo: the install stopped/gm)).toHaveLength(1);
+    expect(r.out).not.toContain('== step 4');
+  });
+
+  test('the key pasted again while the steps work does not answer the question of the hash, and is not shown', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [...good.slice(0, 3), ['== step 3', LONG_KEY], [Q_HASH, `${MAIN}\n`]]);
+    clean(r, 0);
+    expect(r.out).not.toContain('try again');
+  });
+
+  test('a recovery: yes typed while the steps work does not pin the new key', async () => {
+    const { b } = standIn(box());
+    expect((await talk(b, good)).code).toBe(0);
+    const args = ['--dry-run', '--prefix', b.prefix, '--recover', '--project', PROJECT, '--session-user', OWNER, '--node', NODE_PINNED, '--expect', manifestOf(b.stage)];
+    const r = await talk(b, [['Candidate ledger: ', '\n'], ['Floor: ', '7\n'], ['== recover step 1', 'yes\n'], ['Pin it as guard-pub-2.pem?', 'no\n']], args);
+    clean(r, 1);
+    expect(r.err).toContain('the new key is not pinned');
+    expect(readdirSync(join(b.prefix, 'Library/Wideawake', PROJECT, 'pins'))).not.toContain('guard-pub-2.pem');
+  });
+
+  test("a recovery to the end: the guard's own question finds an empty input, and shows what is typed", async () => {
+    const { b, calls } = standIn(box());
+    expect((await talk(b, good)).code).toBe(0);
+    const from = calls().length;
+    const args = ['--dry-run', '--prefix', b.prefix, '--recover', '--project', PROJECT, '--session-user', OWNER, '--node', NODE_PINNED, '--expect', manifestOf(b.stage)];
+    const r = await talk(b, [['Candidate ledger: ', '\n'], ['Floor: ', '7\n'], ['Pin it as guard-pub-2.pem?', 'yes\n'], ['== recover step 7', 'yes\n'], ['== recover step 9', `${RAN}\n`]], args);
+    expect({ code: r.code, left: r.left, err: r.err }, r.out).toEqual({ code: 0, left: '', err: '' });
+    expect(calls().slice(from)).toEqual(['-g', SET, QUIET, SET, QUIET, SET, `${WAS} -ixon`, QUIET, SET, WAS]);
+    expect(r.out.indexOf(BACK, r.out.indexOf('== recover step 8'))).toBeLessThan(r.out.indexOf('cli.ts recover'));
+  });
+
+  test('a stop that also ends the second change to key by key: it is made again before the input is emptied', async () => {
+    const { b, calls } = standIn(box(), `case "$1" in
+  -g) echo '${WAS}' ;;
+  -icanon)
+    echo x >> "$0-sets"
+    if [ $(($(/usr/bin/wc -l < "$0-sets"))) = 2 ]; then kill -TERM $PPID; kill -TERM $$; fi
+    echo '${KEYS}' ;;
+  *) echo '${BACK}' ;;
+esac`);
+    const r = await talk(b, good.slice(0, 3));
+    expect({ code: r.code, left: r.left, err: r.err }, r.out).toEqual({ code: 143, left: '', err: 'guard-install: terminated\n' });
+    expect(calls()).toEqual(['-g', SET, QUIET, SET, SET, WAS]);
+  });
+
+  test.each([2, 3, 5])('an output that closes in step %i: 141, nothing said, the input emptied and the settings given back', async (n) => {
+    const { b, calls } = standIn(box(), SILENT);
+    const child = startGroup('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin', `TMPDIR=${b.scratch}`, `HOME=${b.root}`, ...DEV_LINES, '/bin/sh', '-c', '"$@"; echo "code=$?" >&2; echo left-begin >&2; /bin/cat >&2', 'sh', '/bin/zsh', '-f', b.installer, ...b.args]);
+    const todo = [...good.slice(0, 3), [`== step ${n}`, `${RAN}\n`]] as Steps;
+    let [out, err] = ['', ''];
+    child.stdout.on('data', (d) => {
+      out += d;
+      while (todo.length > 0 && out.includes(todo[0]![0])) child.stdin.write(todo.shift()![1]);
+      if (todo.length === 0) child.stdout.destroy();
+    });
+    child.stderr.on('data', (d) => {
+      err += d;
+      if (err.includes('left-begin\n')) child.stdin.end();
+    });
+    await new Promise((res) => child.on('close', res));
+    expect(err).toBe('code=141\nleft-begin\n');
+    expect(calls()).toEqual(['-g', SET, QUIET, SET, WAS]);
+  });
+
+  // As when the window is closed, or the program that started it is gone. It ends in well under two seconds; the ten are for a busy machine.
+  test.each([
+    ['a pipe', 'at the first question', Q_YES, 0],
+    ['a pipe', 'at the key', Q_KEY, 2],
+    ['a pipe', 'in step 3', '== step 3', 3],
+    ['a terminal', 'at the first question', Q_YES, 0],
+    ['a terminal', 'at the key', Q_KEY, 2],
+    ['a terminal', 'in step 3', '== step 3', 3],
+  ] as const)('from %s, the input and both outputs close %s: it ends by itself', async (from, _where, word, answers) => {
+    let b = box();
+    if (from === 'a terminal') b = standIn(b, SILENT).b;
+    else writeFileSync(join(b.prefix, DOWNLOAD), LONG_KEY);
+    const child = startGroup('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin', `TMPDIR=${b.scratch}`, `HOME=${b.root}`, ...DEV_LINES, '/bin/zsh', '-f', b.installer, ...b.args]);
+    const todo = good.slice(0, answers);
+    let [out, closed] = ['', 0];
+    const ended = new Promise<number>((res) => child.on('exit', () => res(Date.now())));
+    child.stdin.on('error', () => undefined);
+    child.stdout.on('data', (d) => {
+      out += d;
+      while (todo.length > 0 && out.includes(todo[0]![0])) child.stdin.write(todo.shift()![1]);
+      if (closed > 0 || todo.length > 0 || !out.includes(word)) return;
+      closed = Date.now();
+      for (const end of [child.stdin, child.stdout, child.stderr]) end.destroy();
+    });
+    const at = await Promise.race([ended, new Promise<null>((res) => setTimeout(() => res(null), 30_000))]);
+    expect(closed, out).toBeGreaterThan(0);
+    expect(at, 'still running').not.toBeNull();
+    expect(at! - closed).toBeLessThan(10_000);
+  });
+
+  test('^U empties the answer, and wipes what is shown of it', async () => {
+    const { b } = standIn(box());
+    const r = await talk(b, [[Q_YES, `nope${KILL_LINE}yes\n`], [Q_PATH, `/no/such${KILL_LINE}${DOWNLOAD}\n`], ['found that file', INTERRUPT]]);
+    clean(r, 130);
+    const back = String.fromCharCode(8);
+    expect(r.out).toContain(`${Q_YES}nope${`${back} ${back}`.repeat(4)}yes\n`);
+  });
+
+  test('what asks nothing leaves the terminal alone', async () => {
+    const { b, calls } = standIn(box());
+    for (const args of [['--print-manifest'], ['--bogus'], [...b.args, '--expect', '0'.repeat(64)]]) await talk(b, [], args);
+    expect(calls()).toEqual([]);
+  });
+});
+
+test('from a pipe, input without end is read for 20 seconds after a refusal, not for ever', async () => {
+  const b = box();
+  const began = Date.now();
+  const r = await bash(b, '/usr/bin/yes no | /bin/zsh -f "$@"');
+  expect({ status: r.status, err: r.stderr }).toEqual({ status: 1, err: 'guard-install: refused: nothing was done\n' });
+  expect(Date.now() - began).toBeGreaterThan(15_000);
 });

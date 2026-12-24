@@ -107,13 +107,14 @@ test('cleanEnvCarryingNothing() narrows git config and carries nothing', () => {
   Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/hostile', GIT_CONFIG_GLOBAL: '/hostile', GIT_ATTR_NOSYSTEM: '0' });
   try {
     const env = withHome(home, () => cleanEnvCarryingNothing());
-    assert.deepEqual(pairsOf(env), [['core.fsmonitor', 'false'], ['core.attributesFile', '/dev/null']]);
-    assert.equal(env.GIT_CONFIG_COUNT, '2');
+    assert.deepEqual(pairsOf(env), [['core.fsmonitor', 'false'], ['core.attributesFile', '/dev/null'], ['core.commitGraph', 'false']]);
+    assert.equal(env.GIT_CONFIG_COUNT, '3');
+    assert.equal(env.GIT_GRAFT_FILE, '/dev/null/none');
     assert.equal(env.GIT_CONFIG_GLOBAL, '/dev/null');
     assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
     assert.equal(env.GIT_ATTR_NOSYSTEM, '1');
     assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1');
-    assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('GIT_CONFIG')).sort(), ['GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1']);
+    assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('GIT_CONFIG')).sort(), ['GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_KEY_2', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2']);
   } finally {
     for (const [k, v] of saved) {
       if (v === undefined) delete process.env[k];
@@ -140,8 +141,8 @@ test('cleanEnv(root): fsmonitor and the attributes file first, then exactly the 
   unsetIdentity(dir);
   const home = makeHome('[user]\n\temail = global@example.test\n\tname = Global Name\n[alias]\n\tzz = status\n[core]\n\tpager = false\n');
   const [env, list] = withHome(home, () => [cleanEnv(dir), carried(dir)]);
-  assert.deepEqual(pairsOf(env).slice(0, 2), [['core.fsmonitor', 'false'], ['core.attributesFile', '/dev/null']]);
-  assert.deepEqual(pairsOf(env).slice(2), list);
+  assert.deepEqual(pairsOf(env).slice(0, 3), [['core.fsmonitor', 'false'], ['core.attributesFile', '/dev/null'], ['core.commitGraph', 'false']]);
+  assert.deepEqual(pairsOf(env).slice(3), list);
   assert.deepEqual(valuesOf(list, 'user.email'), ['global@example.test']);
   assert.deepEqual(valuesOf(list, 'user.name'), ['Global Name']);
   assert.equal(env.GIT_CONFIG_GLOBAL, '/dev/null');

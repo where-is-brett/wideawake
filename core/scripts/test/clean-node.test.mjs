@@ -6,17 +6,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { mkTmp } from './land-kit.mjs';
-import { MSG } from './installer-kit.mjs';
+import { MSG } from './root-installer-kit.mjs';
 import { NodeNotClean, REQUIRED, takesRunningNode } from './clean-node.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ARGS = ['0.2.0', 'x', '--node', process.execPath, '--test-root', '/made/up'];
-const refusal = (line) => ({ status: 3, stderr: `project ids, separated by spaces: \n${MSG(line)}\n` });
-const CHAIN = refusal('the Node chain: /made/up is writable by the user running the install');
+const ARGS = ['install', '0.2.0', '--node', process.execPath];
+const refusal = (line) => ({ status: 3, stderr: `The account your sessions run in: \n${MSG(line)}\n` });
+const CHAIN = refusal('Node: /made/up can be written by nobody');
 const unclean = { problems: () => ['/made/up: writable by the running user'], env: {} };
 
 test('the refusal of the running Node, whose chain is not clean, leaves the row, naming the folder', () => {
-  assert.throws(() => takesRunningNode(ARGS, CHAIN, unclean), (e) => e instanceof NodeNotClean && e.message.endsWith(': the Node chain: /made/up is writable by the user running the install'));
+  assert.throws(() => takesRunningNode(ARGS, CHAIN, unclean), (e) => e instanceof NodeNotClean && e.message.endsWith(': Node: /made/up can be written by nobody'));
 });
 
 test('with the variable set, the same refusal is an ordinary error', () => {
@@ -27,12 +27,12 @@ test('nothing else leaves the row: another refusal, another status, another Node
   const other = [...ARGS];
   other[3] = '/made/up/node';
   for (const [args, r] of [
-    [ARGS, refusal('the source holds no core/')],
-    [ARGS, refusal('the install root: /made/up is writable by its group or others')],
+    [ARGS, refusal('not an account name: x')],
+    [ARGS, refusal('/made/up can be written by its group or others')],
     [ARGS, { ...CHAIN, status: 0 }],
     [ARGS, { ...CHAIN, status: 1 }],
     [ARGS, { ...CHAIN, status: null }],
-    [ARGS, { status: 3, stderr: `${CHAIN.stderr}${MSG('the source holds no core/')}\n` }],
+    [ARGS, { status: 3, stderr: `${CHAIN.stderr}${MSG('not an account name: x')}\n` }],
     [ARGS, { status: 3, stderr: '' }],
     [other, CHAIN],
     [ARGS.filter((a) => a !== '--node' && a !== process.execPath), CHAIN],

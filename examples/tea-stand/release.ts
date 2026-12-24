@@ -48,10 +48,11 @@ function coreHash(repo: string, rev: string): string | null {
 }
 
 // The trunk: refs/heads/main, else refs/remotes/origin/main (a branch clone or a detached checkout), else null.
+// Asked for by exactly that name: rev-parse would also take a tag such as refs/tags/refs/heads/main.
 export function findTrunk(repo: string, home?: string): string | null {
   const git = makeGit(home ?? process.env.HOME ?? '/nonexistent');
   for (const ref of ['refs/heads/main', 'refs/remotes/origin/main']) {
-    if (git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null) return ref;
+    if (git(repo, ['show-ref', '--verify', '--quiet', ref]) !== null) return ref;
   }
   return null;
 }

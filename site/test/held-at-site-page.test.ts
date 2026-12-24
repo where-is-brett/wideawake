@@ -325,7 +325,7 @@ describe('Undo at the site', () => {
     expect(attempts.withdraw, 'the automatic retries go on').toBeGreaterThan(asked);
   });
 
-  it('an Undo tapped offline stays Undoing after the minute, and a held verdict reads arrived, never undone', async () => {
+  it('an Undo tapped offline says after the minute that it is still trying, and a held verdict reads arrived, never undone', async () => {
     await hold();
     await advance(2_000);
     reach.up = false;
@@ -333,7 +333,7 @@ describe('Undo at the site', () => {
     await advance(100);
     expect(cardText()).toContain(WORDS.undoNotReached);
     await advance(61_000);
-    expect(cardText(), 'after the minute: Undoing…').toBe(WORDS.undoing);
+    expect(cardText(), 'after the minute: still trying').toBe('Undo has not reached the site yet. Still trying.');
     expect(sentOfLoad().has(ID(1)), 'not Sent without a verdict').toBe(false);
     net.withdraw[0] = { status: 200, body: { state: 'held' } };
     reach.up = true;
@@ -547,7 +547,7 @@ describe('the atSite write fails', () => {
 });
 
 describe('Undo while the Confirm is being claimed', () => {
-  it('waits for the claim and its send, then withdraws: never "already being sent"', async () => {
+  it('no send leaves after it: the site is asked once, "Undone" stands only on its word, and the question can be answered again at once', async () => {
     // Held on a hidden page; the show claims it, and that claim's transaction is held open.
     setVisibility('hidden');
     await hold();
@@ -588,6 +588,7 @@ describe('Undo while the Confirm is being claimed', () => {
     await advance(0);
     expect(release, 'the claim is held open').not.toBeNull();
     expect(sends(), 'not sent before the claim commits').toHaveLength(0);
+    net.withdraw[0] = HOLD;
     const took = undo(ID(1), 'line');
     await advance(0);
     release!();
@@ -595,12 +596,22 @@ describe('Undo while the Confirm is being claimed', () => {
     expect(await took).toBe(true);
     await advance(0);
     expect(cardText()).not.toContain('already being sent');
-    expect(sends(), 'the claim sent it once').toHaveLength(1);
-    expect(withdraws(), 'then Undo withdrew it').toHaveLength(1);
+    expect(sends(), 'the claim sends nothing').toHaveLength(0);
+    expect(withdraws(), 'the site is asked').toHaveLength(1);
+    expect(undoneIds().has(ID(1)), 'not before its word').toBe(false);
+    expect(cardText()).not.toContain(W13);
+    net.release(net.calls.indexOf(withdraws()[0]!));
+    await advance(0);
     expect(undoneIds().has(ID(1))).toBe(true);
     expect(cardText()).toContain(W13);
+    // The claim is not left behind: the question is answered again at once, and that answer goes out.
+    expect(await hold(2)).toEqual({ ok: true });
+    await advance(0);
+    expect(sends().map((c) => c.body.answer.id)).toEqual([ID(2)]);
     await advance(120_000);
-    expect(sends()).toHaveLength(1);
+    expect(sends(), 'the one taken back never goes').toHaveLength(1);
+    expect(withdraws(), 'asked once').toHaveLength(1);
     expect(sentOfLoad().has(ID(1))).toBe(false);
+    expect(sentOfLoad().has(ID(2))).toBe(true);
   });
 });

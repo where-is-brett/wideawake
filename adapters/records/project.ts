@@ -52,7 +52,7 @@ function onlyTurn(rec: CoreRecords, item: string): { b: CoreBrief; t: CoreTurn }
 // fields, so that a line broken in two changes nothing.
 const placeOf = (tree: CoreTree, b: CoreBrief, t: CoreTurn): string => {
   const { title, bare } = outsideTurns(tree, b);
-  return JSON.stringify([b.kind, b.stream, b.feature, b.piece, t.identity, title, bare]);
+  return JSON.stringify([b.kind, b.stream, b.feature, b.piece, b.milestone, t.identity, title, bare]);
 };
 
 // A brief's text with one Answer line replaced, every line end kept.
@@ -73,8 +73,9 @@ function noteLine({ id, said, question, plan }: OwnNote): string {
 
 const holds = (t: CoreTurn, text: string, day: string): boolean => t.answer.kind === 'principal' && t.answer.quote === text && t.answer.date === day;
 
-export function recordsAdapter(of: { id: string; timeZone: string }): { timeZone: string; build: Adapter['build']; answers: AnswersPart } {
-  const { id, timeZone } = of;
+// defaultRepo: the repository that holds the records, a full path. It is only given on, for the commands and the keeper.
+export function recordsAdapter(of: { id: string; timeZone: string; defaultRepo?: string }): { timeZone: string; build: Adapter['build']; answers: AnswersPart; defaultRepo?: string } {
+  const { id, timeZone, defaultRepo } = of;
 
   // Why the project file at this tree is not this adapter's; null when it is. `projectId` is null when the project
   // file does not load, and then the id cannot be asked.
@@ -229,5 +230,5 @@ export function recordsAdapter(of: { id: string; timeZone: string }): { timeZone
       }),
   };
 
-  return { timeZone, build, answers };
+  return { timeZone, build, answers, ...(defaultRepo === undefined ? {} : { defaultRepo }) };
 }

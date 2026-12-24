@@ -93,7 +93,7 @@ An answer dated before the question's `Asked` line covers no change; quote a fre
 
 In the `user` form, every upgrade, patches included, needs your dated answer this way. With no trailer the landing refuses (`land upgrade needs the principal's dated words: ...`); with plain dated words that name no turn, or a brief left open, it refuses because what it changes is protected. (`core/scripts/test/upgrade.test.mjs`)
 
-**On 0.1.0**, the move away from it runs 0.1.0's own `land upgrade`, which moves the version lines and the rule block, runs no trial and carries no script, so its turn names `wideawake.yaml` and `CLAUDE.md` only; if the new version's scripts differ, a second landing, the settle, brings them.
+**On 0.1.0**, the move away from it runs 0.1.0's own `land upgrade`, which moves the version lines and the rule block, runs no trial and carries no script, so its turn names `wideawake.yaml` and `CLAUDE.md` only; 0.2.0's scripts differ, so a second landing, the settle, brings them.
 
 ## The trial
 

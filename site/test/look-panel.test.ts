@@ -11,7 +11,7 @@ import { ANSWERING_ON, answeringState, fakeDeps, setVisibility } from './fake-an
 import { PHONE, SIZES, WIDE, WIDEST, caughtBy, reaches, valueOf, weightOf } from './look-cascade.ts';
 import { h } from '../public/app/h.js';
 import { useIdbFactory } from '../public/app/device-key.js';
-import { heldEntriesForTests, holdAnswer, lineFor, needsYou, resetCardLines, resetHoldState, useHold } from '../public/app/answer.js';
+import { STRIP_UNDONE_MS, heldEntriesForTests, holdAnswer, lineFor, needsYou, resetCardLines, resetHoldState, useHold } from '../public/app/answer.js';
 import { W13 } from '../public/app/view-held.js';
 import { answeringChanged, inFlightKey, renderConfirm, resetCardState, useAnswering } from '../public/app/view-confirm.js';
 import { useMotion } from '../public/app/motion.js';
@@ -763,11 +763,17 @@ describe('gone from the display', () => {
     gone();
   });
 
-  it('nothing on the strip once answering is off', async () => {
+  it('once answering is off the strip stays until the wait is over, and its end is said', async () => {
     await open();
     await give();
     await advance(600);
     await refresh(onState({ answering: null, display: without('v2-tap') }));
+    expect(stripUndo()).toBeTruthy();
+    await advance(59_000);
+    expect(stripUndo()).toBeTruthy();
+    await untilSent();
+    expect(stripUndo()).toBeUndefined();
+    await advance(STRIP_UNDONE_MS);
     expect(strips()).toEqual([]);
   });
 

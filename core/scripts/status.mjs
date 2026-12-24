@@ -24,9 +24,10 @@ export function checkLines(root) {
   const mdFile = rec.ctx ? `${rec.ctx.root}/status.md` : null;
   // The status files are compared with a fresh run only on main (the landing writes them there);
   // an owner branch may not commit them, so off main only the records are checked.
-  const branch = (gitTry(root, 'symbolic-ref', '--short', 'HEAD') ?? '').trim();
+  // The full name: with a tag main beside the branch, the short one is heads/main.
+  const branch = (gitTry(root, 'symbolic-ref', '-q', 'HEAD') ?? '').trim();
   // With a record unread the fresh run means nothing, so the comparison is skipped.
-  if (rec.ctx !== null && tree.filtered.size === 0 && (branch === 'main' || branch === 'master')) {
+  if (rec.ctx !== null && tree.filtered.size === 0 && (branch === 'refs/heads/main' || branch === 'refs/heads/master')) {
     for (const [file, make] of [
       [jsonFile, () => statusJsonText(tree)],
       [mdFile, () => renderStatusMd(buildStatus(tree))],

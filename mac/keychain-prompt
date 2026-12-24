@@ -16,6 +16,50 @@ unset id secret MATCH match mbegin mend
 typeset -g +x id= secret=
 local -a parts
 local kc want home stored=0
+typeset -g +x pid= list= site=
+
+# With "--project <id> --list <path>" the two names are those below with .<id> after them, which is what the
+# programs of the Mac read for a project of the machine list. The list also names the project's page, which is
+# shown before anything is asked. Without arguments there is no id.
+readonly ME=$UID
+if (( ARGC )); then
+  [[ $ARGC == 4 && $1 == --project && -n $2 && $3 == --list && $4 == /* ]] || { print -r -- 'not stored: call it as keychain-prompt, or as keychain-prompt --project <id> --list <absolute path of the machine list>'; exit 1 }
+  pid=$2 list=$4
+fi
+
+# read_site <list> <id>: reads the list once, through one open file, and sets site. The file is checked as
+# read_list in the courier and mac/list-file.ts check it: plain, no link, at most 65536 bytes, of root or of
+# this user, not writable by group or others, and judged by what is open. Nothing else of the list is judged.
+read_site() {
+  emulate -L zsh
+  setopt no_unset extendedglob no_multibyte
+  local file=$1 id=$2 line fd
+  local -i repos=0 sites=0
+  local -A st
+  [[ $id == [a-z0-9-](#c1,20) ]] || { print -r -- 'not stored: the project id is not in the form of the list'; return 1 }
+  zmodload zsh/system
+  zmodload -F zsh/stat b:zstat
+  [[ -f $file && ! -L $file ]] || { print -r -- 'not stored: the machine list is refused'; return 1 }
+  sysopen -r -o nofollow,nonblock -u fd -- $file 2>/dev/null || { print -r -- 'not stored: the machine list is refused'; return 1 }
+  if ! zstat -f $fd -H st || (( (st[mode] & 8#170000) != 8#100000 || (st[mode] & 8#22) != 0 || st[size] > 65536 || (st[uid] != 0 && st[uid] != ME) )); then
+    exec {fd}<&-
+    print -r -- 'not stored: the machine list is refused'
+    return 1
+  fi
+  while IFS= read -r -u $fd line || [[ -n $line ]]; do
+    line=${line%%[ $'\t\r']##}
+    if [[ $line == project.$id.repo=* ]]; then (( ++repos )); fi
+    if [[ $line == project.$id.site=* ]]; then
+      (( ++sites ))
+      site=${line#*=}
+    fi
+  done
+  exec {fd}<&-
+  (( repos == 1 && sites == 1 )) || { print -r -- 'not stored: the project is not in the list once, with one repo line and one site line'; return 1 }
+  # The list's form of a host name, by zsh pattern.
+  (( ${#site} <= 253 )) && [[ $site == [a-z0-9]([a-z0-9-]#[a-z0-9]|)(.[a-z0-9]([a-z0-9-]#[a-z0-9]|))## ]] || { print -r -- 'not stored: the site in the list is not in the form of a host name'; return 1 }
+}
+if (( ARGC )); then read_site $list $pid || exit 1; fi
 
 print -r -- 'This asks for exactly two values: "Key id" and "Key secret".'
 print -r -- 'If it asks for anything else, stop and type nothing.'
@@ -42,6 +86,17 @@ shape_ok() {
   setopt extendedglob no_multibyte
   [[ $1 == [0-9a-f](#c32).access && ( $2 == cfast_[A-Za-z0-9](#c40)[0-9a-f](#c8) || $2 == [0-9a-f](#c64) ) ]]
 }
+
+if (( ARGC )); then
+  print -r -- "For the project $pid, whose page is $site."
+  # Looked up without -w: no old value is read.
+  local -a there=(0 0) names=(wideawake-mac-id.$pid wideawake-mac-secret.$pid)
+  integer n
+  for n in 1 2; do
+    $SECURITY find-generic-password -s ${names[n]} -a mac "$kc" >/dev/null 2>&1 && there[n]=1
+  done
+  if (( there[1] || there[2] )); then print -r -- "This replaces the key stored for $pid."; fi
+fi
 
 print -rn -- 'Key id: '
 read -r id || { print -r -- 'not stored: no value read'; exit 1 }
@@ -74,6 +129,70 @@ put() {
     return 1
   fi
 }
+
+# store_pair <project> <id value> <secret value> <had id> <had secret>: a project's two items as one. Both old
+# ones are taken away before either new one is stored, so what stays is never one old and one new. Nothing is
+# stored where an old one is not shown gone, and new ones are taken away again where a later step fails. The
+# signals that would end the run are ignored until it returns, by security too, so that Ctrl-C does not stop it
+# half way.
+store_pair() {
+  emulate -L zsh
+  setopt no_unset pipe_fail
+  trap '' HUP INT QUIT TERM
+  local -a services=(wideawake-mac-id.$1 wideawake-mac-secret.$1) values=($2 $3)
+  local service
+  local -a had=($4 $5) added=(0 0)
+  integer ok=1 left=0 i rc
+  # An item that was there has to be deleted with 0. After that each one is looked up, and only 44, security's
+  # answer where there is no such item, shows that it is gone.
+  for i in 1 2; do
+    $SECURITY delete-generic-password -s ${services[i]} -a mac "$kc" >/dev/null 2>&1
+    rc=$?
+    (( had[i] && rc )) && left=1
+  done
+  for service in $services; do
+    $SECURITY find-generic-password -s $service -a mac "$kc" >/dev/null 2>&1
+    (( $? == 44 )) || left=1
+  done
+  (( left )) && ok=0
+  for (( i = 1; ok && i <= 2; i++ )); do
+    print -r -- "add-generic-password -s ${services[i]} -a mac -w ${values[i]} -T /usr/bin/security -U \"$kc\"" | $SECURITY -i >/dev/null 2>&1 && added[i]=1 || ok=0
+  done
+  if (( ok )); then
+    for service in $services; do
+      $SECURITY find-generic-password -s $service -a mac "$kc" >/dev/null 2>&1 || ok=0
+    done
+  fi
+  if (( ok )); then
+    print -r -- "id item: stored"
+    print -r -- "secret item: stored"
+    return 0
+  fi
+  # Where the new ones were begun they are taken away again, by the same measure.
+  if (( ! left )); then
+    for i in 1 2; do
+      $SECURITY delete-generic-password -s ${services[i]} -a mac "$kc" >/dev/null 2>&1
+      rc=$?
+      (( added[i] && rc )) && left=1
+    done
+    for service in $services; do
+      $SECURITY find-generic-password -s $service -a mac "$kc" >/dev/null 2>&1
+      (( $? == 44 )) || left=1
+    done
+  fi
+  if (( left )); then
+    print -r -- "not stored: part of a key for $1 may still be in the keychain. Run this command again."
+  else
+    print -r -- "not stored: the keychain shows no key for the project $1 now. Run this command again."
+  fi
+  return 1
+}
+if (( ARGC )); then
+  store_pair $pid $id $secret $there[1] $there[2] || stored=1
+  id= secret=
+  exit $stored
+fi
+
 put wideawake-mac-id 'id item' $id || stored=1
 put wideawake-mac-secret 'secret item' $secret || stored=1
 id= secret=

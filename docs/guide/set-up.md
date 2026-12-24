@@ -211,6 +211,8 @@ Every refusal is one line, and the repository is left as it was. The ones you ar
 | `init: refused: HEAD is on main, not piece/wideawake-install` | `init` runs only on that branch | Step 5 |
 | `init: refused: ... run init from <home>/.wideawake/versions/0.1.0` | You ran `init` from your clone | Run it from the installed copy |
 | `land: refused: run from a checkout of main (this is ...)` | Landings run on `main` | `git switch main` |
+| `land: refused: the repository is shallow, so its history is cut short; run git fetch --unshallow first` | The clone was made with `--depth`, so a landing cannot see every commit it must judge. Or somebody ran `git fetch --depth` for another address, which marks the whole repository as shallow | Run that command once. If the refusal stays, the cut came from another address: `git fetch --unshallow <that address> <its branch>` |
+| `main is not one plain branch: another branch or tag has its name, or it points elsewhere` (from `land`, `check`, `init`, `status --live` or the three scripts) | Often a second branch that is `main` in other letters, such as `Main` | `git for-each-ref --ignore-case refs/heads/main` lists them; rename or delete the other one. If `Main` is your only one: `git branch -M Main main` |
 | `land: refused: the working tree is not clean` | A new or changed file, often `.claude/settings.json` made after step 5 | Move it aside until the install has landed, then step 4 |
 | `land: refused: piece/wideawake-install is not a descendant of main` | `main` moved after the install branch was made, often by a settings commit | Put the install branch back on top: `git rebase main piece/wideawake-install`, then `git switch main` and land again |
 | `land: refused: no change log entry for 0.1.0 on <clone>'s main` | `--from` names a clone whose `main` lacks the entry | Point `--from` at a full clone with `main` |
@@ -253,6 +255,7 @@ A `hooks:` block in a skill or agent's front matter that holds the letters `env`
 
 Not closed in this version:
 
+- A file that git ignores can change what your check sees, such as a tool in `node_modules/`. It lies in the checkout and no landing judges it.
 - `check`'s hook walk reads `..` as text. A branch link through a link of yours that points into the project can therefore reach a protected file and not be refused.
 
 ### Cover lines for hooks and env entries

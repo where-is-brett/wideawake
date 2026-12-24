@@ -59,6 +59,8 @@ describe('the rule for main, repeated in the guard', () => {
     mkdirSync(repo);
     const git = (...args: string[]): string => execFileSync('/usr/bin/git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', env: { PATH: '/usr/bin:/bin', HOME: repo, ...DEV_TOOLS } });
     git('init', '-q', '-b', 'main');
+    git('config', 'gc.auto', '0');
+    git('config', 'maintenance.auto', 'false');
     git('config', 'user.name', 't');
     git('config', 'user.email', 't@example.invalid');
     writeFileSync(join(repo, 'a.txt'), 'a');

@@ -268,11 +268,11 @@ Checked by: not checked by the first version.
 
 A version of the method can be installed on the machine, in a folder that only the administrator can write. This is the `system` form of install. It is optional and for developers only, and no landing moves a project onto it yet, so your projects do not need it. This step makes the folder, so that the checker can watch it.
 
-The installer is `core/install/wideawake-install-version`. It writes to `/usr/local/lib/wideawake`: each version in a folder of its own, `/usr/local/lib/wideawake/<version>`, with `records/` and `projects/` beside them.
+The installer is `core/install/wideawake-installer`. You put it in place once, and root owns it. It writes to `/usr/local/lib/wideawake`: itself, as `installer`; each version in a folder of its own, `/usr/local/lib/wideawake/<version>`; and that version's install record in `records/`.
 
 **Yours**: your admin password.
 
-You will see: a folder owned by root, empty until a version is installed.
+You will see: a folder owned by root, empty until the installer is put in place.
 It changes: the folder exists and is closed to the sessions' login; the machine list names it.
 
 At the admin login, make the folder:
@@ -291,7 +291,7 @@ sudo nano '/usr/local/etc/wideawake/machine'
 versions=/usr/local/lib/wideawake
 ```
 
-Installing a version is a separate act, and you do not need it to finish this list. The installer runs as root and comes from the version being installed, which sessions can write. Before you run it, read it and compare it and the version's hash with the published release's tag, never with `main`. It runs through `sudo` at the admin login and takes `<version> <hash> --from <folder> --session-user <name> --node <path>`, where `--from` is a folder outside any git checkout that holds only `VERSION` and `core/`; with `--print <version> --from <folder> --session-user <name>` it shows the hash and installs nothing. What it checks and what it does not prove: `docs/design/versions.md`.
+Putting the installer in place and installing a version are separate acts, and you need neither to finish this list. Both are in `docs/guide/system-install.md`: open that page on the published repository at a release's tag, by its full address, and never take a command or a hash from a session. Its first block puts the installer in place. Then, for each version, it runs through `sudo` at the admin login as `sudo /usr/local/lib/wideawake/installer install <version> --node <path>`, and asks for the sessions' account, the project's id and the version's hash. What it checks and what it does not prove: `docs/design/versions.md`.
 
 Every folder from `/` down to it, and everything inside it, must be owned by root or the admin login and closed to the sessions' login.
 

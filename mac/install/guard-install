@@ -2,13 +2,16 @@
 path=()
 emulate -LR zsh
 setopt no_unset pipe_fail extendedglob
+# A trap set in one of the functions below holds after it.
+unsetopt local_traps
 umask 077
 # The manifest's order must not depend on the terminal's language.
 typeset -x LC_ALL=C
-readonly ZSH=/bin/zsh ENV=/usr/bin/env SUDO=/usr/bin/sudo DSCL=/usr/bin/dscl ID=/usr/bin/id SHA=/sbin/sha256 CP=/bin/cp RM=/bin/rm MV=/bin/mv LN=/bin/ln MKDIR=/bin/mkdir CHMOD=/bin/chmod CHOWN=/usr/sbin/chown LAUNCHCTL=/bin/launchctl OPENSSL=/usr/bin/openssl TEE=/usr/bin/tee INSTALL=/usr/bin/install FIND=/usr/bin/find XCSEL=/usr/bin/xcode-select PLUTIL=/usr/bin/plutil SAFE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+readonly ZSH=/bin/zsh ENV=/usr/bin/env SUDO=/usr/bin/sudo DSCL=/usr/bin/dscl ID=/usr/bin/id SHA=/sbin/sha256 CP=/bin/cp RM=/bin/rm MV=/bin/mv LN=/bin/ln MKDIR=/bin/mkdir CHMOD=/bin/chmod CHOWN=/usr/sbin/chown LAUNCHCTL=/bin/launchctl OPENSSL=/usr/bin/openssl TEE=/usr/bin/tee INSTALL=/usr/bin/install FIND=/usr/bin/find XCSEL=/usr/bin/xcode-select PLUTIL=/usr/bin/plutil STTY=/bin/stty SAFE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 readonly ARG0=$0 SELF=${0:A}
 zmodload zsh/stat
 zmodload zsh/datetime
+zmodload zsh/system
 
 # The guard's part of the installer. Typed once in the principal's admin login, as root, for one project:
 #   guard-install --project <id> --session-user <name> --repo <path> --inbox-root <folder> --target-url <url> --app-id <digits>
@@ -47,19 +50,145 @@ integer STAGE=0 INPUT_PHASE=0 UNDO_FROM=2 RECOVERED=0
 STEP_WORD=step KEY_ASIDE= PINNED= CODE_ASIDE=
 typeset -a ACL_DONE MADE MADE_SESS MADE_USERS MADE_GROUPS
 typeset -A made_set
+# The questions. A terminal is read key by key while they are asked: in line mode a pasted ^D reads as the end of the
+# input, and what follows it goes to the shell. A pipe is read line by line, and one input answers every question.
+# SAVED: the terminal's settings from before the first question; empty while none was asked at a terminal.
+# KEYED: the terminal is surely read key by key now. EMPTY: it was read empty since then.
+# CLOSED: set once nobody reads the output any more.
+integer KEYED=0 EMPTY=0
+SAVED= ANSWER= CLOSED=
 # drain_input: reads and drops whatever is still waiting on the input, without echoing, until it is quiet for a
-# second, so a refused paste leaves no key lines for the parent shell to run and keep in its history.
+# second, so a refused paste leaves no key lines for the parent shell to run and keep in its history. It ends after
+# 20 seconds in all, so that input without end cannot hold the program.
 drain_input() {
   local c
-  while read -rs -t 1 -u 0 -k 1 c; do :; done
+  integer stop=$(( SECONDS + 20 ))
+  while (( SECONDS < stop )) && sysread -i 0 -s 1024 -t 1 c; do :; done
+  EMPTY=1
   return 0
+}
+# keys_on: the settings are kept once, before anything is set, so that a stop at any point from there gives them back.
+keys_on() {
+  local was
+  (( ! KEYED )) || return 0
+  if [[ -z $SAVED ]]; then
+    was=$($ENV -i $STTY -g 2>/dev/null) || return 1
+    [[ $was =~ '^[A-Za-z0-9=:_-]+$' ]] || return 1
+    SAVED=$was
+  fi
+  EMPTY=0
+  $ENV -i $STTY -icanon -isig -iexten -ixon -echo icrnl -inlcr -igncr min 1 time 0 2>/dev/null || return 1
+  # Only now: a signal can end stty before it did anything, and then the terminal is still in line mode.
+  KEYED=1
+}
+# keys_off [settings]: gives the settings back, but for the ones named.
+keys_off() {
+  KEYED=0
+  $ENV -i $STTY $SAVED "$@"
+}
+# begin_questions and end_questions stand around each group of questions. What was typed or pasted before the first of
+# them answers none of them, and what is still there after the last answer is dropped before a step begins.
+begin_questions() {
+  [[ -t 0 ]] || return 0
+  INPUT_PHASE=1
+  # An output that closes would end the run at once, with the settings not given back. Now the print fails instead.
+  trap '' PIPE
+  keys_on || die "refused: the terminal's settings could not be read or set"
+  drain_input
+  EMPTY=0
+}
+end_questions() {
+  if (( KEYED )); then
+    drain_input
+    steps_on || die "refused: the terminal's settings could not be given back"
+  fi
+  INPUT_PHASE=0
+}
+# steps_on: a step works with the terminal as it was, so that ^C stops it, but with no echo: a key pasted meanwhile is
+# not shown. And without ^S: an output stopped in a step would stay stopped at the next question, where ^Q and ^C are
+# only characters, and nothing typed would help.
+steps_on() {
+  trap output_closed PIPE
+  keys_off -echo -ixon
+}
+# before_guard: the guard's own recover asks for its yes itself, in line mode. What was typed before it is dropped, and
+# what is typed there is shown. ^S is off for the same reason as in a step.
+before_guard() {
+  begin_questions
+  [[ -n $SAVED ]] || return 0
+  keys_off -ixon || die "refused: the terminal's settings could not be given back"
+  trap output_closed PIPE
+  INPUT_PHASE=0
+}
+# output_closed: on SIGPIPE. It only notes it, and ends what would be said of each print that fails: to exit in the
+# middle of a print can hang or crash zsh. gone_if_closed then ends the run, with the code the signal gives.
+output_closed() {
+  unsetopt local_traps
+  trap '' PIPE
+  exec 2>/dev/null
+  CLOSED=1
+}
+gone_if_closed() { [[ -z ${CLOSED-} ]] || exit 141 }
+# read_keys <shown|hidden>: sets ANSWER to what is typed or pasted up to the next line end, and fails at the end of the
+# input. Only a printable character is ever shown, so that no other byte of a paste is played back.
+# No 2>/dev/null at sysread: a signal that comes while it waits is answered there, and its words would be lost.
+read_keys() {
+  local c
+  ANSWER=
+  while true; do
+    c=
+    sysread -i 0 -s 1 c || return 1
+    case $c in
+      $'\n') break ;;
+      $'\x03')
+        print -r -- ''
+        stopped 130 interrupted ;;
+      $'\x7f'|$'\b')
+        [[ -n $ANSWER ]] || continue
+        [[ $1 == hidden || $ANSWER[-1] != [\ -~] ]] || print -n -- '\b \b'
+        ANSWER=${ANSWER%?}
+        continue ;;
+      # ^U takes the whole answer back.
+      $'\x15')
+        c=${ANSWER//[^\ -~]/}
+        [[ $1 == hidden ]] || repeat ${#c} print -n -- '\b \b'
+        ANSWER=
+        continue ;;
+    esac
+    # Far longer than any answer: the rest is read and not kept.
+    (( ${#ANSWER} < 1000 )) || continue
+    ANSWER+=$c
+    [[ $1 == hidden || $c != [\ -~] ]] || print -rn -- $c
+  done
+  # The line end of what was shown, as a terminal in line mode shows it.
+  [[ $1 == hidden ]] || print -r -- ''
+}
+# read_answer [hidden]: one answer, without the blanks around it.
+read_answer() {
+  if (( KEYED )); then
+    read_keys ${1:-shown} || return 1
+    ANSWER=${${ANSWER##[ $'\t']#}%%[ $'\t']#}
+  else
+    read -r ANSWER
+  fi
+}
+# read_key_line: sets line to the next line of the pasted key, with nothing taken off.
+read_key_line() {
+  if (( KEYED )); then
+    read_keys hidden || return 1
+    line=$ANSWER
+  else
+    IFS= read -rs line
+  fi
 }
 # die: stops. In the input phase it first drains the input. Once step 2 has begun it also prints the commands that
 # undo what was done so far.
 die() {
+  gone_if_closed
   (( ! INPUT_PHASE )) || drain_input
   print -ru2 -- "guard-install: $1"
   (( STAGE < UNDO_FROM )) || undo_list
+  gone_if_closed
   exit 1
 }
 undo_line() { print -r -- "undo: ${(j: :)${(q-)@}}" }
@@ -130,6 +259,7 @@ undo_list() {
 step() {
   STAGE=$1
   print -r -- "== $STEP_WORD $1: $2"
+  gone_if_closed
   if (( DRY )) && [[ ${WIDEAWAKE_GUARD_DRYRUN_FAIL_AT:-} == $1 ]]; then die 'injected failure (dry run test)'; fi
 }
 # acl_add <perms> <path>: one entry for the guard user, remembered for the undo list.
@@ -137,7 +267,10 @@ acl_add() {
   priv $CHMOD +a "user:$GUARD_USER allow $1" $PFX$2
   ACL_DONE+=("$2|$1")
 }
-show() { print -r -- "+ ${(j: :)${(q-)@}}" }
+show() {
+  print -r -- "+ ${(j: :)${(q-)@}}"
+  gone_if_closed
+}
 # run: prints the command and runs it, in a dry run too. Used for what stays under the prefix.
 run() { show "$@"; "$@" || die "failed: $1" }
 # priv: prints the command and runs it only for real. Used for everything that touches the Mac itself.
@@ -669,12 +802,40 @@ try {
 # Sourced by a test: only the functions are wanted.
 if [[ $ZSH_EVAL_CONTEXT == *:file* ]]; then return 0; fi
 
-# A stop of any kind, from step 2 on (a recovery: from its step 1 on), prints the undo list.
-TRAPINT() { print -ru2 -- 'guard-install: interrupted'; (( STAGE < UNDO_FROM )) || undo_list; exit 130 }
-TRAPTERM() { print -ru2 -- 'guard-install: terminated'; (( STAGE < UNDO_FROM )) || undo_list; exit 143 }
+# finish: every way out comes through here. Once a question was asked at a terminal, what is still waiting there is
+# dropped, and only then are the settings given back.
+finish() {
+  (( ZSH_SUBSHELL == 0 )) || return 0
+  unsetopt local_traps
+  # No second signal cuts this off before the terminal is as it was.
+  trap '' HUP INT QUIT PIPE TERM
+  [[ -n $SAVED ]] || return 0
+  if (( ! KEYED || ! EMPTY )); then
+    keys_on || :
+    drain_input
+  fi
+  keys_off || :
+}
+trap finish EXIT
+# stopped <code> <word>: a stop of any kind, from step 2 on (a recovery: from its step 1 on), prints the undo list.
+stopped() {
+  # The function that was stopped may have this on, and would then take back both traps as it ends.
+  unsetopt local_traps
+  trap '' HUP INT QUIT PIPE TERM
+  # What cannot be printed any more must not count as a failed command.
+  trap - ZERR
+  print -ru2 -- "guard-install: $2"
+  (( STAGE < UNDO_FROM )) || undo_list
+  exit $1
+}
+trap 'stopped 129 "hung up"' HUP
+trap 'stopped 130 interrupted' INT
+trap 'stopped 131 quit' QUIT
+trap 'stopped 143 terminated' TERM
 TRAPZERR() {
   local rc=$?
   [[ $ZSH_SUBSHELL == 0 ]] || return $rc
+  gone_if_closed
   print -ru2 -- 'guard-install: a command failed unexpectedly'
   (( STAGE < UNDO_FROM )) || undo_list
   exit 1
@@ -799,10 +960,12 @@ if (( RECOVER )); then
   # the answers, before anything is done. Root reads a candidate only from their staging folder: a root-owned folder
   # chain closed to the sessions, with no link. It never opens a path in the sessions' folders.
   integer tries=0 ok=0
+  begin_questions
   candidate=
   while (( ! ok )); do
     print -rn -- "Candidate ledger: the path of one you copied into a root-owned folder, or local for the guard's own guard/ledger branch, or press return for GitHub's guard/ledger as it stands: "
-    read -r candidate || { print -r -- ''; die 'refused: no answer; nothing was done'; }
+    read_answer || { print -r -- ''; die 'refused: no answer; nothing was done'; }
+    candidate=$ANSWER
     [[ -n ${candidate//[[:space:]]/} ]] || { candidate=; break; }
     [[ $candidate != local ]] || break
     (( ++tries <= 5 )) || die 'refused: too many tries; nothing was done'
@@ -813,8 +976,10 @@ if (( RECOVER )); then
     ok=1
   done
   print -rn -- 'Floor: the highest seq the dashboard has verified, read in your admin account: '
-  read -r floor || { print -r -- ''; die 'refused: no answer; nothing was done'; }
+  read_answer || { print -r -- ''; die 'refused: no answer; nothing was done'; }
+  floor=$ANSWER
   [[ $floor =~ '^[0-9]{1,15}$' ]] || die 'refused: the floor is a whole number; nothing was done'
+  end_questions
   show cd /
   cd /
 
@@ -878,10 +1043,12 @@ if (( RECOVER )); then
 
   step 6 "pin the new key"
   print -r -- "new key fingerprint (sha-256): $fingerprint"
+  begin_questions
   print -rn -- "Pin it as guard-pub-$pin_n.pem? Compare the fingerprint with the one the dashboard will show. Type yes: "
-  read -r answer || answer=
+  read_answer || ANSWER=
   print -r -- ''
-  [[ $answer == yes ]] || die 'refused: the new key is not pinned'
+  [[ $ANSWER == yes ]] || die 'refused: the new key is not pinned'
+  end_questions
   [[ $(next_pin_n $PFX$PINS) == $pin_n ]] || die 'refused: the pins folder changed'
   pinf=$PINS/guard-pub-$pin_n.pem
   run $CHMOD 755 $PFX$PINS
@@ -914,11 +1081,13 @@ if (( RECOVER )); then
 
   step 8 "the guard's own recover, as the guard user"
   print -r -- "It checks the chain, the floor, the head commit, that neither its own ledger nor GitHub's is cut or forked, and that GitHub's main is in the candidate; it prints the new key fingerprint again, and asks for yes."
+  before_guard
   show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS $GUARDDIR/cli.ts recover --pins $PINS --candidate $cand --floor $floor --github-ledger $ghl --github-main $gh_main '<' /dev/tty
   if (( ! DRY )); then
     $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS $GUARDDIR/cli.ts recover --pins $PINS --candidate $cand --floor $floor --github-ledger $ghl --github-main $gh_main </dev/tty || die 'refused: the guard did not recover (its reason is above)'
   fi
   RECOVERED=1
+  [[ -z $SAVED ]] || steps_on || :
   asguard $RM -f -- $cand $ghl
 
   step 9 "start the daemon"
@@ -950,10 +1119,11 @@ code_checks $CHECK_RUNNER $DASHBOARD_KEYS
 # ---- step 1 ----------------------------------------------------------------------------------
 step 1 "the exception line"
 INPUT_PHASE=1
+begin_questions
 print -rn -- "Is the guard's exception line in the Mac's rules page? Type yes: "
-read -r answer || answer=
+read_answer || ANSWER=
 print -r -- ''
-[[ $answer == yes ]] || die 'refused: nothing was done'
+[[ $ANSWER == yes ]] || die 'refused: nothing was done'
 # The guard user cannot read the folder this was started from; every sudo -u below needs a folder it can read.
 show cd /
 cd /
@@ -966,7 +1136,8 @@ INPUT_PHASE=1
 integer tries=0 ok=0 got_begin=0 nlines=0
 while (( ! ok )); do
   print -rn -- 'Path of the downloaded App key file (what you type here is not shown): '
-  read -rs download || { print -r -- ''; die 'refused: no answer'; }
+  read_answer hidden || { print -r -- ''; die 'refused: no answer'; }
+  download=$ANSWER
   print -r -- ''
   [[ -n ${download//[[:space:]]/} ]] || continue
   (( ++tries <= 5 )) || die 'refused: too many tries'
@@ -983,7 +1154,7 @@ done
 print -r -- 'found that file'
 print -rn -- 'App key (hidden; paste it whole, then press return): '
 appkey=
-while IFS= read -rs line; do
+while read_key_line; do
   line=${line%$'\r'}
   if (( ! got_begin )); then
     [[ -n ${line//[[:space:]]/} ]] || continue
@@ -1007,7 +1178,7 @@ if [[ ${appkey%$'\n'} != "$want" ]]; then
   die 'refused: the pasted key does not match the downloaded file; nothing was done'
 fi
 want=
-INPUT_PHASE=0
+end_questions
 
 # ---- step 2 ----------------------------------------------------------------------------------
 step 2 "the guard user and the check user"
@@ -1145,15 +1316,18 @@ print -r -- "main: $main_hash"
 # ---- step 9 ----------------------------------------------------------------------------------
 step 9 "line 0"
 tries=0
+begin_questions
 while true; do
   print -rn -- 'Type the hash of main you accept as line 0: '
-  read -r accepted || { print -r -- ''; die 'refused: no answer'; }
+  read_answer || { print -r -- ''; die 'refused: no answer'; }
+  accepted=$ANSWER
   print -r -- ''
   [[ -n ${accepted//[[:space:]]/} ]] || continue
   (( ++tries <= 5 )) || die 'refused: too many tries'
   [[ ${(L)accepted} == $main_hash ]] && break
   print -r -- 'that is not the hash of the main that was fetched; try again'
 done
+end_questions
 integer now_ms=$(( EPOCHSECONDS * 1000 ))
 show $SUDO -u $GUARD_USER $ENV -i PATH=$SAFE_PATH HOME=$GHOME $NODE_FS --input-type=module -e '<line 0 writer>' -- $GUARDDIR $GHOME/ledger.jsonl $GHOME/guard-key.pem $PROJECT $main_hash $now_ms
 if (( ! DRY )); then

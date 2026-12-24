@@ -57,6 +57,8 @@ export function settlesEntryProblem(entry) {
 const at = (file, msg) => (file ? `${file}: ${msg}` : msg);
 const splitLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trimEnd());
 const stripTicks = (s) => s.replace(/^`(.*)`$/, '$1');
+// For a text kept as it stands in its line; every other text is trimmed, which drops the mark too.
+const dropMark = (s) => s.replace(/^\uFEFF+/, '');
 export const baseName = (file) => path.posix.basename(String(file || '')).replace(/\.[^.]*$/, '');
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -329,8 +331,9 @@ function readRoadmap(lines, sec, file, problems) {
       }
       const text = line.slice(2);
       if (h.name === 'Later') {
-        if (text === '') problems.push(at(file, `Roadmap: Later: line ${i + 1} is empty`));
-        else out.later.push(text);
+        const later = dropMark(text);
+        if (later === '') problems.push(at(file, `Roadmap: Later: line ${i + 1} is empty`));
+        else out.later.push(later);
         continue;
       }
       const m = /^([a-z0-9]+(?:-[a-z0-9]+)*): (\S.*)$/.exec(text);
@@ -428,7 +431,7 @@ export function readStream(text, file, ctx) {
   for (const s of secs) {
     const body = lines.slice(s.line + 1, s.end);
     if (s.name === 'State') {
-      value.stateText = body.filter(Boolean).join(' ');
+      value.stateText = dropMark(body.filter(Boolean).join(' '));
       const dates = value.stateText.match(/\d{4}-\d{2}-\d{2}/g);
       if (dates) value.stateDate = dates[dates.length - 1];
       else problems.push(at(file, 'the State section holds no date'));
@@ -500,7 +503,7 @@ export function readMilestone(text, file, ctx) {
         value.legs.push({ stream: row.cells[0], leg: row.cells[1], line: row.line });
       }
     } else if (keyOf[s.name] && value[keyOf[s.name]] === '') {
-      value[keyOf[s.name]] = lines.slice(s.line + 1, s.end).filter(Boolean).join('\n');
+      value[keyOf[s.name]] = dropMark(lines.slice(s.line + 1, s.end).filter(Boolean).join('\n'));
     }
   }
   return { value, problems };
@@ -614,8 +617,8 @@ export function readBrief(text, file, ctx) {
     const body = lines.slice(s.line + 1, s.end).filter(Boolean);
     if (s.name === 'Where this sits' || s.name === 'What it is for') {
       if (body.length > 3) problems.push(at(file, `"${s.name}" has ${body.length} lines; the limit is 3`));
-      if (s.name === 'Where this sits') value.whereThisSits = body.join('\n');
-      else value.whatItIsFor = body.join('\n');
+      if (s.name === 'Where this sits') value.whereThisSits = dropMark(body.join('\n'));
+      else value.whatItIsFor = dropMark(body.join('\n'));
     } else if (s.name === 'Turns') {
       readTurns(lines, s, file, value, problems, ctx, String(text ?? '').split(/\r?\n/));
     }

@@ -49,6 +49,9 @@ function copyOfTree(): string {
   git(root, 'config', 'user.name', 't');
   git(root, 'config', 'user.email', 't@example.test');
   git(root, 'config', 'commit.gpgsign', 'false');
+  // A commit starts git's upkeep, which goes on by itself and can write here while afterAll removes the folder.
+  git(root, 'config', 'gc.auto', '0');
+  git(root, 'config', 'maintenance.auto', 'false');
   git(root, 'add', '-A');
   git(root, 'commit', '-q', '-m', 'start');
   return root;

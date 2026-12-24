@@ -172,7 +172,7 @@ export const FINALITY: Readonly<Record<string, Readonly<Row>>> = Object.freeze({
   'changed': row('split', 'Final when the entry now is well formed and its rev differs, or the entry at `builtFrom` differs. May-change when the entry now is malformed (`entryNowValid` false).'),
   'not-on-main': row('may-change', 'A later main can carry `builtFrom` on its first-parent line.'),
   'before-display': row('final', "Two fixed days: the day of `builtFrom` and the answer's day."),
-  'behind': row('may-change', "With no next build, the bound moves with each day's landing."),
+  'behind': row('split', 'Final when main has a commit after `builtFrom` (`hasNext`): the bound is its day plus two. May-change otherwise: the landing day stands in, and moves.'),
   'too-old': row('split', 'Final when landing > day + 7. May-change when landing < day.'),
   'outside-session': row('final', "The session's days and the answer's day are fixed."),
   'text': row('final', 'Reached only after the rev matches.'),
@@ -181,7 +181,7 @@ export const FINALITY: Readonly<Record<string, Readonly<Row>>> = Object.freeze({
   'check-off': row('may-change', '`CHECK_OFF_COUNTS` is a constant in format/contract.js that may be turned on.'),
 });
 
-export type Facts = { day: string; landing: string; entryNowValid: boolean; sessionHeldPasses: boolean; sessionLineEmpty: boolean; ownLineCounted: boolean; idUsedOnMain: boolean };
+export type Facts = { day: string; landing: string; entryNowValid: boolean; sessionHeldPasses: boolean; sessionLineEmpty: boolean; ownLineCounted: boolean; idUsedOnMain: boolean; hasNext?: boolean };
 
 // The day seven days after a day, or null when it is not a real day.
 function plus7(day: string): string | null {
@@ -190,7 +190,8 @@ function plus7(day: string): string | null {
   return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null;
 }
 
-// Whether a refusal can never be undone by anything the repository or the spool can hold later.
+// Whether a refusal can never be undone by anything the repository or the spool can hold later, as long as main's
+// first-parent line only grows.
 export function isFinal(reason: string, facts: Facts): boolean {
   if (!Object.hasOwn(FINALITY, reason)) return false;
   switch (FINALITY[reason]!.class) {
@@ -208,6 +209,8 @@ export function isFinal(reason: string, facts: Facts): boolean {
       return facts.sessionHeldPasses === true || facts.sessionLineEmpty === true;
     case 'changed':
       return facts.entryNowValid === true;
+    case 'behind':
+      return facts.hasNext === true;
     case 'too-old': {
       const last = plus7(facts.day);
       return last !== null && facts.landing > last;
@@ -542,6 +545,15 @@ type Against = ReturnType<typeof firstParentLine> &
 // `failed` is null when the answer passes; else the reason, and whether it is that an answer already stands on main.
 // `entry` is the entry at `main`, as it was read for the check.
 type Checked = { entry: unknown; failed: { reason: string; stands: boolean } | null };
+
+// Whether another answer to the item already stands on main. Asked only when builtFrom is on main's first-parent line; an
+// answer whose builtFrom is off that line is refused not-on-main (may-change) before this. The first answer stands: a
+// counted answer line for this item, another id, in a commit after builtFrom. Final.
+function answeredSince(at: Against, a: SpoolAnswer): boolean {
+  const from = at.commitLines.findIndex((c) => c.sha === a.builtFrom);
+  return from >= 0 && at.commitLines.slice(0, from).some((c) => c.answers.some((x) => x.item === a.item && x.id !== a.id));
+}
+
 async function checked(of: AnswersCase, at: Against, a: SpoolAnswer, session: SpoolSession): Promise<Checked> {
   const { repo } = at;
   const onMain = at.line.has(a.builtFrom);
@@ -566,13 +578,10 @@ async function checked(of: AnswersCase, at: Against, a: SpoolAnswer, session: Sp
     of.zone,
   );
   const fails = (reason: string, stands = false): Checked => ({ entry: entryNow, failed: { reason, stands } });
-  if (!r.ok) return fails(r.reason);
+  // Asked of a late answer too, before it is told to answer again.
+  if (!r.ok) return r.reason === 'behind' && answeredSince(at, a) ? fails('answered', true) : fails(r.reason);
   if (of.placeOf !== undefined && entryNow != null && entryBuilt != null && of.placeOf(entryNow) !== of.placeOf(entryBuilt)) return fails('changed');
-  // An answer to an item whose answer already stands on main. Reached only when builtFrom is on main's first-parent
-  // line; an answer whose builtFrom is off that line is refused not-on-main (may-change) as before and never gets here.
-  // The first answer stands: a counted answer line for this item, another id, in a commit after builtFrom. Final.
-  const from = at.commitLines.findIndex((c) => c.sha === a.builtFrom);
-  if (from >= 0 && at.commitLines.slice(0, from).some((c) => c.answers.some((x) => x.item === a.item && x.id !== a.id))) return fails('answered', true);
+  if (answeredSince(at, a)) return fails('answered', true);
   return { entry: entryNow, failed: null };
 }
 
@@ -853,10 +862,14 @@ async function locked(of: AnswersCase, o: RunInput, landing: string, lines: stri
         sessionLineEmpty: sets.sessionsOnMain.get(a.session) === '',
         ownLineCounted: ownCounted(a),
         idUsedOnMain: sets.usedIds.has(a.id),
+        hasNext: fp.childOf.has(a.builtFrom),
       });
     }
     results.push({ id: a.id, pass, reason: reason ?? '', final });
   }
+  // `behind` asks the person to answer again, so it is not said while another answer to the same item passes. When that
+  // one has landed, the late one is `not-waiting`, or `answered` where the entry still stands.
+  for (const r of results) if (r.reason === 'behind' && passedItems.has(answers.get(r.id)?.item ?? '')) r.final = false;
   // Main is the truth. An id that is the parsed answer id of a counted answer line on main's first-parent line has
   // landed: nothing not-recorded is ever sent for it, and it leaves the marker and the record. A run with --now touches neither.
   // With `again` the record stays unless it says too-old: main holds the id, but a second asking must not find the refusal gone.

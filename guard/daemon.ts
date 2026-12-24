@@ -23,6 +23,7 @@ import {
 import { dirname, join } from 'node:path';
 import { pushSigned, unconfirmed, type CopyContext } from './copy.ts';
 import { gitGuard } from './git.ts';
+import { shown } from './head-objects.ts';
 import { handleLanding, parseRequest, BUNDLE_CAP, REQUEST_CAP, type LandingContext } from './landing.ts';
 import { appendLine, headOf, readChain, type LedgerLine } from './ledger.ts';
 import { commitOfMain, NotMain } from './main-commit.ts';
@@ -375,6 +376,7 @@ function unanswered(ctx: DaemonContext, why: string, began: number): void {
     ctx.log(`main of the guard repository could not be read before the push: ${why}; nothing is pushed`);
   } else if (began < s.since) {
     s.since = began;
+    s.saidAgain = false;
   } else if (!s.saidAgain && now - s.since >= UNANSWERED_MS) {
     s.saidAgain = true;
     ctx.log(`main of the guard repository could not be read since ${new Date(s.since).toISOString()}; nothing was pushed in that time`);
@@ -455,8 +457,18 @@ function reconcile(ctx: DaemonContext, lines: LedgerLine[], beforePush = false):
         .split('\n')
         .find((l) => l.endsWith(' refs/heads/main'))
         ?.split(' ')[0];
+      // The list leaves out a symbolic ref that leads to no commit, though something stood there.
+      let ledTo: string | undefined;
+      if (stood === undefined) {
+        try {
+          ledTo = g(['symbolic-ref', '-q', '--no-recurse', 'refs/heads/main']);
+        } catch (e) {
+          if (!hasStatus(e)) throw e;
+        }
+      }
       g(['update-ref', '--no-deref', 'refs/heads/main', head]);
-      ctx.log(`main of the guard repository was put back to the ledger head; ${stood === undefined ? 'there was none' : `it stood at ${stood}`}`);
+      const was = stood !== undefined ? `it stood at ${stood}` : ledTo !== undefined ? `it was a symbolic ref to ${shown(Buffer.from(ledTo.trim()))}, which leads to no commit` : 'there was none';
+      ctx.log(`main of the guard repository was put back to the ledger head; ${was}`);
       ok = read() === 'head';
     }
     ctx.st.silent = null;
