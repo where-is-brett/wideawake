@@ -426,7 +426,9 @@ describe('all the program loads', () => {
     const { files, others } = walk();
     expect(files).toContain('mac/live/wall.ts');
     expect(files).toContain('mac/keeper.ts');
-    expect(files.filter((f) => f.startsWith('adapters/')).length).toBeGreaterThan(0);
+    // A copy that holds no project's adapter has none to walk.
+    const adapters = readdirSync(join(ROOT, 'adapters')).filter((id) => existsSync(join(ROOT, 'adapters', id, 'index.ts')));
+    expect(files.filter((f) => f.startsWith('adapters/')).length > 0).toBe(adapters.length > 0);
     expect(files.filter((f) => !FOLDERS.includes(f.split('/')[0]!))).toEqual([PROOF]);
     expect(others.filter((o) => !o.startsWith('node:'))).toEqual([]);
     const source = (file: string): string => readFileSync(join(ROOT, file), 'utf8');
