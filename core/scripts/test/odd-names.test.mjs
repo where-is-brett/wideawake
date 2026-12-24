@@ -303,7 +303,7 @@ test("the repository's own filter still runs at the clean status: a checkout mad
 // ---- the git calls of a landing that do not run under its environment ----
 
 // Commands that write no index, ref or checkout. symbolic-ref only with one name to read.
-const READS = ['config', 'rev-parse', 'symbolic-ref', 'ls-files', 'ls-tree', 'show', 'cat-file', 'interpret-trailers'];
+const READS = ['config', 'rev-parse', 'for-each-ref', 'symbolic-ref', 'ls-files', 'ls-tree', 'show', 'cat-file', 'interpret-trailers'];
 // A git on PATH that notes each call without the landing's switches: its folder, its GIT_DIR, its words.
 function standIn() {
   const bin = mkTmp('on-bin-');
@@ -327,7 +327,7 @@ const writes = ({ where, words }) => {
   if (words[0] === 'symbolic-ref') return words.slice(1).filter((a) => !a.startsWith('-')).length > 1;
   return !READS.includes(words[0]);
 };
-function noted(form) {
+function noted(form, before = () => {}) {
   const s = standIn();
   let r;
   let dir;
@@ -339,6 +339,7 @@ function noted(form) {
   } else {
     const made = rig(form);
     dir = made.dir;
+    before(dir);
     r = land(dir, made.args, { ...made.env, PATH: `${s.bin}:${process.env.PATH}` });
   }
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
@@ -354,6 +355,14 @@ for (const form of ['prd', 'design', 'piece', 'outside', 'pages', 'install', 'up
     assert.deepEqual(calls.filter(writes).map((c) => c.words.join(' ')), []);
   });
 }
+
+// Git LFS writes such a filter into the user's or the Mac's configuration. Its words are looked for among the
+// names at the top of every branch, so the landing lists the branches.
+test("land piece, with Git LFS's filter configured: the branches are listed, and no such git call writes", () => {
+  const calls = noted('piece', (dir) => sh(dir, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f'));
+  assert.ok(calls.some((c) => c.where === 'repository' && c.words[0] === 'for-each-ref'), 'the branches were listed');
+  assert.deepEqual(calls.filter(writes).map((c) => c.words.join(' ')), []);
+});
 
 // ---- a hook with an event and no command ----
 
