@@ -131,6 +131,25 @@ test('a section whose Hash line is missing, doubled, malformed or of another val
   }
 });
 
+// A freeze marks what it cannot know yet as "<open: ...>". The change log's reader takes such a line.
+test('a section that still holds a mark "<open" is refused, wherever it stands; one in another section is not', () => {
+  const open = [
+    `Hash: ${HASH}\nSafe mid-piece: no\nApproved: <open: the yes and its date>\n`,
+    `Hash: ${HASH}\n\nThree walks. <open: after the last run> It ran.\n`,
+    `Hash: ${HASH}\n\n<Open>\n`,
+  ];
+  for (const lines of open) {
+    const { dir } = repository({ 'CHANGELOG.md': logWith(lines) });
+    git(dir, ['tag', 'v1.2.3']);
+    refused(dir, 'v1.2.3', /the section for 1\.2\.3 in CHANGELOG\.md at v1\.2\.3 still has an open place: .*<open/i);
+  }
+  const { dir } = repository({
+    'CHANGELOG.md': logWith(`Hash: ${HASH}\n\nType \`<commit>\`.\n`).replace('A later one.', '<open: later>'),
+  });
+  git(dir, ['tag', 'v1.2.3']);
+  expect(run(dir, 'v1.2.3', scratch())).toEqual({ code: 0, err: '' });
+});
+
 test('the hash is of the core at the tag, not of the working tree', () => {
   const { dir } = repository({ 'core/a.mjs': 'export const a = 2;\n' });
   git(dir, ['tag', 'v1.2.3']);

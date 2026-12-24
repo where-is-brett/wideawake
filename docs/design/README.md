@@ -63,11 +63,11 @@ flowchart LR
 
 | Part | State in this repository |
 |---|---|
-| Core: project file, `init`, `fetch`, hand-over scripts, `land` with its seven forms, `check`, `status`, the protected set | Built and tested. `VERSION` says 0.1.0 and `CHANGELOG.md` holds its hash |
+| Core: project file, `init`, `fetch`, hand-over scripts, `land` with its seven forms, `check`, `status`, the protected set | Built and tested. `VERSION` says 0.2.0 and `CHANGELOG.md` holds its hash |
 | Core: SHA-256 repositories, attributes and filters, hook commands and cover lines, the principal's words naming each protected path, `check` reporting protected changes, the planning records | Built and tested |
 | Core extras `approved_tests`, `matter_briefs`, `go_live` and `consult` | Built; each is off until the project file switches it on |
 | Core extras `signed_answers` and `guard` | Designed, not built. A project file that names either is refused |
-| The administrator-owned `system` install, its installer and install record | Built, with a fixed installer owned by root; not yet run on a real Mac. No landing moves a project onto it yet, and the guard and signed answers do not read the record |
+| The administrator-owned `system` install, its installer and install record | Built, with a fixed installer owned by root; nobody has installed with it by hand on a real Mac yet. No landing moves a project onto it yet, and the guard and signed answers do not read the record |
 | Dashboard: many projects on one site, walls between them, signed answers, a passkey session lock | Built; runs behind a hosting provider's sign-in gate |
 | The dashboard's own sign-in (replacing the provider's gate) and a second host | Designed, not built |
 | Guard: a separate-user daemon that signs a ledger of `main` | Built as a standalone daemon; the core does not call it yet |

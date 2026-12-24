@@ -261,7 +261,7 @@ describe('no full run', () => {
     expect(r.ok).toBe(false);
     expect(r.step).toBe(0);
     expect(text).not.toContain('no change log entry');
-    expect(text).toContain('no release has been tagged yet');
+    expect(text).toContain('no commit on main holds the core of 0.1.0');
     const clone = `${r.folder}/wideawake`;
     expect(git(clone, 'rev-parse', 'refs/heads/main')).toBe(git(origin, 'rev-parse', 'main'));
   });
@@ -338,7 +338,7 @@ describe('no full run', () => {
     expect(r.step).toBe(0);
     const lines = text.trimEnd().split('\n');
     expect(lines[lines.length - 2]).toBe(
-      `no release has been tagged yet: no commit on main holds the core of 0.1.0 (sha256:${'ab'.repeat(32)}); in a shallow clone, run git fetch --unshallow`,
+      `no commit on main holds the core of 0.1.0 (sha256:${'ab'.repeat(32)}); in a shallow clone, run git fetch --unshallow`,
     );
     expect(lines[lines.length - 1]).toBe(`demo stopped at step 0; the folder is kept: ${r.folder}`);
     expect(demoFolders(tmp)).toHaveLength(1);
@@ -408,7 +408,7 @@ describe('standIn', () => {
   test('no tag and no Approved line: the tag and the line', () => {
     const s = standIn(make(NO_TAG, false));
     expect([s.tag, s.line]).toEqual([true, true]);
-    expect(s.notice[0]).toMatch(/^No release is tagged yet/);
+    expect(s.notice[0]).toMatch(/^This clone has no tag of release 0\.1\.0/);
     const body = s.notice.join('\n');
     expect(body).toContain('a tag v0.1.0 at abcdef1');
     expect(body).toContain(HASH);

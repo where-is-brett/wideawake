@@ -1,6 +1,6 @@
 # Concepts
 
-For Wideawake 0.1.0, as of 21 December 2026, with the planning records. Read this when a refusal uses a word you have not met. Each entry ends with the page or file that binds it.
+For Wideawake 0.2.0. Read this when a refusal uses a word you have not met. Each entry ends with the page or file that binds it.
 
 ## You: the principal
 
@@ -41,7 +41,7 @@ Every message is handled cold, from the files. An owner clears at each task boun
 
 It is built to spend little. Each role runs on the cheapest model tier that does it well: `wideawake.yaml` sets the tiers (defaults: lead top, owner high, builder mid, search low) and the rule block repeats them. Owners wake the lead only when done, waiting or blocked. Sessions clear between tasks and restart from the files, so context stays small. The process is sized to the change: a small fix takes the short route, one build, test first, then one fresh hostile read. More in [why it is shaped this way: cost](../design/sessions.md#why-it-is-shaped-this-way-cost).
 
-What `scripts/land` enforces: a piece lands only with its design agreed; nothing of a piece lands while one of your turns is unanswered; a scope needs your dated answer to its turn; protected files and upgrades need your dated answer to a turn that names them, in the landing that closes its brief; a piece's branch may change only its own stream's PRD among the records; a change to the destination, the roadmap, or a milestone's accepted or dropped line needs your dated answer to a plan turn that named it, on `main` before you answered; the records must parse.
+What `scripts/land` enforces: a piece lands only with its design agreed; nothing of a piece lands while one of your turns is unanswered; a scope needs your dated answer to its turn; protected files need your dated answer to a turn that names them, in the landing that closes its brief; an upgrade needs your dated `yes`, and no other word, to the question that `plan-upgrade` prints; a piece's branch may change only its own stream's PRD among the records; a change to the destination, the roadmap, or a milestone's accepted or dropped line needs your dated answer to a plan turn that named it, on `main` before you answered; the records must parse.
 
 What is convention, written in the rule pages and not checked by code: that only the lead runs landings (the script does not know which session runs it); that the lead builds nothing; that owners never ask you directly; that builders and reviewers are subagents and the reviewer is fresh; the plan's check by a fresh reader (status warns only when none is recorded); how far work on the next milestone runs ahead of your word; clearing at task boundaries; build notes; waking the lead only with a status line; the model tier of each role.
 
@@ -96,7 +96,7 @@ A brief is a file under `docs/product/briefs/`. A turn is one question that wait
 
 ## Landings and their forms
 
-A landing is one run of `scripts/land`, the one way the method moves `main`. It reads the rules from `main`, never from the branch. It never pushes and never forces. If any rule fails, it refuses with one line and leaves the repository as it was.
+A landing is one run of `scripts/land`, the one way the method moves `main`. It reads the rules from `main`, never from the branch. It never pushes and never forces. If any rule fails, it refuses with one line and leaves the repository as it was. One known fault: a commit that something else makes on `main` while the landing runs is taken off if the landing is refused, and no line says so ([status in full](status.md#not-yet)).
 
 | Form | Lands |
 |---|---|
@@ -106,7 +106,7 @@ A landing is one run of `scripts/land`, the one way the method moves `main`. It 
 | `design` | A piece's design doc and its row, from `piece/<piece>`. Stamps the row `agreed`. |
 | `piece` | A finished piece, from `piece/<piece>`, ending in an empty `Rulings: <piece>` commit. Stamps the row `landed` and closes the brief. |
 | `outside` | Paths listed under `outside` (see below). |
-| `upgrade` | A move to another version. |
+| `upgrade` | A move to another version: the two version lines, the rule block and the three scripts, tried before `main` moves. To the version you are on, it is a *settle*: it brings whatever is not that version's. [Upgrading](upgrade.md) has the steps. |
 
 (`core/scripts/lib/land-forms.mjs`)
 
@@ -138,7 +138,7 @@ The Mac your sessions run on, set up for unattended work: a machine rules page, 
 
 ## The dashboard
 
-A private page, on your phone, of everything waiting on you, where you can answer it. Answers are signed on your phone; an approval of a heavy action is signed with your passkey over the lines of the action you were shown; the card's heading and option labels are not signed. The page, the site and the Mac side check them by one shared set of rules. Optional, and not offered as a hosted service in this version. (`site/`, `format/contract.js`, `heavy/proof.mjs`)
+A private page, on your phone, of everything waiting on you. You can put [a read-only one](dashboard.md) online yourself; nobody has walked its online steps yet. [Answering on it](answering.md) is built and not offered yet. Answers are signed on your phone; an approval of a heavy action is signed with your passkey over the lines of the action you were shown; the card's heading and option labels are not signed. The page, the site and the Mac side check them by one shared set of rules. Optional. Nobody hosts it for you. (`site/`, `format/contract.js`, `heavy/proof.mjs`)
 
 ## The guard
 

@@ -136,7 +136,7 @@ The page waits for news with a held request of at most 45 seconds (`HOLD_MAX_S` 
 
 - **The site's own sign-in**: passkey sessions and a machine key the courier signs with, so the host's gate becomes an optional outer layer. Enrolment compares a short code at the admin login against the phone.
 - **A second host** behind a small host interface. Its design records where that host is weaker.
-- **The end of the per-project adapters.** The records adapter (`adapters/records/`) and its use on the Mac side are built, but nobody has walked them on a real Mac, they are not offered yet, and no project has changed over to them.
+- **The end of the per-project adapters.** The records adapter (`adapters/records/`) is in the package, as `wideawake/records`. Its part for answers is built, but nobody has walked it on a real Mac and it is not offered yet, and no project has changed over to it.
 - **Display push through the site only.** `mac/push.ts` can still write the store with the host's tool.
 
 ## Checked against

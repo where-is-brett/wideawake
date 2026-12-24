@@ -41,14 +41,14 @@ export function standIn(release: Release): StandIn {
     ? `The ${VERSION} entry has no Approved line`
     : release.why.startsWith('the tag ')
       ? `The tag v${VERSION} does not hold the change log's core`
-      : 'No release is tagged yet';
+      : `This clone has no tag of release ${VERSION}`;
   const tagText = `a tag v${VERSION} at ${release.commit.slice(0, 7)} (its core is the change log's ${VERSION}, ${release.hash})`;
   const lineText = `the line "${STAND_IN_LINE}" in that copy's change log`;
   const body =
     tag && line ? [`  ${tagText},`, `  and ${lineText}.`] : tag ? [`  ${tagText}.`] : [`  ${lineText}.`];
   const reminder =
     tag && line
-      ? "Reminder: the Approved line and the v0.1.0 tag in this demo's copy are demo stand-ins, not the principal's; no release is tagged yet."
+      ? "Reminder: the Approved line and the v0.1.0 tag in this demo's copy are demo stand-ins, not the principal's."
       : tag
         ? "Reminder: the v0.1.0 tag in this demo's copy is a demo stand-in, not a release."
         : "Reminder: the Approved line in this demo's copy is a demo stand-in, not the principal's.";

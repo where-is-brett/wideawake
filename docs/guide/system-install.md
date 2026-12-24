@@ -18,7 +18,7 @@ For Wideawake 0.2.0.
 
 Wideawake's code can sit where your sessions cannot change it. This is called the **`system` form**: the code is in `/usr/local/lib/wideawake/`, and only an administrator can change it there. In the usual `user` form it sits in the sessions' own home folder. A small program, the **installer**, puts each version in place. It only copies the version's files and never runs them.
 
-> **Not yet run whole.** The two blocks below have never been run from start to end on a real Mac. The installer has been tested only on made-up folders, without an administrator's password.
+> **Not yet run whole.** The two blocks below have never been run from start to end on a real Mac. The installer has been tested on made-up folders, and with an administrator's rights only on a Mac that GitHub lends, where no password is asked.
 
 > **Optional, and for developers only.** Nobody has installed with these steps yet. Do not use the system form for a real project yet: [the threat model](../design/threat-model.md#what-the-gate-does-not-stop) says what must be true first.
 >

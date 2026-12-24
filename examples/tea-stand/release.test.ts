@@ -92,7 +92,7 @@ afterAll(() => {
 });
 
 const NONE_LINE = (hash: string) =>
-  `no release has been tagged yet: no commit on main holds the core of ${VERSION} (${hash}); in a shallow clone, run git fetch --unshallow`;
+  `no commit on main holds the core of ${VERSION} (${hash}); in a shallow clone, run git fetch --unshallow`;
 
 test('no tag: a stand-in at the newest commit holding the change log core', () => {
   const m = makeRepo('unapproved');

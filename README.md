@@ -13,7 +13,7 @@ Your decisions are written down in your repository as numbered questions with yo
 
 ![A terminal runs the demo on a made-up tea stand. Landing the price list is refused, because its design was never agreed. Sam's answer is written down with its date. The design lands, and then the same landing goes through. The git log shows Sam's dated words under the commit that recorded them.](docs/guide/images/demo.svg)
 
-macOS · Claude Code · 0.1.0, early · one maintainer · [what the landing does not stop](docs/design/threat-model.md#what-the-gate-does-not-stop)
+macOS · Claude Code · 0.2.0, early · one maintainer · [what the landing does not stop](docs/design/threat-model.md#what-the-gate-does-not-stop)
 
 ## Why
 
@@ -83,10 +83,10 @@ There is also a **guard** (`guard/`), which keeps a signed ledger of landings. O
 
 ## Status
 
-- Version 0.1.0, early: the first release. [The set-up guide](docs/guide/set-up.md) puts it on a project of your own.
+- Version 0.2.0, early. [The set-up guide](docs/guide/set-up.md) puts it on a project of your own.
 - Built and tested: the core, the home base checker, the dashboard and the guard.
 - A sample project to try it on: `scripts/demo` runs the core on a made-up tea stand, in a throwaway folder (see the quick start).
-- Not yet: the dashboard for your own projects beyond a local, read-only preview, and Linux.
+- The dashboard for your own projects: [a read-only page](docs/guide/dashboard.md), whose online steps nobody has walked yet. Not yet: answering from your phone, and Linux.
 - Used so far on one project. One maintainer.
 - The whole list, with every gap: [status in full](docs/guide/status.md).
 

@@ -1,15 +1,15 @@
 # Upgrading
 
-For the code after Wideawake 0.1.0, not yet released.
+For Wideawake 0.2.0.
 
-> **Nothing to upgrade to yet.** 0.1.0 is the only release. This page describes how `land upgrade` works in the code now, so you know what a move will ask of you. 0.1.0's own `land upgrade` does less, so a move from it takes two landings: see step 6 of "Moving a project to a new version". A move from 0.1.0 was walked on a made-up project, to a made-up next version.
+> **From 0.1.0: two landings.** 0.1.0's own `land upgrade` does less than this page describes, so a move from it takes a second landing: see step 6 of "Moving a project to a new version". The whole way was walked on 24 December 2026, on a made-up project: the move, the second landing, back to 0.1.0 and up again. Not walked: a project with a check of its own, the `system` form, and comparing the hash with the published page, since the release was not out.
 
 ## What a version is
 
 A version is the files under `core/` plus the root `VERSION`, at the tag `v<version>`. `CHANGELOG.md` has one entry per version:
 
 ```
-## 0.2.0 (2027-01-15)
+## 0.3.0 (2027-01-15)
 Hash: sha256:<64 hex characters>
 Safe mid-piece: no
 Approved: the maintainer, 2027-01-14
@@ -60,7 +60,7 @@ Nothing in Wideawake tells you that a new version is out: on [the repository's p
    node <clone>/core/scripts/fetch.mjs <version>
    ```
 
-   `git fetch --tags` is not enough: `land upgrade` reads the change log on the clone's own `main`, which only a pull moves. A clone of the tag alone has no `main`, and GitHub's source archive has no history and no tags, so neither serves.
+   `git fetch --tags` is not enough: `land upgrade` reads the change log on the clone's own `main`, which only a pull moves. A clone of the tag alone has no `main`, and GitHub's source archive has no history and no tags, so neither serves. If your clone was made from a release's bundle, tell it once where the repository is: `git -C <clone> remote set-url origin https://github.com/where-is-brett/wideawake.git`.
 
 2. **Your lead prints the question,** in your project's folder, with the `plan-upgrade` of the version your project is on:
 
@@ -152,7 +152,7 @@ A settle still needs `--from`, and three hashes must be one: `core_hash` on `mai
 
 - A **patch** may land between any two landings.
 - A **minor** waits while a piece is between "plan confirmed" and "landed", unless its entry says `Safe mid-piece: yes`.
-- A **major** is refused: 0.1.0 runs no migration, so `land upgrade` never crosses a major.
+- A **major** is refused: Wideawake runs no migration yet, so `land upgrade` never crosses a major.
 - A **settle** does not wait: the version does not change.
 
 (`core/pages/lead.md`, "Versions"; `core/scripts/lib/land-upgrade.mjs`)
@@ -198,7 +198,7 @@ A move that is refused, or stopped with Ctrl-C, leaves `main`, the index and you
 | `land: refused: scripts/.<name>.new is tracked on main, and the landing would write over it; take it off main in a landing of its own and run this again` | Such a file was committed to `main`; deleting it in the move's own landing is refused | Delete it in a landing of its own, then run the move again |
 | `scripts/land` in your checkout is missing or damaged, and `main`'s is good | Nothing can start through it | `git restore scripts/land` |
 | `scripts/land` on `main` is missing or broken | Nothing can start through it | Settle with the installed copy, below |
-| A move made by 0.1.0, to a version that cannot run the project | `main` names that version, and no landing starts | You revert that one commit on `main` by hand, outside `land`. No session does it |
+| A move made by 0.1.0, to a version that cannot run the project | `main` names that version, and no landing starts | You revert that one commit on `main` by hand, outside `land`: in a clean checkout of `main`, `git revert --no-edit <the move's commit>`. No session does it |
 
 **A landing that was killed.** The next landing says `land: refused: another landing holds the lock (<path>)`. `git log -1 main` shows whether the move was committed. If it was not:
 

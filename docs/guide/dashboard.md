@@ -1,6 +1,6 @@
 # A dashboard of your own
 
-For Wideawake 0.2.0, the first version with a package. The address in step 3 works once 0.2.0 is on the repository's releases page. Steps 1 to 4 and the part "Your own records" were walked on a made-up project, with a package file made ahead of the release. **Steps 5 to 11 have not been walked yet**, apart from the dry run: they need a Cloudflare account.
+For Wideawake 0.2.0, the first version with a package. Steps 1 to 4 and the part "Your own records" were walked on a made-up project, with a package file made ahead of the release. **Steps 5 to 11 have not been walked yet**, apart from the dry run: they need a Cloudflare account.
 
 You start with an empty folder. At the end your phone shows a private page with the questions that wait on you.
 
@@ -291,7 +291,7 @@ With [Wideawake's records](records.md), lines after the sha256 line name what th
 
 | It says | Do this |
 |---|---|
-| `no adapters/<name>/index.ts in this folder`, or npm's `404` or `canceled due to missing packages` | Go to the folder of step 1. If you are there, the folder under `adapters/` has a capital or another sign it may not have |
+| `no adapters/<name>/index.ts in this folder`, or npm's `could not determine executable to run`, `404` or `canceled due to missing packages` | Go to the folder of step 1. If you are there, the folder under `adapters/` has a capital or another sign it may not have |
 | `refused: items[0].fields[4].text phone` | That text holds a phone number, or with `email` an email address. Any eight digits in a row count as a phone number, unless they are a date. Take it out and commit |
 | `display refused (422): items[0].group: refers to no group` | The first question names an area that is not there. Other lines of this form name the place and what is wrong there in the same way. `[0]` is the first in the order your adapter gives them; in `fields` every option counts too |
 | `display refused (413): 6103 places, and the script that sends from the Mac takes at most 5000. items takes the most of them: …` | The list is too long to send. Cut where the line says: `items` are the questions. A place is explained under the limits below. `display is too large` in its stead means more than 1 MiB |
@@ -574,6 +574,8 @@ rm ~/Library/LaunchAgents/example.shop.keeper.plist
 With two adapters in one folder, `build` and `push --build` need `--project <name>`.
 
 ## A new version, and the way back
+
+This is for a dashboard that has the package. 0.1.0 had none, and no page has steps for a dashboard made from it.
 
 1. Read the new version's part of [the change log](../../CHANGELOG.md).
 2. Install it from its own address, as in step 3.

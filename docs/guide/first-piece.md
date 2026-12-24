@@ -1,8 +1,8 @@
 # A worked first piece
 
-For Wideawake 0.1.0, as of 21 December 2026, with the planning records. A made-up project: a tea stand's website. Its principal is Sam. Its one stream, `prices`, gets one piece, `price-list`: a page that lists each drink and its price.
+For Wideawake 0.2.0. A made-up project: a tea stand's website. Its principal is Sam. Its one stream, `prices`, gets one piece, `price-list`: a page that lists each drink and its price.
 
-Every file and command from section 1 on was run, in this order, in one checkout, on 22 December 2026, in a scratch folder, after steps 1 to 7 of [the set-up guide](set-up.md). Each landing printed what is shown. The dates and the commit id shown are examples from 17 December; yours will differ.
+Every file and command from section 1 on was run, in this order, in one checkout, on 24 December 2026, in a scratch folder, after steps 1 to 7 of [the set-up guide](set-up.md). Each landing printed what is shown. The dates and the commit id shown are examples from 17 December; yours will differ.
 
 In real use, sessions write these files and you only type your answers to the lead. Here every step is spelled out so you can see what the method checks. The exact format of each record, and a template for it, is on [the records page](records.md).
 

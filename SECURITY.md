@@ -30,7 +30,8 @@ Before 1.0, only the latest minor version.
 
 | Version | Fixes |
 |---|---|
-| 0.1.x | Yes |
+| 0.2.x | Yes |
+| 0.1.x | No: move to 0.2.0 |
 
 ## Known limits, which are not holes
 
@@ -39,7 +40,7 @@ These are written into the design of this version:
 - **The `user` form is a drift check, not a wall.** The core in your home folder can be changed by any process running as you; the hand-over's hash check notices, it does not prevent.
 - **A process running as you can change `.git`** and commit to `main` without a landing. The guard never prevents it.
 - **The guard records landings; it does not authenticate them.** A process running as you can ask the guard to record a commit of its own, as `land` would, and a `main` moved that way raises no alarm. The guard shows only a `main` that moved without asking it. It is not yet called by `land` either.
-- **Signed answers hold only while `main`'s key file is unchanged.** The keys an answer is checked against are read from `main`, so a process that can commit to `main` can add its own. Keys in a file only an administrator can write are designed, not built.
+- **Signed answers do not hold against a process that runs as you.** Where a project keeps its answer keys on `main`, a process that can commit to `main` can add its own. Where they are in a file that only an administrator can write, it cannot, but it can change the command that reads them and the landing that uses the answer. Answering from the phone is not offered yet.
 - **The Mac's token for the dashboard can be read by any process running as you,** without a prompt. With it, that process can do at the site whatever the Mac side does: replace the display, read chat and answers, post chat replies that appear to come from the lead, settle items, and post receipts that are not true. A heavy card's heading and option labels are not covered by the passkey's signature; its signed lines are, and the Mac checks them. Chat that reaches the Mac is not authenticated, and is handled as data. To replace a key, see [replacing keys](docs/guide/replacing-keys.md).
 - **A dated-words line in a landing message is a record, not proof** that the principal said it.
 - **No wall between projects on one Mac** beyond what the machine's own settings give.

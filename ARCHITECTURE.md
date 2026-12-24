@@ -12,6 +12,7 @@ A map of the repository. How the parts work together, with a diagram, is in [doc
 | `format/` | The display format and the data rules shared by page, Worker and Mac side. |
 | `mac/` | The Mac side: builds the list, carries it to the site and answers back. Installers. |
 | `heavy/` | The signed-approval proof format, shared by the page and projects. |
+| `package/` | The dashboard's package: the command `wideawake`, its page for npm and what goes into the file. |
 | `guard/` | The guard daemon and its signed ledger. |
 | `deploy/` | A deploy check for one host's sign-in gate. |
 | `scripts/` | `check`, `preview`, `demo`, the names scan, the installed-files check, the export and its scan, the rename tool, a CPU timing check. |

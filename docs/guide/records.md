@@ -1,6 +1,6 @@
 # The records: exact formats
 
-For Wideawake 0.1.0. The files a landing reads: one example of each that parses, what each part is, and the refusals met most. Sessions write these files; read this page when you write one yourself, or when a landing refuses one. What they are for is on [the concepts page](concepts.md); [the worked first piece](first-piece.md) shows them landing.
+For Wideawake 0.2.0. The files a landing reads: one example of each that parses, what each part is, and the refusals met most. Sessions write these files; read this page when you write one yourself, or when a landing refuses one. What they are for is on [the concepts page](concepts.md); [the worked first piece](first-piece.md) shows them landing.
 
 All the examples are one made-up project, a tea stand whose principal is Sam. Its scope and answers are not those of the worked first piece. A test reads them, and the [templates](#templates), with the code a landing uses.
 
@@ -327,6 +327,8 @@ The heading is `### T<n>: <question>`, numbered T1, T2 and so on with no gap. Ea
 | `- Answer:` | Empty until answered. Then the quoted answer; or `lead, <date>`, for a question the lead answers; or `void, <date>`, for one no longer needed |
 
 A question for the principal takes `void` only in the landing that records their new answer to an earlier question of the same brief, and never `lead`.
+
+The question for an upgrade is printed by `plan-upgrade` and landed as printed: do not write or reword it ([upgrading](upgrade.md)). Begin no other question with "Run Wideawake", "Take the files Wideawake" or "Move this project from Wideawake" and a version. It is taken for an upgrade's, and every other landing refuses its answer: `<brief>#T<n> asks a move, and only land upgrade uses its answer`. Then ask it again in a new brief, in other words.
 
 Some of these questions can be answered with a tap on a phone, once that is set up: [which ones](answering.md#10-what-the-phone-does-not-take).
 

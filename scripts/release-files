@@ -23,6 +23,8 @@ at=$(git show "$commit:VERSION" 2>/dev/null) || at=
 # The change log's section: from below the heading of the version to the next heading.
 notes=$(git show "$commit:CHANGELOG.md" 2>/dev/null | awk -v version="$version" '/^## /{on = ($2 == version); next} on') || notes=
 grep -q '[^[:space:]]' <<<"$notes" || stop "CHANGELOG.md at $tag has no section for $version, or an empty one"
+# A freeze marks what it cannot know yet as "<open: ...>", and the change log's reader takes such a line.
+open=$(grep -i -m 1 '<open' <<<"$notes") && stop "the section for $version in CHANGELOG.md at $tag still has an open place: ${open:0:160}"
 # The entry must be one that an install accepts, and its Hash line must be the hash of the core at the tag:
 # users are told that the two are equal. Read and hashed by the core's own code, beside this script.
 lib=$(cd "$(dirname "$0")/../core/scripts/lib" && pwd)

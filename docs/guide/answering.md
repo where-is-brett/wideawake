@@ -1,6 +1,6 @@
 # Answering from your phone
 
-For Wideawake 0.2.0, **which is not released yet.** You start with an open page that you can read. At the end you have answered one question on your phone, and a landing has put the answer on `main`: the one commit that takes it into your records. On Wideawake's records it is checked before that commit; with your own, after it.
+For Wideawake 0.2.0. You start with an open page that you can read. At the end you have answered one question on your phone, and a landing has put the answer on `main`: the one commit that takes it into your records. On Wideawake's records it is checked before that commit; with your own, after it.
 
 **The signature is safe.** It is checked against a list of keys on your Mac that only the administrator can write. **The program that reads it and the landing that uses it are not yet.** Both run as your agent sessions' user, so a session can change them. Treat an answer from the phone as better than a note, and not as more than that. [Step 11](#11-what-it-does-not-hold-against) says what that leaves open.
 

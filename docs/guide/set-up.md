@@ -1,6 +1,6 @@
 # Set-up guide: your first hour
 
-For Wideawake 0.1.0. Steps 1 to 9 were walked by hand, without sessions, on a made-up project on 22 December 2026, in a copy tagged ahead of the release.
+For Wideawake 0.2.0. Steps 1 to 3 and 5 to 9 were walked one command at a time, on a made-up project on 24 December 2026, in a copy tagged ahead of the release, on the route for a repository that has no `main` yet. Step 4 was not walked: the rules of the Mac used for it keep sessions from writing that file.
 
 Target: install in 20 minutes, a first piece in the next 40, with [the worked first piece](first-piece.md) beside you.
 
@@ -46,6 +46,8 @@ For a project you already have, if its trunk has another name:
 git branch -m <old name> main
 ```
 
+Give git your name first, if it has none yet, with `git config --global user.name` and `git config --global user.email`. Otherwise it makes them up from your Mac's user name and prints a long notice.
+
 ## 2. Clone Wideawake, in full
 
 ```bash
@@ -57,22 +59,22 @@ Replace `<clone>` with a folder of your choice, for example `~/src/wideawake`. K
 ## 3. Install a version into your home folder
 
 ```bash
-node <clone>/core/scripts/fetch.mjs 0.1.0
+node <clone>/core/scripts/fetch.mjs 0.2.0
 ```
 
 It prints three lines:
 
 ```
-fetched Wideawake 0.1.0 into <home>/.wideawake/versions/0.1.0
+fetched Wideawake 0.2.0 into <home>/.wideawake/versions/0.2.0
 hash sha256:<64 hex characters>
 node <path of your Node> recorded
 ```
 
-Compare the hash with the `Hash:` line under `## 0.1.0` in `<clone>/CHANGELOG.md`. They must be equal.
+Compare the hash with the `Hash:` line under `## 0.2.0` in `<clone>/CHANGELOG.md`. They must be equal.
 
 `fetch` copies `core/` and `VERSION` from the tag, checks the copy's hash, and remembers which Node ran it. It records the exact path of that Node. With Homebrew that path holds the version number, so after `brew upgrade node` every `scripts/land`, `scripts/check` and `scripts/status` refuses (`the recorded Node is not an executable plain file`); run `fetch` again after any change of Node. It never overwrites a different copy: it tells you to remove it yourself.
 
-This is the `user` form: the core sits in your home folder, and the sessions run as you, so the hash check catches drift. It is not a wall. A `system` form, installed at the admin login, is built, for developers only ([the system install guide](system-install.md)), but `init` and the landings put a project only on the `user` form, so this guide does not use it. `fetch 0.1.0 --system` refuses.
+This is the `user` form: the core sits in your home folder, and the sessions run as you, so the hash check catches drift. It is not a wall. A `system` form, installed at the admin login, is built, for developers only ([the system install guide](system-install.md)), but `init` and the landings put a project only on the `user` form, so this guide does not use it. `fetch 0.2.0 --system` refuses.
 
 ## 4. Deny sessions pushes, deploys, moves of `main` and reads of secrets files: one commit on `main`
 
@@ -82,15 +84,15 @@ With Claude Code's sandbox on, sandboxed commands cannot read those secrets file
 
 It also refuses every `vercel` command, not only deploys, and any `git -C`, `git -c`, `--git-dir` or `--work-tree` command in which ` push ` stands between spaces or ends the command: a commit message such as `-m "fix push rules"`, or `git -C <folder> stash push`. Reword the message, run the command from inside the folder, or use `git -C <folder> stash -u -m <tag>`, which does the same as `stash push`.
 
-In your project, on `main`:
+In your project, on `main`. If a session does the set-up, Claude Code can refuse to let it write this file. Then type the lines of this step yourself.
 
 - **No `.claude/settings.json` yet:** copy the template.
 
   ```bash
-  mkdir -p .claude && cp ~/.wideawake/versions/0.1.0/core/templates/claude/settings-deny.json .claude/settings.json
+  mkdir -p .claude && cp ~/.wideawake/versions/0.2.0/core/templates/claude/settings-deny.json .claude/settings.json
   ```
 
-- **You have one already:** do not copy over it. Open it and add every entry of `~/.wideawake/versions/0.1.0/core/templates/claude/settings-deny.json` to its `permissions` > `deny` list.
+- **You have one already:** do not copy over it. Open it and add every entry of `~/.wideawake/versions/0.2.0/core/templates/claude/settings-deny.json` to its `permissions` > `deny` list.
 
 ```bash
 git add .claude/settings.json && git commit -m "Deny push and deploy to sessions"
@@ -111,7 +113,7 @@ git switch -c piece/wideawake-install
 Run it from the installed copy, not from your clone:
 
 ```bash
-node ~/.wideawake/versions/0.1.0/core/scripts/init.mjs --project tea-stand --principal Sam --stream prices --stream-summary "The stand's price list" --what-it-is "A tea stand's website"
+node ~/.wideawake/versions/0.2.0/core/scripts/init.mjs --project tea-stand --principal Sam --stream prices --stream-summary "The stand's price list" --what-it-is "A tea stand's website"
 ```
 
 | Flag | What it is | Rule |
@@ -151,14 +153,14 @@ Then write the install message in a file outside the repository. It holds the wh
 { printf 'Install Wideawake\n\n'; git show piece/wideawake-install:wideawake.yaml; printf '\nPrincipal-words: "Install it as read." (2026-12-17)\n'; } > "$TMPDIR/install-message.txt"
 ```
 
-Use your own words and the date you said them. Then, on `main`:
+Use your own words and the date you said them. Then, on `main` (if there is no `main` yet, stay on `piece/wideawake-install` and leave out the next command):
 
 ```bash
 git switch main
 ```
 
 ```bash
-node ~/.wideawake/versions/0.1.0/core/scripts/land.mjs install --from <clone> -F "$TMPDIR/install-message.txt"
+node ~/.wideawake/versions/0.2.0/core/scripts/land.mjs install --from <clone> -F "$TMPDIR/install-message.txt"
 ```
 
 It prints:
@@ -199,24 +201,24 @@ Open the address it prints, `http://127.0.0.1:8788/__harness/` (it answers only 
 
 It only reads: nothing can be answered from it, and it writes nothing in your project. While it runs, any program on your computer can read the page. [The dashboard preview](status.md#the-dashboard-preview) says what it shows, what it leaves out and what it refuses.
 
-The real dashboard needs a hosting account, a sign-in gate, a database and jobs installed on your Mac at the admin login. It is not offered in this version.
+The real dashboard needs a hosting account and a domain of your own. [A dashboard of your own](dashboard.md) has the steps to a page that you can read; nobody has walked its online steps yet, and answering from it is not offered yet.
 
 ## When something refuses
 
-Every refusal is one line, and the repository is left as it was. The ones you are most likely to meet:
+Every refusal is one line, and the repository is left as it was, with [one known fault](status.md#not-yet). The ones you are most likely to meet:
 
 | You see | Why | Do |
 |---|---|---|
-| `no tag v0.1.0 in <clone>` | The clone was made without tags | `git -C <clone> fetch --tags`, then step 3 again |
+| `no tag v0.2.0 in <clone>` | The clone was made without tags | `git -C <clone> fetch --tags`, then step 3 again |
 | `init: refused: HEAD is on main, not piece/wideawake-install` | `init` runs only on that branch | Step 5 |
-| `init: refused: ... run init from <home>/.wideawake/versions/0.1.0` | You ran `init` from your clone | Run it from the installed copy |
+| `init: refused: ... run init from <home>/.wideawake/versions/0.2.0` | You ran `init` from your clone | Run it from the installed copy |
 | `land: refused: run from a checkout of main (this is ...)` | Landings run on `main` | `git switch main` |
 | `land: refused: the repository is shallow, so its history is cut short; run git fetch --unshallow first` | The clone was made with `--depth`, so a landing cannot see every commit it must judge. Or somebody ran `git fetch --depth` for another address, which marks the whole repository as shallow | Run that command once. If the refusal stays, the cut came from another address: `git fetch --unshallow <that address> <its branch>` |
 | `main is not one plain branch: another branch or tag has its name, or it points elsewhere` (from `land`, `check`, `init`, `status --live` or the three scripts; the administrator's installer says it of `main of <path>`) | Often a second branch that is `main` in other letters, such as `Main` | Run `git pack-refs --all`, or a change to one can take the other with it. Then `git for-each-ref --ignore-case refs/heads/main` lists them. If there are two, delete neither: the other one may hold your newest work. Give it a spare name, `git branch -m Main main-other`; `git log --oneline main..main-other` then shows what it alone holds. If `Main` is the only one: `git branch -m Main main` |
 | `land: refused: another branch, piece/Order-Form, has the name piece/order-form in other letters` | The branch, or the folder part of its name, was first made in other letters | Run `git pack-refs --all`, or a change to one can take the other with it, and a folder part such as `Piece/` keeps its letters. Then `git for-each-ref --ignore-case refs/heads/piece/order-form` lists them. If there are two, delete neither: the other one may hold your newest work. Give it a spare name, `git branch -m piece/Order-Form order-form-other`; `git log --oneline piece/order-form..order-form-other` then shows what it alone holds. If it is the only one: `git branch -m piece/Order-Form piece/order-form`. With a folder part in other letters, rename every branch under it the same way |
 | `land: refused: the working tree is not clean` | A new or changed file, often `.claude/settings.json` made after step 5 | Move it aside until the install has landed, then step 4 |
 | `land: refused: piece/wideawake-install is not a descendant of main` | `main` moved after the install branch was made, often by a settings commit | Put the install branch back on top: `git rebase main piece/wideawake-install`, then `git switch main` and land again |
-| `land: refused: no change log entry for 0.1.0 on <clone>'s main; bring the clone up to date: ...` | The clone's `main` lacks the entry | Check out `main` in the clone and run the command the line gives |
+| `land: refused: no change log entry for 0.2.0 on <clone>'s main; bring the clone up to date: ...` | The clone's `main` lacks the entry | Check out `main` in the clone and run the command the line gives |
 | `land: refused: <clone> has no main to read the change log from; ...` | `--from` names a clone of a tag alone, an unpacked archive or a folder inside a clone | Point `--from` at a full clone with `main` |
 | `land: refused: answer change at scope-<stream>#T1 has no Principal-words trailer that covers it (and 1 more)` | The trailer must name the scope brief's turn, and the answer must be dated no earlier than the turn's `Asked` | `Principal-words: scope-<stream>#T1: "<words>" (<date>)` |
 | `land: refused: wideawake.yaml changes records.<key> from <old> to <new>: no landing moves the records` | The project file names another place for the records | Leave the records where the install put them; choose their place at install |
@@ -233,8 +235,8 @@ Every refusal is one line, and the repository is left as it was. The ones you ar
 | `land: refused: void-or-lead change at <brief>#T<n> has no Principal-words trailer that covers it` | A question for you was closed with `lead` or `void`, or such an answer was blanked. No trailer covers either | Leave it as it stands on `main` and ask a new question |
 | `land: refused: <record>: line <n> holds an HTML comment, which can hide a record` | A comment can hide a line from whoever reads the page | Take the comment out |
 | `land: refused: commit <id> on <branch> carries an attribution line (Co-Authored-By or Generated with)` | Every commit a merged branch brings is read, not only the landing message; the words "generated with" anywhere count | The owner rewrites the branch's messages, for example `git rebase main --exec 'git commit --amend --allow-empty --no-edit -m "$(git log -1 --format=%B \| grep -viE "co-authored-by\|generated with")"'`, then land again |
-| `Wideawake 0.1.0 is not installed on this machine`, then `fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs 0.1.0 --from <your Wideawake clone>` | The hand-over cannot find the installed copy | Run that command with your clone's path |
-| `Wideawake 0.1.0: the installed copy's hash differs` | The installed copy changed | Remove `~/.wideawake/versions/0.1.0` and fetch again |
+| `Wideawake 0.2.0 is not installed on this machine`, then `fetch it: node <your Wideawake clone>/core/scripts/fetch.mjs 0.2.0 --from <your Wideawake clone>` | The hand-over cannot find the installed copy | Run that command with your clone's path |
+| `Wideawake 0.2.0: the installed copy's hash differs` | The installed copy changed | Remove `~/.wideawake/versions/0.2.0` and fetch again |
 | `<file> runs "<command>", which no hook_scripts_cover: line covers` | A hook runs anything but a plain `true` or `:` | Add the cover line `check` prints (below) |
 | `<file> sets <NAME> (value_sha256 <hex>), which no hook_scripts_cover: line covers` | Every `env` entry in a settings file or `.mcp.json` needs a cover line | Add the cover line `check` prints (below) |
 | `<file> sets env with a value that is not text`, or `<file> sets an MCP server env with a value that is not text` | An `env` value is a number, `true`, `false`, `null`, a list or an object | Make every `env` value a string; no cover line can pass it |
@@ -266,4 +268,4 @@ Wideawake reads every hook command and every `env` entry your project declares, 
 
 ## Undoing it
 
-Not yet written as a tested step. Removing `~/.wideawake/versions/0.1.0` makes every `scripts/land`, `scripts/check` and `scripts/status` refuse. The files `init` wrote stay in your project's history.
+Not yet written as a tested step. Removing `~/.wideawake/versions/0.2.0` makes every `scripts/land`, `scripts/check` and `scripts/status` refuse. The files `init` wrote stay in your project's history.

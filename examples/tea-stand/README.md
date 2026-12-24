@@ -46,7 +46,7 @@ The folder is kept so you can look around. The last line tells you how to remove
 
 ## In a clone without the release's tag
 
-The demo installs the tagged release. If your clone was made without tags, it makes a stand-in tag `v0.1.0`, in its own clone only, never in this repository, at the commit whose core matches the change log's `0.1.0` hash. It says so before anything else, and again at the end. `git fetch --tags` in your clone brings the real tag; then there is no stand-in.
+The demo installs release 0.1.0. If your clone was made without tags, it makes a stand-in tag `v0.1.0`, in its own clone only, never in this repository, at the commit whose core matches the change log's `0.1.0` hash. It says so before anything else, and again at the end. `git fetch --tags` in your clone brings the real tag; then there is no stand-in.
 
 If your clone holds no commit with the `0.1.0` core, as a shallow clone may not, it stops at once with one line saying so.
 

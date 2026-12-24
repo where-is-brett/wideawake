@@ -1,6 +1,6 @@
 # Live chat
 
-An optional part of the dashboard, only partly built. It is in no release yet.
+An optional part of the dashboard, only partly built.
 
 **You cannot chat yet.** The site can store and check messages, and a program on the Mac can answer them. Still to come are the chat on the page, whatever writes the file that names the conversation to answer from (`conversation`, below), and the installing. This page says what there is and how it is switched on.
 

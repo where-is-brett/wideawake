@@ -92,7 +92,7 @@ export function findRelease(repo: string, version: string, home?: string): Relea
   if (commit === undefined) {
     return {
       kind: 'none',
-      problem: `no release has been tagged yet: no commit on ${on} holds the core of ${version} (${hash}); in a shallow clone, run git fetch --unshallow`,
+      problem: `no commit on ${on} holds the core of ${version} (${hash}); in a shallow clone, run git fetch --unshallow`,
     };
   }
 
